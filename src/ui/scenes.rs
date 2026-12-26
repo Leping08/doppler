@@ -185,7 +185,7 @@ pub const SCENES: &[Scene] = &[
     ("forecast-live-beside-ended", |s| forecast::scene_live_beside(s, ["rrfs", "gfs"], Field::Precipitation, 120)),
     ("forecast-live-blend", |s| forecast::scene_live(s, "nbm", Field::Snowfall, 60)),
     ("offline", crate::recovery::outage),
-    ("picker", |s| s.picker = Some(crate::Picker { query: Default::default(), index: 0 })),
+    ("picker", |s| s.picker = Some(Default::default())),
 ];
 
 /// A made-up warning for a storm seen 11 minutes ago near the radar, with places in its way.

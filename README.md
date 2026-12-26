@@ -122,6 +122,7 @@ left.
 - `radar.rs` holds what has come from the radar on show, and changes to another one or another tilt.
 - `measuring.rs` measures between two points, and draws the line that `section.rs` slices along.
 - `motion.rs` works out how storms here are moving, which storm-relative velocity takes off.
+- `picker.rs` searches for a radar by name or code.
 - `playback.rs` plays, pauses and steps through the past hour.
 - `rotation.rs` finds the strongest couplet near a point, and gives no number when the echoes are too
   few, too weak, too noisy or too close to the radar. Its limits were tuned on archived scans of

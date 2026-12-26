@@ -31,6 +31,7 @@ mod net;
 mod notify;
 mod palette;
 mod panel;
+mod picker;
 mod places;
 mod playback;
 mod prefs;
@@ -53,7 +54,7 @@ mod zones;
 use std::cell::Cell;
 use std::time::Duration;
 
-use rune::{App, AppHandle, AppSpec, Key, KeyEvent, PointerEvent, TextEdit, Titlebar, Tx};
+use rune::{App, AppHandle, AppSpec, Key, KeyEvent, PointerEvent, Titlebar, Tx};
 
 use alerts::{Warning, Warnings};
 use command::Command;
@@ -66,6 +67,7 @@ use moving::Moving;
 use national::Mosaics;
 use notify::{Notifier, Permission, Told};
 use palette::Product;
+use picker::Picker;
 use places::{Editing, Place};
 use playback::Playback;
 use radar::Radar;
@@ -94,12 +96,6 @@ pub enum History {
     Loading,
     Complete,
     Failed,
-}
-
-/// The radar search, open over the map.
-pub struct Picker {
-    pub query: TextEdit,
-    pub index: usize,
 }
 
 pub struct State {
@@ -331,29 +327,6 @@ impl State {
         self.warnings.list.iter().find(|w| Some(&w.key) == self.selected.as_ref())
     }
 
-    /// Radars for the picker: matches for the query, else the ones nearest the view.
-    pub fn matches(&self) -> Vec<&'static Site> {
-        const SHOWN: usize = 7;
-        let query = self.picker.as_ref().map(|p| p.query.text.trim().to_lowercase()).unwrap_or_default();
-        let from = self.camera.center;
-        let rank = |s: &Site| {
-            let (id, name) = (s.id.to_lowercase(), s.name.to_lowercase());
-            if id == query || id.get(1..) == Some(&query) {
-                Some(0)
-            } else if name.starts_with(&query) {
-                Some(1)
-            } else if id.contains(&query) || name.contains(&query) {
-                Some(2)
-            } else {
-                None
-            }
-        };
-        let mut found: Vec<(i32, f64, &Site)> =
-            SITES.iter().filter_map(|s| Some((rank(s)?, geo::distance_bearing(from, s.at).0, s))).collect();
-        found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        found.into_iter().take(SHOWN).map(|f| f.2).collect()
-    }
-
     pub fn select(&mut self, key: &str) {
         let Some(warning) = self.warnings.list.iter().find(|w| w.key == key) else { return };
         let shape = warning.bounds().zip(warning.center());
@@ -381,11 +354,6 @@ impl State {
         if !open && panel::sections(&self.warnings.list, &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
             self.selected = None;
         }
-    }
-
-    pub fn open_picker(&mut self, tx: &mut Tx) {
-        self.picker = Some(Picker { query: TextEdit::default(), index: 0 });
-        tx.focus_when_shown("search", false);
     }
 
     fn site_at(&self, at: [f32; 2]) -> Option<&'static Site> {
@@ -529,26 +497,6 @@ impl State {
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape if self.list_open => self.list_open = false,
             _ => return false,
-        }
-        true
-    }
-
-    pub fn on_picker_key(&mut self, e: &KeyEvent) -> bool {
-        let found = self.matches();
-        let Some(picker) = &mut self.picker else { return false };
-        match e.key {
-            Key::Down => picker.index = (picker.index + 1).min(found.len().saturating_sub(1)),
-            Key::Up => picker.index = picker.index.saturating_sub(1),
-            Key::Escape => self.picker = None,
-            Key::Enter => {
-                if let Some(site) = found.get(picker.index).or(found.first()) {
-                    self.open_site(site);
-                }
-            }
-            _ => {
-                picker.index = 0;
-                return false;
-            }
         }
         true
     }

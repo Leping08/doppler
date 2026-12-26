@@ -1226,7 +1226,7 @@ fn picker(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .px(14.0)
         .py(12.0)
-        .on_edit(|s: &mut State| &mut s.picker.get_or_insert_with(|| crate::Picker { query: Default::default(), index: 0 }).query)
+        .on_edit(|s: &mut State| &mut s.picker.get_or_insert_default().query)
         .on_key(|s: &mut State, e, _: &mut Tx| s.on_picker_key(e));
     let mut rows = col().w_full().padding(6.0).gap(1.0);
     let found = s.matches();
