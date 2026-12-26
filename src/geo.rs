@@ -113,7 +113,7 @@ impl Camera {
         let s = self.scale();
         self.center.x -= dx as f64 / s;
         self.center.y -= dy as f64 / s;
-        self.clamp();
+        self.keep_in();
     }
 
     /// Zooms by `delta` doublings, keeping the ground under `at` still.
@@ -123,12 +123,14 @@ impl Camera {
         let moved = self.unproject(at, size);
         self.center.x += anchor.x - moved.x;
         self.center.y += anchor.y - moved.y;
-        self.clamp();
+        self.keep_in();
     }
 
-    fn clamp(&mut self) {
-        self.center.x = self.center.x.clamp(0.0, 0.36);
+    /// Stays between the date line and Africa, where hurricanes begin, and at a zoom the map has.
+    pub fn keep_in(&mut self) {
+        self.center.x = self.center.x.clamp(0.0, 0.47);
         self.center.y = self.center.y.clamp(0.2, 0.49);
+        self.zoom = self.zoom.clamp(MIN_ZOOM, MAX_ZOOM);
     }
 
     /// The camera that fits a circle of `radius_m` around `center`.
