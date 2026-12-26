@@ -150,6 +150,16 @@ mod tests {
         assert_eq!(hrrr().cell(Point::from_lat_lon(-30.0, -97.5)), None, "south of the equator");
     }
 
+    /// The same check for a cone that touches the earth at 25 degrees, with another radius.
+    #[test]
+    fn the_national_blends_cells_are_where_eccodes_puts_them() {
+        let grid = Grid::lambert(2345, 1597, [19.229, 233.7234], [2539.703; 2], 265.0, [25.0; 2], 6_371_200.0).unwrap();
+        for ([col, row], [lat, lon]) in [([0, 0], [19.229, -126.2766]), ([2344, 0], [20.331746, -69.208228]), ([0, 1596], [53.050563, -138.373268]), ([2344, 1596], [54.372791, -59.042190]), ([1200, 800], [40.673967, -97.547110])] {
+            let [x, y] = grid.place(Point::from_lat_lon(lat, lon)).unwrap_or_else(|| panic!("{col},{row} is on the grid"));
+            assert!((x - col as f64).abs() < 0.01 && (y - row as f64).abs() < 0.01, "{col},{row} came out as {x},{y}");
+        }
+    }
+
     #[test]
     fn a_world_of_cells_has_no_seam_whichever_way_it_runs() {
         // GFS starts at Greenwich, and ECMWF at the date line.

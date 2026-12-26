@@ -9,7 +9,7 @@
 //!   model has, and turn its units into the field's in each [`Piece`]. If its idea of a field differs, such as snow
 //!   worked out from a fixed ratio, say so in [`Model::note`].
 //! - **Hours** are counted from the start of the run, and may be any distance apart. A run's list may depend on when
-//!   it starts.
+//!   it starts. If a field comes less often than the rest, say which hours have it in [`Model::has`].
 //! - **Finding a field** takes two requests: the list of contents published beside each file ([`Model::contents`]),
 //!   then only the bytes [`Model::find`] picks from it. A server that ignores the range is refused.
 //! - **Totals** always run from the start of the run. If the file only has what fell since an earlier hour, return
@@ -17,6 +17,7 @@
 //! - **Rain and snow** ([`field::Field::Rate`]) is for models without simulated radar. Return the water that fell, and the
 //!   snow in it as a [`Part::Snow`], both as totals. If they run from the start of the run, name the hour to take away with
 //!   [`Earlier::Before`].
+//!   Hand [`picture::assemble_each`] one piece at a time, since a late total can have dozens.
 //! - **Wind** may follow the grid's own rows and columns. The file says so, and [`picture::assemble`] turns it to
 //!   true north.
 //! - **What falls** colours simulated radar. A model that says gives each kind as a [`Part::Falling`].
@@ -34,15 +35,21 @@ mod ecmwf;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub mod field;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
+mod gfs;
+#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub mod grib;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub mod grid;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod hrrr;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
+mod nbm;
+#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod noaa;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub mod picture;
+#[allow(dead_code, reason = "the forecast view uses these once it lands")]
+mod rrfs;
 
 use crate::net::Result;
 use field::{Field, Kind};
@@ -51,7 +58,7 @@ pub const HOUR_MS: i64 = 3600 * 1000;
 
 /// Every model, in the order they're offered.
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
-pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
+pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
 
 /// One run of a model, known by when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -114,13 +121,19 @@ pub trait Model: Sync {
     /// The hours a run forecasts, counted from its start, in order. Leave out the start itself.
     fn hours(&self, run: Run) -> Vec<u16>;
 
+    /// Whether it has a field at one of its hours. Some come less often than others.
+    fn has(&self, _hour: u16, _: Field) -> bool {
+        true
+    }
+
     /// How long after a run's start all of it is usually out, in minutes. A run is late well after that.
     fn ready_minutes(&self, run: Run) -> i64;
 
     /// Where its files are. Each has all of them, and is tried in turn. None ends in a slash.
     fn hosts(&self) -> &'static [&'static str];
 
-    /// The address of a list of a run's files, after the host. It must fit in one answer.
+    /// The address of a list of a run's files, after the host. A long list comes in pages, so ask for the next until there
+    /// are no more.
     fn listing(&self, run: Run) -> String;
 
     /// The hour a listed file shows is ready to read.
@@ -174,6 +187,11 @@ pub enum Part {
     North,
     /// What reaches the ground, if anything.
     Falling(fn(f32) -> Option<Kind>),
+    /// Where the wind blows from, in degrees clockwise from north. Its speed is a value.
+    Bearing,
+    /// How much of a total counts, from nought to one, such as whether it snowed. It comes just before the total's value for
+    /// the same period.
+    Share(fn(f32) -> f32),
     /// How much of a [`Field::Rate`]'s value is snow, in millimetres of water.
     Snow(fn(f32) -> f32),
 }

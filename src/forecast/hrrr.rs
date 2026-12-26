@@ -1,8 +1,7 @@
 //! HRRR, NOAA's High-Resolution Rapid Refresh: the lower 48 states in 3 km cells, run every hour.
 
-use super::field::{Field, Kind};
-use super::noaa::{Time, lines};
-use super::{Found, Model, Part, Run};
+use super::field::Field;
+use super::{Found, Model, Run, noaa};
 use crate::net::Result;
 
 pub struct Hrrr;
@@ -43,8 +42,7 @@ impl Model for Hrrr {
     }
 
     fn fields(&self) -> &'static [Field] {
-        use Field::*;
-        &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity]
+        noaa::STORM_FIELDS
     }
 
     fn runs(&self) -> &'static [u8] {
@@ -81,39 +79,7 @@ impl Model for Hrrr {
     }
 
     fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
-        const GROUND: &str = "surface";
-        const TWO_M: &str = "2 m above ground";
-        const TEN_M: &str = "10 m above ground";
-        let (now, celsius) = (Time::At(hour), Part::Value(|kelvin| kelvin - 273.15));
-        let (total, past_hour) = (Time::Over { from: 0, to: hour, what: "acc" }, Time::Over { from: hour.saturating_sub(1), to: hour, what: "max" });
-        let as_is = Part::Value(|value| value);
-        let wanted: &[(&str, &str, Time<'_>, Part)] = match field {
-            // Simulated radar shows where rain and snow are in more detail.
-            Field::Rate => return Err("HRRR has simulated radar instead".into()),
-            // Each kind is 1 where it falls.
-            Field::Radar => &[
-                ("REFC", "entire atmosphere", now, as_is),
-                ("CRAIN", GROUND, now, Part::Falling(|on| (on > 0.5).then_some(Kind::Rain))),
-                ("CSNOW", GROUND, now, Part::Falling(|on| (on > 0.5).then_some(Kind::Snow))),
-                ("CICEP", GROUND, now, Part::Falling(|on| (on > 0.5).then_some(Kind::Mix))),
-                ("CFRZR", GROUND, now, Part::Falling(|on| (on > 0.5).then_some(Kind::Mix))),
-            ],
-            Field::Precipitation => &[("APCP", GROUND, total, as_is)],
-            Field::Snowfall => &[("ASNOW", GROUND, total, Part::Value(|metres| metres * 1000.0))],
-            Field::Temperature => &[("TMP", TWO_M, now, celsius)],
-            Field::DewPoint => &[("DPT", TWO_M, now, celsius)],
-            Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-            Field::Gusts => &[("GUST", GROUND, now, as_is)],
-            Field::Pressure => &[("MSLMA", "mean sea level", now, Part::Value(|pascals| pascals / 100.0))],
-            Field::Cape => &[("CAPE", GROUND, now, as_is)],
-            Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, as_is)],
-        };
-        let lines = lines(contents, run)?;
-        let find = |(name, level, time, part): &(&str, &str, Time<'_>, Part)| {
-            let line = lines.iter().find(|line| line.is(name, level, *time)).ok_or_else(|| format!("no {name} at hour {hour}"))?;
-            Ok(line.piece(*part))
-        };
-        Ok(Found { pieces: wanted.iter().map(find).collect::<Result<_>>()?, earlier: None })
+        noaa::storm_field(contents, run, hour, field, "entire atmosphere", "MSLMA")
     }
 }
 

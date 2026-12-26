@@ -77,14 +77,17 @@ impl Sections<'_> {
         let section = |n: usize| self.held[n].ok_or_else(|| format!("a GRIB2 message without section {n}"));
         let reference_ms = section(1)?.time(12)?;
         let (from_ms, to_ms) = period(section(4)?, reference_ms)?;
-        let (grid, winds_follow_grid) = grid(section(3)?)?;
+        let (grid, winds_follow_grid, turns) = grid(section(3)?)?;
         let present = match section(6)?.u8(5)? {
             255 => None,
             254 => Some(self.bitmap.ok_or("a GRIB2 field shares a bitmap that isn't there")?),
             0 => Some(section(6)?.after(6)?),
             other => return Err(format!("can't read GRIB2 bitmap {other}").into()),
         };
-        let values = values(section(5)?, present, section(7)?, grid.len())?;
+        let mut values = values(section(5)?, present, section(7)?, grid.len())?;
+        if turns {
+            values.chunks_exact_mut(grid.cols).skip(1).step_by(2).for_each(<[f32]>::reverse);
+        }
         self.bitmap = present.or(self.bitmap);
         Ok(Message { grid, reference_ms, from_ms, to_ms, winds_follow_grid, values })
     }
@@ -167,9 +170,10 @@ fn period(section: Section<'_>, reference_ms: i64) -> Result<(i64, i64)> {
     if to < from { Err("a GRIB2 period ends before it begins".into()) } else { Ok((from, to)) }
 }
 
-/// The grid, and whether winds follow it.
-fn grid(section: Section<'_>) -> Result<(Grid, bool)> {
-    const ROW_MAJOR_FROM: u8 = 0b0011_1111;
+/// The grid, whether winds follow it, and whether every second row runs back the other way.
+fn grid(section: Section<'_>) -> Result<(Grid, bool, bool)> {
+    /// Columns before rows, or rows set off from one another.
+    const UNREADABLE: u8 = 0b0010_1111;
     const ALONG_GRID: u8 = 0b1000;
     let template = section.u16(12)?;
     if section.u8(5)? != 0 || section.u8(10)? != 0 {
@@ -180,32 +184,32 @@ fn grid(section: Section<'_>) -> Result<(Grid, bool)> {
         return Err(format!("a GRIB2 grid of {cols} by {rows}").into());
     }
     // Rows run one after another. Which way they go is in the grid itself.
-    let scan = |at: usize| -> Result<(bool, bool)> {
+    let scan = |at: usize| -> Result<(bool, bool, bool)> {
         let flags = section.u8(at)?;
-        if flags & ROW_MAJOR_FROM != 0 {
+        if flags & UNREADABLE != 0 {
             return Err(format!("can't read GRIB2 scanning mode {flags}").into());
         }
-        Ok((flags & 0x80 != 0, flags & 0x40 != 0))
+        Ok((flags & 0x80 != 0, flags & 0x40 != 0, flags & 0x10 != 0))
     };
     match template {
         0 => {
             if !matches!(section.u32(38)?, 0 | u32::MAX) {
                 return Err("a GRIB2 grid in units of its own".into());
             }
-            let (west, _) = scan(71)?;
+            let (west, _, turns) = scan(71)?;
             let from = [section.degrees(46)?, section.degrees(50)?];
             let to = [section.degrees(55)?, section.degrees(59)?];
-            Ok((Grid::lat_lon(cols, rows, from, to, west)?, section.u8(54)? & ALONG_GRID != 0))
+            Ok((Grid::lat_lon(cols, rows, from, to, west)?, section.u8(54)? & ALONG_GRID != 0, turns))
         }
         30 => {
             if section.u8(63)? & 0x80 != 0 {
                 return Err("a GRIB2 grid seen from the south pole".into());
             }
-            let (west, north) = scan(64)?;
+            let (west, north, turns) = scan(64)?;
             let cell = [section.u32(55)? as f64 / 1000.0 * if west { -1.0 } else { 1.0 }, section.u32(59)? as f64 / 1000.0 * if north { 1.0 } else { -1.0 }];
             let from = [section.degrees(38)?, section.degrees(42)?];
             let grid = Grid::lambert(cols, rows, from, cell, section.degrees(51)?, [section.degrees(65)?, section.degrees(69)?], earth_m(section)?)?;
-            Ok((grid, section.u8(46)? & ALONG_GRID != 0))
+            Ok((grid, section.u8(46)? & ALONG_GRID != 0, turns))
         }
         other => Err(format!("can't read GRIB2 grid template 3.{other}").into()),
     }
@@ -512,6 +516,19 @@ mod tests {
         assert_eq!(read.grid.cell(place), Some(6));
         let same = one(&[small_grid(), six_hours_on(), packing(0, 12, 0, &[]), no_bitmap(), section(7, &[])]).unwrap();
         assert!(close(&same.values, &[Some(100.0); 12]), "no bits means one value everywhere");
+    }
+
+    #[test]
+    fn rows_may_run_back_and_forth() {
+        let [five, seven] = plain(12);
+        let turned = |flags: u8| {
+            let mut grid = small_grid();
+            grid[71] = flags;
+            one(&[grid, six_hours_on(), five.clone(), no_bitmap(), seven.clone()])
+        };
+        let wanted = [0, 1, 2, 3, 7, 6, 5, 4, 8, 9, 10, 11].map(|raw| Some(100.0 + 0.2 * raw as f32));
+        assert!(close(&turned(0x10).unwrap().values, &wanted));
+        assert!(turned(0x20).is_err() && turned(0x01).is_err());
     }
 
     #[test]

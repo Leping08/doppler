@@ -78,6 +78,13 @@ left.
   parts together.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
   four times a day. `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
+- `forecast/rrfs.rs` is NOAA's RRFS, which took over from NAM in November 2026: the lower 48 states in 3 km cells, out to
+  18 hours every three hours and to 84 hours four times a day.
+- `forecast/nbm.rs` is the National Blend of Models, which weighs many models by how well they've done lately: the lower 48
+  states in 2.5 km cells, out to 11 days four times a day. It has no simulated radar, and its rain and snow totals come
+  every six hours.
+- `forecast/gfs.rs` is NOAA's GFS: the whole world in quarter-degree cells, out to 16 days four times a day. It gives no
+  snowfall, so that's worked out from its rain and snow, at ten inches from each inch of water.
 - `forecast/ecmwf.rs` is ECMWF's two models, over the whole world in cells of about 25 km. The Euro (IFS) goes 15 days
   out twice a day and 6 days out twice more, and Euro AI (AIFS) 15 days out four times a day. Neither has simulated
   radar, so they show how fast rain and snow fall, averaged since the step before. `forecast/aec.rs` unpacks their

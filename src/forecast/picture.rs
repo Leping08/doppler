@@ -30,47 +30,67 @@ pub struct Reading {
 /// Puts a field together. For a total that means every part of it, from the start of the run to the hour. Pieces for
 /// another run, hour or grid are refused: a picture must be what its label says.
 pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>) -> Result<Picture> {
-    let grid = pieces.first().ok_or("a field with nothing in it")?.1.grid;
-    if pieces.iter().any(|(_, m)| m.reference_ms != run.ms) {
-        return Err("a field from another run".into());
-    }
-    if pieces.iter().any(|(_, m)| m.grid != grid) {
-        return Err("a field in pieces that don't fit together".into());
-    }
+    assemble_each(field, run, hour, pieces.into_iter().map(Ok))
+}
+
+/// The same, from pieces read one at a time. Only a total's sum so far and the next piece are held at once, so that one in
+/// dozens of parts takes no more memory than any other field.
+pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterator<Item = Result<(Part, Message)>>) -> Result<Picture> {
     let valid = run.at(hour);
-    if field == Field::Rate {
-        return rate(run, hour, grid, pieces);
-    }
-    if field.is_total() {
-        let mut periods: Vec<[i64; 2]> = pieces.iter().map(|(_, m)| [m.from_ms, m.to_ms]).collect();
-        periods.sort();
-        // Each part must take up where the last left off.
-        let end = periods.iter().try_fold(run.ms, |at, [from, to]| (*from == at).then_some(*to));
-        if end != Some(valid) {
-            return Err("a total with a gap in it, or for another hour".into());
+    let mut grid = None;
+    let pieces = pieces.into_iter().map(|piece| {
+        let (part, message) = piece?;
+        if message.reference_ms != run.ms {
+            return Err("a field from another run".into());
         }
-    } else if pieces.iter().any(|(_, m)| m.to_ms != valid) {
-        return Err("a field for another hour".into());
+        if *grid.get_or_insert(message.grid) != message.grid {
+            return Err("a field in pieces that don't fit together".into());
+        }
+        Ok((part, message))
+    });
+    if field == Field::Rate {
+        return rate(run, hour, pieces.collect::<Result<_>>()?);
     }
 
+    let mut periods = Vec::new();
+    let mut share: Option<([i64; 2], Vec<f32>)> = None;
     let mut values: Option<Vec<f32>> = None;
     let (mut east, mut north) = (None, None);
+    let mut bearings = Vec::new();
     let mut kinds: Vec<u8> = Vec::new();
-    for (part, message) in pieces {
+    for piece in pieces {
+        let (part, message) = piece?;
+        let period = [message.from_ms, message.to_ms];
+        if !field.is_total() && message.to_ms != valid {
+            return Err("a field for another hour".into());
+        }
         match part {
             Part::Value(sum) => {
                 let mut message = message.values;
                 message.iter_mut().for_each(|v| *v = sum(*v));
+                if let Some((of, shares)) = share.take() {
+                    if of != period {
+                        return Err("a share of another total".into());
+                    }
+                    message.iter_mut().zip(shares).for_each(|(v, share)| *v *= share);
+                }
                 match &mut values {
                     Some(values) => values.iter_mut().zip(message).for_each(|(total, more)| *total += more),
                     None => values = Some(message),
                 }
+                periods.push(period);
             }
+            Part::Share(sum) if field.is_total() && share.is_none() => share = Some((period, message.values.into_iter().map(sum).collect())),
+            Part::Share(_) => return Err("a share without its total".into()),
             Part::East => east = Some(message),
             Part::North => north = Some(message),
+            Part::Bearing => {
+                let lean = leans(&message);
+                bearings = message.values.iter().enumerate().map(|(i, from)| bearing(*from as f64 + lean(i))).collect();
+            }
             Part::Snow(_) => return Err("snow in a field that isn't a rate".into()),
             Part::Falling(what) => {
-                kinds.resize(grid.len(), 0);
+                kinds.resize(message.values.len(), 0);
                 for (held, value) in kinds.iter_mut().zip(message.values) {
                     let Some(kind) = what(value) else { continue };
                     let code = kind as u8 + 1;
@@ -79,10 +99,18 @@ pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>)
             }
         }
     }
-    let mut bearings = Vec::new();
+    let grid = grid.ok_or("a field with nothing in it")?;
+    if field.is_total() {
+        periods.sort();
+        // Each part must take up where the last left off.
+        let end = periods.iter().try_fold(run.ms, |at, [from, to]| (*from == at).then_some(*to));
+        if end != Some(valid) || share.is_some() {
+            return Err("a total with a gap in it, or for another hour".into());
+        }
+    }
     let values = match (values, east, north) {
-        (Some(values), None, None) => values,
-        (None, Some(east), Some(north)) => {
+        (Some(values), None, None) if bearings.is_empty() == (field != Field::Wind) => values,
+        (None, Some(east), Some(north)) if bearings.is_empty() => {
             bearings = wind_bearings(&east, &north);
             east.values.into_iter().zip(north.values).map(|(u, v)| u.hypot(v)).collect()
         }
@@ -95,9 +123,10 @@ pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>)
 
 /// How much water falls each hour and how much of it is snow, from totals up to the hour. If they started before the step
 /// did, the same totals up to its start are taken away.
-fn rate(run: Run, hour: u16, grid: Grid, pieces: Vec<(Part, Message)>) -> Result<Picture> {
+fn rate(run: Run, hour: u16, pieces: Vec<(Part, Message)>) -> Result<Picture> {
     /// A cell with more than this much of one kind is that kind.
     const MOSTLY: f32 = 0.8;
+    let grid = pieces.first().ok_or("a field with nothing in it")?.1.grid;
     let valid = run.at(hour);
     let (mut water, mut snow) = ([None, None], [None, None]);
     let mut falling = None;
@@ -114,7 +143,7 @@ fn rate(run: Run, hour: u16, grid: Grid, pieces: Vec<(Part, Message)>) -> Result
                 }
                 continue;
             }
-            Part::East | Part::North => return Err("wind in a rate".into()),
+            _ => return Err("something else in a rate".into()),
         };
         // The water and the snow must be for the same time.
         let held = period[is_earlier as usize].get_or_insert([message.from_ms, message.to_ms]);
@@ -160,13 +189,20 @@ fn rate(run: Run, hour: u16, grid: Grid, pieces: Vec<(Part, Message)>) -> Result
 
 /// Where the wind blows from in every cell, turned to true north if it follows the grid.
 fn wind_bearings(east: &Message, north: &Message) -> Vec<u8> {
-    let grid = east.grid;
-    let bearing = |(i, (u, v)): (usize, (&f32, &f32))| {
-        let from = (-u).atan2(-v).to_degrees() as f64;
-        let lean = if east.winds_follow_grid { grid.lean(i % grid.cols, i / grid.cols) } else { 0.0 };
-        ((from + lean).rem_euclid(360.0) / 360.0 * 256.0).round() as u16 as u8
-    };
-    east.values.iter().zip(&north.values).enumerate().map(bearing).collect()
+    let lean = leans(east);
+    let from = |(i, (u, v)): (usize, (&f32, &f32))| bearing((-u).atan2(-v).to_degrees() as f64 + lean(i));
+    east.values.iter().zip(&north.values).enumerate().map(from).collect()
+}
+
+/// What to add to a wind's bearing in each cell to have it from true north.
+fn leans(wind: &Message) -> impl Fn(usize) -> f64 {
+    let (grid, follows) = (wind.grid, wind.winds_follow_grid);
+    move |i| if follows { grid.lean(i % grid.cols, i / grid.cols) } else { 0.0 }
+}
+
+/// Degrees as 256ths of a turn.
+fn bearing(degrees: f64) -> u8 {
+    (degrees.rem_euclid(360.0) / 360.0 * 256.0).round() as u16 as u8
 }
 
 impl Picture {
@@ -270,6 +306,37 @@ mod tests {
         // No data stays no data.
         let gap = rate(vec![water(12, &[f32::NAN]), snow(12, &[f32::NAN])]).unwrap();
         assert_eq!(known(&gap), [None; 4]);
+    }
+
+    #[test]
+    fn a_share_counts_only_part_of_its_own_total() {
+        let share = |from, to, values: &[f32]| (Part::Share(|v| v), message(small(), from, to, values));
+        let part = |from, to, values: &[f32]| (AS_IS, message(small(), from, to, values));
+        let total = |parts| assemble(Field::Snowfall, RUN, 12, parts);
+        let snow = total(vec![share(6, 12, &[1.0, 0.0, 0.5, 1.0]), part(6, 12, &[20.0]), share(0, 6, &[0.0, 0.0, 1.0, 1.0]), part(0, 6, &[100.0])]).unwrap();
+        assert_eq!(values(&snow), [Some(20), Some(0), Some(110), Some(120)]);
+        assert!(total(vec![share(0, 6, &[1.0]), part(0, 12, &[20.0])]).is_err(), "for another period");
+        assert!(total(vec![part(0, 12, &[20.0]), share(0, 12, &[1.0])]).is_err(), "nothing left to share");
+        assert!(total(vec![share(0, 12, &[1.0]), share(0, 12, &[1.0]), part(0, 12, &[20.0])]).is_err());
+        assert!(assemble(Field::Temperature, RUN, 12, vec![share(12, 12, &[1.0]), part(12, 12, &[20.0])]).is_err());
+    }
+
+    #[test]
+    fn a_wind_may_come_as_a_speed_and_a_bearing() {
+        let still = |values: &[f32]| Message { winds_follow_grid: false, ..message(small(), 6, 6, values) };
+        let wind = assemble(Field::Wind, RUN, 6, vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[0.0, 90.0, 270.0, 360.0]))]).unwrap();
+        assert_eq!((wind.bearings.as_slice(), values(&wind)), (&[0, 64, 192, 0][..], vec![Some(10); 4]));
+        assert!(assemble(Field::Wind, RUN, 6, vec![(AS_IS, still(&[10.0]))]).is_err(), "no bearing");
+        assert!(assemble(Field::Wind, RUN, 6, vec![(Part::Bearing, still(&[10.0]))]).is_err(), "no speed");
+        assert!(assemble(Field::Gusts, RUN, 6, vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
+    }
+
+    #[test]
+    fn a_piece_that_cannot_be_read_spoils_the_picture() {
+        let part = |from, to| Ok((AS_IS, message(small(), from, to, &[5.0])));
+        let total = |parts: Vec<Result<(Part, Message)>>| assemble_each(Field::Precipitation, RUN, 12, parts);
+        assert!(total(vec![part(6, 12), part(0, 6)]).is_ok());
+        assert!(total(vec![part(6, 12), part(0, 6), Err("damaged".into())]).is_err());
     }
 
     #[test]
