@@ -7,8 +7,8 @@ use crate::{LOWEST_TILT, NOTICE_SECONDS, State};
 
 /// Farther out than this, even the lowest beam is over the top of most storms.
 const REACH_M: f64 = 300_000.0;
-/// The most radars to step through.
-const MOST: usize = 6;
+/// The most radars to step through. Big cities have several airports' as well as the Weather Service's.
+const MOST: usize = 8;
 const CARD_SECONDS: f64 = 8.0;
 
 /// A radar, and how it sees a spot.
@@ -45,7 +45,7 @@ fn around(ground: Point) -> Vec<Radar> {
         let metres = geo::distance_bearing(site.at, ground).0;
         Radar { site, metres, beam_m: beam_height_m(metres) + site.elevation_m as f64 }
     };
-    let mut radars: Vec<Radar> = SITES.iter().map(see).filter(|r| r.metres < REACH_M).collect();
+    let mut radars: Vec<Radar> = SITES.iter().map(see).filter(|r| r.metres < r.site.reach_m().min(REACH_M)).collect();
     radars.sort_by(|a, b| a.metres.total_cmp(&b.metres));
     radars.truncate(MOST);
     radars
@@ -195,6 +195,13 @@ mod tests {
         assert!(radars.windows(2).all(|r| r[0].metres <= r[1].metres));
         assert!(radars.iter().all(|r| r.metres < REACH_M && r.beam_m > r.site.elevation_m as f64));
         assert!(around(Point::from_lat_lon(35.0, -50.0)).is_empty(), "the middle of the Atlantic");
+    }
+
+    #[test]
+    fn an_airports_radar_counts_only_as_far_as_it_sees() {
+        let airport = geo::site("TTPA").unwrap();
+        let has = |metres| around(geo::destination(airport.at, metres, 90.0)).iter().any(|r| std::ptr::eq(r.site, airport));
+        assert!(has(80_000.0) && !has(95_000.0));
     }
 
     #[test]

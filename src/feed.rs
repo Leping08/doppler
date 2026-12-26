@@ -4,11 +4,13 @@
 //! 1..=999, the volume's start time, the chunk's number, and S, I or E for its first, middle and
 //! last chunks. The bucket keeps about two days.
 
+mod airport;
+
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use crate::geo::Site;
+use crate::geo::{Kind, Site};
 use crate::net::{Client, Result};
 use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
 use crate::sweep::{Builder, Scan, same_tilt};
@@ -86,20 +88,19 @@ impl Feed {
 /// Starts the live and history threads; `publish` hears updates for the site they name.
 pub fn start(publish: impl Fn(&'static Site, Update) + Send + Sync + 'static) -> Feed {
     let publish: Arc<Publish> = Arc::new(publish);
-    let spawn = |name: &str, run: fn(&Receiver<Ask>, &Publish)| {
+    let spawn = |name: &str, begin: fn(Ask) -> Box<dyn Follow>| {
         let (tx, rx) = mpsc::channel();
         let publish = publish.clone();
-        std::thread::Builder::new().name(name.into()).spawn(move || run(&rx, &*publish)).expect("spawn a feed thread");
+        std::thread::Builder::new().name(name.into()).spawn(move || drive(&rx, &*publish, begin)).expect("spawn a feed thread");
         tx
     };
-    Feed { live: spawn("radar-live", drive::<Live>), history: spawn("radar-history", drive::<History>) }
+    Feed { live: spawn("radar-live", live), history: spawn("radar-history", history) }
 }
 
 type Publish = dyn Fn(&'static Site, Update) + Send + Sync;
 
 /// A feed of one site, which does its work a step at a time so that it can hear asks in between.
 trait Follow {
-    fn new(ask: Ask) -> Self;
     /// Hears another ask for the same site.
     fn hear(&mut self, ask: Ask);
     /// Time was lost, or a step failed: look at the bucket afresh, keeping what is already loaded.
@@ -109,19 +110,34 @@ trait Follow {
     fn step(&mut self, bucket: &Bucket, publish: &Publish) -> Result<Option<Duration>>;
     /// Nothing is left to do for now.
     fn caught_up(&self) -> bool;
-    fn failed() -> Update;
+    /// What to say when a step fails.
+    fn failed(&self) -> Update;
+}
+
+fn live(ask: Ask) -> Box<dyn Follow> {
+    match ask.site.kind {
+        Kind::Nexrad => Box::new(Live::new(ask)),
+        Kind::Airport => Box::new(airport::Live::new(ask)),
+    }
+}
+
+fn history(ask: Ask) -> Box<dyn Follow> {
+    match ask.site.kind {
+        Kind::Nexrad => Box::new(History::new(ask)),
+        Kind::Airport => Box::new(airport::History::new(ask)),
+    }
 }
 
 /// Runs a feed, trying again after a failure and waiting longer as failures follow each other.
-fn drive<F: Follow>(asks: &Receiver<Ask>, publish: &Publish) {
+fn drive(asks: &Receiver<Ask>, publish: &Publish, begin: fn(Ask) -> Box<dyn Follow>) {
     let Ok(ask) = asks.recv() else { return };
-    let (mut feed, mut site) = (F::new(ask), ask.site);
+    let (mut feed, mut site) = (begin(ask), ask.site);
     let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
     loop {
         let next = feed.step(&Bucket { get: &|url| client.bytes(url), site }, publish);
         let pause = next.unwrap_or_else(|error| {
             eprintln!("{}: {error}", site.id);
-            publish(site, F::failed());
+            publish(site, feed.failed());
             feed.recheck();
             failures += 1;
             Some(retry_after(failures))
@@ -149,7 +165,7 @@ fn drive<F: Follow>(asks: &Receiver<Ask>, publish: &Publish) {
                     if std::ptr::eq(ask.site, site) {
                         feed.hear(ask);
                     } else {
-                        (feed, site) = (F::new(ask), ask.site);
+                        (feed, site) = (begin(ask), ask.site);
                     }
                 }
                 failures = 0;
@@ -226,7 +242,7 @@ struct Live {
     caught_up: bool,
 }
 
-impl Follow for Live {
+impl Live {
     fn new(ask: Ask) -> Self {
         Self {
             ask,
@@ -243,7 +259,9 @@ impl Follow for Live {
             caught_up: false,
         }
     }
+}
 
+impl Follow for Live {
     /// A change of tilt needs nothing here: every tilt of the current volume is kept.
     fn hear(&mut self, ask: Ask) {
         self.ask = ask;
@@ -294,7 +312,7 @@ impl Follow for Live {
         self.caught_up
     }
 
-    fn failed() -> Update {
+    fn failed(&self) -> Update {
         Update::Offline
     }
 }
@@ -402,11 +420,13 @@ struct History {
     resting: bool,
 }
 
-impl Follow for History {
+impl History {
     fn new(ask: Ask) -> Self {
         Self { ask, from: 0, done: Vec::new(), left: None, failed: (0, 0), complete: false, resting: ask.want == Want::Nothing }
     }
+}
 
+impl Follow for History {
     fn hear(&mut self, ask: Ask) {
         self.resting = ask.want == Want::Nothing;
         match ask.want {
@@ -458,7 +478,7 @@ impl Follow for History {
         self.complete
     }
 
-    fn failed() -> Update {
+    fn failed(&self) -> Update {
         Update::HistoryFailed
     }
 }

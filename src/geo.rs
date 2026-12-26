@@ -3,6 +3,8 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::LazyLock;
 
+use crate::palette::Moment;
+
 pub const EARTH_M: f64 = 6_371_000.0;
 /// Longest range a Level II surveillance sweep reaches.
 pub const RANGE_M: f64 = 460_000.0;
@@ -169,14 +171,45 @@ impl Flight {
     }
 }
 
+/// Who runs a radar, and so what it measures and how it's published.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The Weather Service's own, which measure everything out to 460 km.
+    Nexrad,
+    /// An airport's Terminal Doppler radar. It sees finer detail close in, but has no dual polarization.
+    Airport,
+}
+
 #[derive(Debug)]
 pub struct Site {
+    pub kind: Kind,
     pub id: &'static str,
     pub name: &'static str,
     pub at: Point,
     pub elevation_m: f32,
 }
 
+impl Site {
+    pub fn is_airport(&self) -> bool {
+        self.kind == Kind::Airport
+    }
+
+    pub fn measures(&self, moment: Moment) -> bool {
+        !self.is_airport() || matches!(moment, Moment::Reflectivity | Moment::Velocity)
+    }
+
+    /// How far out all it measures goes, along the ground. An airport's reflectivity alone goes on to 417 km.
+    pub fn reach_m(&self) -> f64 {
+        if self.is_airport() { 89_000.0 } else { RANGE_M }
+    }
+
+    /// How wide its beam is, in degrees.
+    pub fn beam_deg(&self) -> f64 {
+        if self.is_airport() { 0.55 } else { 0.95 }
+    }
+}
+
+/// The Weather Service's radars, then the airports'.
 pub static SITES: LazyLock<Vec<Site>> = LazyLock::new(|| {
     include_str!("../assets/sites.tsv")
         .lines()
@@ -184,7 +217,9 @@ pub static SITES: LazyLock<Vec<Site>> = LazyLock::new(|| {
             let mut f = line.split('\t');
             let (id, name) = (f.next()?, f.next()?);
             let at = Point::from_lat_lon(f.next()?.parse().ok()?, f.next()?.parse().ok()?);
-            Some(Site { id, name, at, elevation_m: f.next()?.parse().ok()? })
+            let elevation_m = f.next()?.parse().ok()?;
+            let kind = if f.next() == Some("airport") { Kind::Airport } else { Kind::Nexrad };
+            Some(Site { kind, id, name, at, elevation_m })
         })
         .collect()
 });
@@ -193,8 +228,10 @@ pub fn site(id: &str) -> Option<&'static Site> {
     SITES.iter().find(|s| s.id == id)
 }
 
+/// The nearest of the Weather Service's radars. An airport's is only ever the user's own choice, since it
+/// measures less and doesn't see as far.
 pub fn nearest_site(p: Point) -> &'static Site {
-    SITES.iter().min_by(|a, b| distance_bearing(a.at, p).0.total_cmp(&distance_bearing(b.at, p).0)).expect("sites are embedded")
+    SITES.iter().filter(|s| !s.is_airport()).min_by(|a, b| distance_bearing(a.at, p).0.total_cmp(&distance_bearing(b.at, p).0)).expect("sites are embedded")
 }
 
 pub struct Place {
@@ -219,6 +256,17 @@ pub static PLACES: LazyLock<Vec<Place>> = LazyLock::new(|| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn airport_radars_come_last_and_are_never_the_nearest() {
+        assert_eq!(SITES.iter().filter(|s| s.is_airport()).count(), 45);
+        assert!(SITES.is_sorted_by_key(|s| s.is_airport()));
+        let tampa = site("TTPA").unwrap();
+        assert!(tampa.is_airport() && nearest_site(tampa.at).id == "KTBW");
+        // One of the Weather Service's own, though its name begins with a T.
+        assert!(!site("TJUA").unwrap().is_airport());
+        assert!(tampa.measures(Moment::Velocity) && !tampa.measures(Moment::Correlation));
+    }
 
     #[test]
     fn distance_and_bearing_match_a_known_pair() {

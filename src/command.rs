@@ -244,6 +244,10 @@ impl State {
             Command::Cells => !self.national || self.layers.cells,
             // The national picture has no heights.
             Command::Section => !self.national,
+            // From the national picture this goes to a radar that has it.
+            Command::Show(product) => self.national || self.site.measures(product.moment()),
+            // An airport's velocities come unfolded.
+            Command::Dealias => self.national || !self.site.is_airport(),
             _ => true,
         }
     }

@@ -15,8 +15,6 @@ use crate::sweep::{Scan, Sweep, same_tilt};
 use crate::theme::Theme;
 use crate::{Measure, State};
 
-/// About how wide the beam is, in degrees, out to where it has half its power.
-const BEAM_DEG: f64 = 0.95;
 /// The most unscanned height two beams may leave between them and still have it filled in. Storms
 /// change more than that over a few kilometres.
 const WIDEST_GAP_M: f64 = 1_500.0;
@@ -169,7 +167,7 @@ impl Slice {
                 let f = &sweep.format;
                 Some(Beam {
                     height_m: sweep.beam_height_m(ground_m),
-                    half_m: sweep.slant_m(ground_m) * (BEAM_DEG / 2.0).to_radians(),
+                    half_m: sweep.slant_m(ground_m) * (site.beam_deg() / 2.0).to_radians(),
                     echo: if let Echo::Value(v) = echo { Echo::Value(v - storm) } else { echo },
                     // Wrapped velocities differ by up to twice the radar's limit.
                     steepest: if f.interval > 0.0 { STEEPEST.min(f.interval / f.scale / 2.0) } else { f32::INFINITY },

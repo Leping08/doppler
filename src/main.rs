@@ -12,6 +12,7 @@ mod feed;
 mod geo;
 mod gpu;
 mod layers;
+mod level3;
 mod location;
 mod menu;
 mod mosaic;
@@ -151,6 +152,8 @@ pub struct State {
     pub link: Link,
     /// The product on show, or while the map is split, the one in the half in focus.
     pub product: Product,
+    /// What the user chose for each half, left first, while the radar on show doesn't measure it all.
+    put_away: Option<[Product; 2]>,
     pub smooth: bool,
     /// Velocities show with their folds undone.
     pub unfold: bool,
@@ -267,6 +270,15 @@ impl State {
 
     /// As it was left.
     fn opened(kept: prefs::Kept) -> Self {
+        let mut state = Self::as_left(kept);
+        let notice = state.notice;
+        state.fit_products();
+        // Nothing was just changed that would need explaining.
+        state.notice = notice;
+        state
+    }
+
+    fn as_left(kept: prefs::Kept) -> Self {
         let prefs = kept.saved.clone();
         let site = geo::site(&prefs.site).unwrap_or_else(|| geo::site("KTLX").expect("KTLX is embedded"));
         let system_dark = theme::system_dark();
@@ -287,6 +299,7 @@ impl State {
             hovered_site: None,
             link: Link::Connecting,
             product: prefs.product,
+            put_away: None,
             smooth: prefs.smooth,
             unfold: prefs.unfold,
             scans: Vec::new(),
@@ -482,7 +495,7 @@ impl State {
     fn leave_national(&mut self) {
         let [x, y] = self.camera.project(self.site.at, self.size);
         let in_view = (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y);
-        self.open_site(if in_view { self.site } else { geo::nearest_site(self.camera.center) });
+        self.open_site(if in_view && self.products().iter().all(|p| self.site.measures(p.moment())) { self.site } else { geo::nearest_site(self.camera.center) });
     }
 
     /// Goes to the whole country, or back to the radar.
@@ -509,7 +522,7 @@ impl State {
         if self.national && !national {
             let pointed = self.pointer.map(|at| self.camera.unproject(at, self.size));
             let focus = self.flight.map(|f| f.to.center).or(pointed).unwrap_or(self.camera.center);
-            if geo::distance_bearing(self.site.at, focus).0 > SEES_WELL_M && !self.is_chosen_for(focus) {
+            if geo::distance_bearing(self.site.at, focus).0 > SEES_WELL_M.min(self.site.reach_m()) && !self.is_chosen_for(focus) {
                 self.follow(geo::nearest_site(focus));
             }
         }
@@ -666,7 +679,7 @@ impl State {
 
     fn go_here(&mut self) {
         let Some(here) = self.here else { return };
-        let site = geo::nearest_site(here);
+        let site = self.radar_over(here);
         if geo::distance_bearing(site.at, here).0 > geo::RANGE_M {
             self.notice = Some(("No radar here covers your location", self.now + NOTICE_SECONDS));
             return;
@@ -832,7 +845,13 @@ impl State {
     }
 
     fn home(&self) -> Camera {
-        Camera::around(self.site.at, 190_000.0, self.size)
+        Camera::around(self.site.at, if self.site.is_airport() { 100_000.0 } else { 190_000.0 }, self.size)
+    }
+
+    /// The radar to watch a place from: an airport's that's already on show, if it reaches, or the nearest.
+    pub fn radar_over(&self, at: Point) -> &'static Site {
+        let reaches = self.site.is_airport() && geo::distance_bearing(self.site.at, at).0 < self.site.reach_m();
+        if reaches { self.site } else { geo::nearest_site(at) }
     }
 
     fn follow(&mut self, site: &'static Site) {
@@ -840,6 +859,7 @@ impl State {
             return;
         }
         self.site = site;
+        self.fit_products();
         (self.scans, self.tilts, self.tilt) = (Vec::new(), Vec::new(), LOWEST_TILT);
         (self.at, self.next_frame) = (None, None);
         self.rainfall.aside.forget_radar();
@@ -868,7 +888,7 @@ impl State {
         let Some(((min, max), center)) = shape else { return };
         let radius = ((max.x - min.x).max(max.y - min.y) / center.per_metre()).max(70_000.0);
         // Watch it from a radar that sees it well.
-        if geo::distance_bearing(self.site.at, center).0 > 150_000.0 {
+        if geo::distance_bearing(self.site.at, center).0 > self.site.reach_m().min(150_000.0) {
             self.follow(geo::nearest_site(center));
         }
         let mut to = Camera::around(center, radius, self.size);
@@ -895,7 +915,8 @@ impl State {
 
     fn site_at(&self, at: [f32; 2]) -> Option<&'static Site> {
         let away = |s: &Site| self.away(s.at, at);
-        SITES.iter().filter(|s| away(s) < 10.0).min_by(|a, b| away(a).total_cmp(&away(b)))
+        // Over the whole country an airport's is hidden, and would only be in the way of the one beside it.
+        SITES.iter().filter(|s| away(s) < 10.0 && !(self.national && s.is_airport())).min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     /// Puts away whatever takes the map's clicks, since only one thing can at a time.
@@ -1461,7 +1482,7 @@ fn main() {
                     && (!s.layers.stations || s.stations.settled())
                     && s.cells_settled()
                     && s.rainfall.settled()
-                    && s.scan().is_some_and(|s| s.sweeps.iter().all(|s| s.as_ref().is_some_and(|s| s.complete())))
+                    && s.scan().is_some_and(|scan| Product::ALL.map(Product::moment).into_iter().filter(|&m| s.site.measures(m)).all(|m| scan.sweeps[m as usize].as_ref().is_some_and(|s| s.complete())))
         });
     app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());
     notify::on_click(app.handle());

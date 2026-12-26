@@ -218,7 +218,7 @@ fn labels(s: &State, side: Side) -> El {
     };
     if let Some(site) = s.hovered_site {
         let [x, y] = s.camera.project(site.at, s.size);
-        let name = format!("{}  {}", site.id, site.name);
+        let name = format!("{}  {}{}", site.id, site.name, if site.is_airport() { " airport radar" } else { "" });
         taken.push([x, y - 10.0, x + 20.0 + name.len() as f32 * 7.0, y + 10.0]);
         layer = layer.child(label([x + 11.0, y - 8.5], 12.5, &name, t.ink(), "hovered-site".into()));
     }
@@ -840,8 +840,8 @@ fn timeline(s: &State) -> El {
     const TILT_W: f32 = 92.0;
     const UNFOLD_W: f32 = 58.0;
     const GAP: f32 = 10.0;
-    let velocity = Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
-    let extras = [(velocity, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
+    let folds = s.can(Command::Dealias) && Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
+    let extras = [(folds, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
     let track = DOCK_W - 2.0 * DOCK_PAD - PLAY_W - TIME_W - 2.0 * GAP - extras;
     let mut bar = row()
         .key("timeline")
@@ -852,7 +852,7 @@ fn timeline(s: &State) -> El {
         .child(play_button(s).w(PLAY_W))
         .child(scrubber(s, track))
         .child(shown_time(s).w(TIME_W));
-    if velocity {
+    if folds {
         bar = bar.child(switch(t, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
     }
     if s.national { bar } else { bar.child(tilt_stepper(s).w(TILT_W)) }
@@ -993,22 +993,24 @@ fn products(s: &State) -> El {
     let mut group = row().key("products").role("radiogroup").label(if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() }).padding(2.5).radius(8.0).fill(t.tint(0.05));
     for product in Product::ALL {
         let on = s.is_on(Command::Show(product)) == Some(true);
+        let measured = s.can(Command::Show(product));
         group = group.child(
             row()
                 .key(product.name())
                 .role("radio")
                 .label(product.name())
-                .help(product.name())
+                .help(if measured { product.name().to_owned() } else { format!("{} isn\u{2019}t measured by airport radars", product.name()) })
                 .checked(on)
+                .disabled(!measured)
                 .h(23.0)
                 .px(8.0)
                 .items_center()
                 .radius(6.0)
                 .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on { 0.0 } else { 0.04 }))
+                .hover(t.tint(if on || !measured { 0.0 } else { 0.04 }))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.choose(product))
-                .child(text(product.short_name()).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
+                .child(text(product.short_name()).font(CONTROL).color(if on { t.ink() } else if measured { t.soft() } else { t.soft().alpha(0.35) })),
         );
     }
     group
@@ -1116,7 +1118,7 @@ fn whereabouts(s: &State, p: &Probe) -> String {
 fn about(s: &State, product: Product) -> String {
     match product {
         Product::Reflectivity => "Echo strength".to_owned(),
-        Product::Velocity => if s.unfold { "Toward / away" } else { "As measured" }.to_owned(),
+        Product::Velocity => if s.unfold || s.site.is_airport() { "Toward / away" } else { "As measured" }.to_owned(),
         Product::StormRelative => {
             let (name, [east, north]) = match s.storm_motion() {
                 Some(Motion::Cell(v)) => (format!("Cell {}", s.cells.selected.as_deref().unwrap_or_default()), v),
@@ -1192,7 +1194,7 @@ fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {
     row()
         .key(format!("site-{}", site.id))
         .role("option")
-        .label(format!("{} {}", site.id, site.name))
+        .label(format!("{} {}{}", site.id, site.name, if site.is_airport() { ", airport radar" } else { "" }))
         .w_full()
         .h(34.0)
         .px(10.0)
@@ -1203,7 +1205,7 @@ fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {
         .hover(t.tint(0.05))
         .on_press(move |s: &mut State| s.open_site(site))
         .child(text(site.name).font(STRONG).color(t.ink()))
-        .child(text(site.id).font(SMALL).color(t.soft()))
+        .child(text(if site.is_airport() { format!("{} \u{b7} Airport", site.id) } else { site.id.to_owned() }).font(SMALL).color(t.soft()))
         .child(spacer())
         .child(text(away).font(SMALL).color(t.soft()))
 }
@@ -1371,6 +1373,7 @@ pub const SCENES: &[Scene] = &[
         s.places[0].zones.clear();
         s.elsewhere_open = true;
     }),
+    ("airport", |s| s.site = geo::site("TTPA").expect("TTPA is embedded")),
     ("rainfall", |s| rainfall::scene(s, Source::Gauges, 1)),
     ("rainfall-light", |s| {
         rainfall::scene(s, Source::Gauges, 1);

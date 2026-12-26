@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::State;
+use crate::{NOTICE_SECONDS, State};
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::palette::{Moment, Product};
 use crate::sweep::Sweep;
@@ -88,6 +88,7 @@ impl State {
     /// Splits the map, going to a radar from the national picture, which has only one product. Or
     /// goes back to one map, of the product in focus.
     pub fn toggle_compare(&mut self) {
+        self.put_away = None;
         if self.is_split() {
             self.compare = None;
             return;
@@ -144,12 +145,36 @@ impl State {
         }
     }
 
+    /// Puts away products the radar doesn't measure, and brings back those the last one lacked.
+    pub fn fit_products(&mut self) {
+        let wanted = self.put_away.take().unwrap_or(self.products());
+        let measured = |p: Product| self.site.measures(p.moment());
+        let beside = |other: Product| if other == Product::Reflectivity { Product::Velocity } else { Product::Reflectivity };
+        let [left, right] = wanted;
+        let shown = match wanted.map(measured) {
+            [true, true] => wanted,
+            [true, false] => [left, beside(left)],
+            [false, true] => [beside(right), right],
+            [false, false] if self.compare.is_some() => [Product::Reflectivity, Product::Velocity],
+            [false, false] => [Product::Reflectivity; 2],
+        };
+        self.product = self.focus().pick(shown[0], shown[1]);
+        if let Some(c) = &mut self.compare {
+            c.other = c.focus.pick(shown[1], shown[0]);
+        }
+        if shown != wanted {
+            self.put_away = Some(wanted);
+            self.notice = Some(("Airport radars measure only reflectivity and velocity", self.now + NOTICE_SECONDS));
+        }
+    }
+
     /// Puts a product in the half in focus. One the other half has changes places with it.
     pub fn put(&mut self, product: Product) {
         if let Some(c) = self.compare.as_mut().filter(|c| c.other == product) {
             c.other = self.product;
         }
         self.product = product;
+        self.put_away = None;
     }
 
     /// Moves the focus to a half that shows velocity, or puts storm-relative velocity in one:
@@ -259,7 +284,7 @@ impl State {
 mod tests {
     use super::*;
     use crate::geo::{self, Flight, Point};
-    use crate::{Measure, Phase};
+    use crate::{Command, Measure, Phase};
 
     fn split() -> State {
         let mut s = State::new();
@@ -387,6 +412,48 @@ mod tests {
         assert!(s.speaks(Side::Left), "the pointer isn't what the finished one goes by");
         s.focus_on_pointer();
         assert!(s.speaks(Side::Right) && !s.speaks(Side::Left));
+    }
+
+    #[test]
+    fn products_an_airport_radar_lacks_come_back_with_one_that_has_them() {
+        let (tampa, ruskin) = (geo::site("TTPA").unwrap(), geo::site("KTBW").unwrap());
+        let mut s = State::new();
+        s.compare = None;
+        s.site = ruskin;
+        s.product = Product::Correlation;
+        s.open_site(tampa);
+        assert_eq!((s.product, s.prefs().product), (Reflectivity, Product::Correlation));
+        assert!(s.notice.is_some() && !s.can(Command::Show(Product::Correlation)) && !s.can(Command::Dealias));
+        s.open_site(ruskin);
+        assert_eq!(s.product, Product::Correlation);
+
+        s.open_site(tampa);
+        s.choose(Product::Velocity);
+        s.open_site(ruskin);
+        assert_eq!(s.product, Product::Velocity, "chosen since");
+    }
+
+    #[test]
+    fn halves_stay_different_on_an_airport_radar() {
+        let (tampa, ruskin) = (geo::site("TTPA").unwrap(), geo::site("KTBW").unwrap());
+        for (chosen, stand_in) in [
+            ([Product::Correlation, StormRelative], [Reflectivity, StormRelative]),
+            ([Reflectivity, Product::SpectrumWidth], [Reflectivity, Product::Velocity]),
+            ([Product::SpectrumWidth, Product::Correlation], [Reflectivity, Product::Velocity]),
+            ([StormRelative, Reflectivity], [StormRelative, Reflectivity]),
+        ] {
+            for focus in Side::BOTH {
+                let mut s = split();
+                s.site = ruskin;
+                s.product = focus.pick(chosen[0], chosen[1]);
+                s.compare = Some(Compare { focus, other: focus.pick(chosen[1], chosen[0]), over: None });
+                s.open_site(tampa);
+                assert_eq!((s.products(), s.focus()), (stand_in, focus));
+                s.focus_on(focus.across());
+                s.open_site(ruskin);
+                assert_eq!(s.products(), chosen);
+            }
+        }
     }
 
     #[test]

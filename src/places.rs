@@ -252,10 +252,10 @@ impl State {
         }
     }
 
-    /// Flies to a saved place, on the radar nearest to it.
+    /// Flies to a saved place, on the radar nearest to it, or an airport's already on show.
     pub fn visit(&mut self, index: usize) {
         let Some(at) = self.places.get(index).map(Place::at) else { return };
-        let site = geo::nearest_site(at);
+        let site = self.radar_over(at);
         if geo::distance_bearing(site.at, at).0 > geo::RANGE_M {
             self.notice = Some(("No radar here covers this place", self.now + NOTICE_SECONDS));
         } else {

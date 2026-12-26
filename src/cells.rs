@@ -15,11 +15,11 @@ use rune::AppHandle;
 
 use crate::feed::{HISTORY_SECONDS, parallel, tags};
 use crate::geo::{Point, Site};
+use crate::level3::{BUCKET, stamp, starts};
 use crate::net::{Client, Result, is_refusal};
 use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
 use crate::{Link, State};
 
-const BUCKET: &str = "https://unidata-nexrad-level3.s3.amazonaws.com";
 const POLL: Duration = Duration::from_secs(20);
 const WORKERS: usize = 4;
 /// Times to ask for a file the bucket won't give.
@@ -412,7 +412,7 @@ impl Feed {
 
     /// Lists the past hour's volumes, and queues the ones not held yet or whose circulations are missing.
     fn look(&mut self, get: Get<'_>, now_ms: i64) -> Result<()> {
-        let since = jiff::Timestamp::from_millisecond(now_ms - LOOK_MS)?.strftime("%Y_%m_%d_%H_%M_%S").to_string();
+        let since = stamp(now_ms - LOOK_MS)?;
         let list = |product: &&str| {
             let (prefix, after) = (self.key(product, ""), self.key(product, &since));
             let listing = String::from_utf8(get(&format!("{BUCKET}/?list-type=2&prefix={prefix}&start-after={after}"))?)?;
@@ -431,12 +431,6 @@ impl Feed {
         self.queue = storms.into_iter().filter(wanted).map(|time| (time.clone(), circulations.contains(&time))).collect();
         Ok(())
     }
-}
-
-/// When the volume in a name began, in Unix milliseconds.
-fn starts(time: &str) -> Option<i64> {
-    let time = jiff::civil::DateTime::strptime("%Y_%m_%d_%H_%M_%S", time).ok()?;
-    Some(time.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond())
 }
 
 #[cfg(test)]

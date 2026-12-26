@@ -25,7 +25,7 @@ pub struct Format {
     pub gate_m: f32,
     pub scale: f32,
     pub offset: f32,
-    /// Codes after which velocity wraps around; 0 for the other moments.
+    /// Codes after which velocity wraps around; 0 for the other moments, and where it comes unfolded.
     pub interval: f32,
 }
 
@@ -36,7 +36,7 @@ pub struct Sweep {
     pub elevation_deg: f32,
     /// One byte per gate, `rows * gates`; row `i` is centred on azimuth `(i + 0.5) * 360 / rows`.
     pub codes: Vec<u8>,
-    /// Whole intervals to add to each velocity code; empty for the other moments.
+    /// Whole intervals to add to each velocity code; empty when nothing wraps.
     pub folds: Vec<i8>,
     /// The wind this sweep's velocities fit, for the layer storms move with.
     pub wind: Option<Wind>,
@@ -91,9 +91,21 @@ impl Sweep {
         sweep
     }
 
+    /// A sweep that comes whole, scanned at `ms`: the azimuth of each radial's middle, and its codes.
+    pub fn whole<'a>(moment: Moment, format: Format, elevation_deg: f32, ms: i64, radials: impl Iterator<Item = (f32, &'a [u8])>) -> Self {
+        let mut sweep = Self::new(moment, format);
+        radials.for_each(|(azimuth, codes)| sweep.insert(azimuth, elevation_deg, ms, codes));
+        if moment == Moment::Velocity {
+            sweep.unfold();
+        }
+        sweep
+    }
+
     fn unfold(&mut self) {
         let f = self.format;
-        self.folds = dealias::folds(&self.codes, f.gates, f.offset, f.interval);
+        if f.interval > 0.0 {
+            self.folds = dealias::folds(&self.codes, f.gates, f.offset, f.interval);
+        }
         self.wind = self.fit_wind();
     }
 

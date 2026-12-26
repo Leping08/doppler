@@ -209,7 +209,8 @@ impl State {
             unfold: self.unfold,
             layers: self.layers,
             site: self.site.id.into(),
-            product: self.product,
+            // What the user chose, even while an airport radar can't show it.
+            product: self.put_away.map_or(self.product, |[left, right]| self.focus().pick(left, right)),
             tilt: self.tilt,
             // Until the map is laid out, it's still where it was left.
             view: match self.size[0] == 0.0 {

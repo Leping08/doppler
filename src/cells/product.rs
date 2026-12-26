@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 
 use super::{Cell, Rotation};
-use crate::geo::{Point, Site, destination, distance_bearing};
+use crate::geo::{Site, destination};
+use crate::level3::{HEADER, Message, i16_at, i32_at};
 use crate::net::Result;
 
 const NST: i16 = 58;
@@ -18,8 +19,6 @@ const MPS_PER_KNOT: f64 = 1852.0 / 3600.0;
 const KILOFOOT_M: f64 = 304.8;
 /// Between the positions of a forecast.
 pub const FORECAST_SECONDS: f64 = 15.0 * 60.0;
-/// The header each message and each table begins with.
-const HEADER: usize = 120;
 
 /// Metres east and north of the radar.
 type Offset = [f64; 2];
@@ -93,55 +92,6 @@ pub fn circulations(file: &[u8], site: &Site) -> Result<(i64, Circulations)> {
     };
     let found: Option<Circulations> = rows.iter().map(circulation).collect();
     Ok((message.ms, found.filter(|f| !f.is_empty()).ok_or("an unreadable circulation")?))
-}
-
-// ---- the message
-
-struct Message<'a> {
-    body: &'a [u8],
-    ms: i64,
-}
-
-fn i16_at(bytes: &[u8], at: usize) -> Option<i16> {
-    Some(i16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
-}
-
-fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
-    Some(i32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-}
-
-impl<'a> Message<'a> {
-    /// Skips the two lines that address the file, and checks that it's whole, of this kind, and from this radar.
-    fn open(file: &'a [u8], code: i16, site: &Site) -> Result<Self> {
-        const NEAR_M: f64 = 20_000.0;
-        const END: &[u8] = b"\r\r\n";
-        let ends: Vec<usize> = file.windows(END.len()).take(120).enumerate().filter(|(_, w)| *w == END).map(|(i, _)| i + END.len()).collect();
-        let body = file.get(*ends.get(1).ok_or("no heading")?..).unwrap_or_default();
-        if body.len() < HEADER || i16_at(body, 0) != Some(code) || i16_at(body, 18) != Some(-1) {
-            return Err("not the product asked for".into());
-        }
-        let length = i32_at(body, 8).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-        let body = body.get(..length).filter(|b| b.len() >= HEADER).ok_or("a file cut short")?;
-        let degrees = |at| i32_at(body, at).map_or(f64::NAN, |v| v as f64 / 1000.0);
-        let (lat, lon) = (degrees(20), degrees(24));
-        if !((-85.0..=85.0).contains(&lat) && distance_bearing(site.at, Point::from_lat_lon(lat, lon)).0 < NEAR_M) {
-            return Err("a product from another radar".into());
-        }
-        let (day, second) = (i16_at(body, 40).unwrap_or(0) as i64, i32_at(body, 42).unwrap_or(0) as i64);
-        Ok(Self { body, ms: ((day - 1) * 86_400 + second) * 1000 })
-    }
-
-    /// What follows a block's own header, or `None` when the message has no such block.
-    fn block(&self, pointer: usize, id: i16) -> Result<Option<&'a [u8]>> {
-        let start = i32_at(self.body, pointer).and_then(|n| usize::try_from(n).ok()).and_then(|n| n.checked_mul(2)).ok_or("a bad offset")?;
-        if start == 0 {
-            return Ok(None);
-        }
-        let block = self.body.get(start..).unwrap_or_default();
-        let length = i32_at(block, 4).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
-        let whole = i16_at(block, 0) == Some(-1) && i16_at(block, 2) == Some(id);
-        Ok(Some(block.get(8..length).filter(|_| whole).ok_or("a damaged block")?))
-    }
 }
 
 // ---- the drawing
@@ -384,7 +334,7 @@ fn strongest(notes: &[String]) -> HashMap<String, (f32, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geo;
+    use crate::geo::{self, distance_bearing};
 
     const STORMS: &[u8] = include_bytes!("../../assets/example-storms.bin");
     const CIRCULATIONS: &[u8] = include_bytes!("../../assets/example-rotation.bin");

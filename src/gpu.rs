@@ -379,9 +379,15 @@ impl Engine {
             pen.pick(pass, &Stroke { width, color, round: true });
             pass.draw(0..4, range);
         };
-        let all = 0..SITES.len() as u32;
-        dots(6.5, line(0.0, halo, 0.8).color, all.clone());
-        dots(4.0, line(0.0, paint.site, 0.9).color, all);
+        // The airports' come last. They'd crowd the whole country.
+        let count = SITES.partition_point(|s| !s.is_airport()) as u32;
+        if !scene.national {
+            let airports = count..SITES.len() as u32;
+            dots(5.5, line(0.0, halo, 0.8).color, airports.clone());
+            dots(3.0, line(0.0, paint.site, 0.9).color, airports);
+        }
+        dots(6.5, line(0.0, halo, 0.8).color, 0..count);
+        dots(4.0, line(0.0, paint.site, 0.9).color, 0..count);
         if let Some(i) = hovered {
             dots(9.0, opaque(paint.current_site), i..i + 1);
         }

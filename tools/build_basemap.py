@@ -344,11 +344,18 @@ ranked = sorted(places.items(), key=lambda p: -p[1])
 (OUT / "places.tsv").write_text("".join(f"{n}\t{a}\t{o}\t{p}\n" for (n, a, o), p in ranked))
 
 request = urllib.request.Request("https://api.weather.gov/radar/stations", headers={"User-Agent": "doppler-basemap"})
-sites = []
+# Where the list's own name is misspelled, abbreviated, or no longer says which city it's for.
+AIRPORT_NAMES = {"TBWI": "Baltimore", "TCMH": "Columbus", "TDFW": "Dallas/Fort Worth", "TDJT": "West Palm Beach", "TICH": "Wichita",
+                 "TLVE": "Cleveland", "TSDF": "Louisville"}
+sites, airports = [], []
 for f in json.load(urllib.request.urlopen(request))["features"]:
     p, (lon, lat) = f["properties"], f["geometry"]["coordinates"]
+    row = (p["id"], AIRPORT_NAMES.get(p["id"], re.sub(r",(?=\S)", ", ", p["name"])), round(lat, 5), round(lon, 5), round(p["elevation"]["value"] or 0))
     if p["stationType"] == "WSR-88D" and -180 < lon < -60:
-        sites.append((p["id"], p["name"], round(lat, 5), round(lon, 5), round(p["elevation"]["value"])))
-(OUT / "sites.tsv").write_text("".join("\t".join(map(str, s)) + "\n" for s in sorted(sites)))
+        sites.append(row)
+    elif p["stationType"] == "TDWR":
+        airports.append((*row, "airport"))
+# The airports' radars go last, which the map counts on to draw them apart.
+(OUT / "sites.tsv").write_text("".join("\t".join(map(str, s)) + "\n" for s in sorted(sites) + sorted(airports)))
 print("places", len(places), "sites", len(sites))
 write_names(counties, simple)

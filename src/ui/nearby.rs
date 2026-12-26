@@ -51,7 +51,7 @@ fn radar_row(s: &State, radar: &Radar) -> El {
     row()
         .key(format!("nearby-{}", site.id))
         .role("radio")
-        .label(format!("{} {}, {detail}", site.name, site.id))
+        .label(format!("{} {}{}, {detail}", site.name, site.id, if site.is_airport() { ", airport radar" } else { "" }))
         .checked(on)
         .w_full()
         .px(10.0)

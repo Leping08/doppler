@@ -52,6 +52,11 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | 0, +, − | Recentre, zoom in, zoom out |
 | ⌘, | Settings: dark, light or matching macOS, and the units for distance, rainfall, height, wind and temperature |
 
+The smaller dots are 45 airports' Terminal Doppler radars, which you'll see once you zoom in from the whole
+country. They show finer detail within 89 km, and the lowest tilt's reflectivity on to 417 km. They measure
+only reflectivity and velocity, so the other products are dimmed, and come back with a radar that has them.
+Doppler goes to one only when you choose it.
+
 Every command is in the menu bar too. Doppler reopens with the radar, product, tilt, layers and view you
 left.
 
@@ -60,6 +65,10 @@ left.
 - `feed.rs` follows one site's Level II chunks in NOAA's public bucket. New radials land in the
   sweep a few seconds after the radar scans them. A second thread fetches the past hour at the tilt
   in view.
+- `feed/airport.rs` does the same for an airport's radar, from NOAA's Level III files. A scan of each tilt
+  comes about every six minutes, and the lowest about every minute with storms near the airport. Not every
+  airport's radar is always on the air.
+- `level3.rs` opens those files, and the storm cells'.
 - `sweep.rs` assembles each pass at each tilt into one byte per gate.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
