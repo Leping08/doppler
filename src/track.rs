@@ -9,6 +9,7 @@ use jiff::tz::TimeZone;
 use crate::alerts::Warning;
 use crate::geo::{Point, destination, distance_bearing};
 use crate::places::Place;
+use crate::units::Units;
 
 const MILE_M: f64 = 1609.344;
 /// A storm this close has reached a place. Its rain, hail and wind are miles across, and of 119
@@ -169,18 +170,18 @@ pub struct Arrival {
     pub at: Timestamp,
 }
 
-pub fn arrival_text(warning: &Warning, place: &Place, now: Timestamp, zone: &TimeZone) -> Option<String> {
-    Some(arrival(warning, place, now, zone)?.text)
+pub fn arrival_text(warning: &Warning, place: &Place, now: Timestamp, zone: &TimeZone, units: Units) -> Option<String> {
+    Some(arrival(warning, place, now, zone, units)?.text)
 }
 
 /// `None` when the storm doesn't come near, isn't located, or the warning has ended: never a sign
 /// that a place is safe.
-pub fn arrival(warning: &Warning, place: &Place, now: Timestamp, zone: &TimeZone) -> Option<Arrival> {
+pub fn arrival(warning: &Warning, place: &Place, now: Timestamp, zone: &TimeZone, units: Units) -> Option<Arrival> {
     let expires = warning.expires;
     let track = warning.track.as_ref().filter(|_| now < expires)?;
     let near = track.closest(place.at(), expires).filter(|a| a.metres <= NEAR_M)?;
     let name = if place.name == "Your location" { "your location" } else { &place.name };
-    let away = format!("about {:.0} mi {} of {name}", (near.metres / MILE_M).max(1.0), direction_word(near.bearing));
+    let away = format!("about {} {} of {name}", units.rough_distance(near.metres.max(MILE_M)), direction_word(near.bearing));
     let clock = |t: Timestamp| t.to_zoned(zone.clone()).strftime("%-I:%M %p").to_string();
     let (start, end) = near.reach.unwrap_or((near.at, near.at));
     let until = |t: Timestamp| t.as_second() - now.as_second();
@@ -257,7 +258,7 @@ mod tests {
 
     /// What's said at `now` about a place so many miles east and north of the storm as seen at 0:03.
     fn said(track: Track, expires: &str, (east, north): (f64, f64), now: &str) -> Option<String> {
-        arrival_text(&warning(track, expires), &Place::new("Home", place(east, north)), time(now), &TimeZone::UTC)
+        arrival_text(&warning(track, expires), &Place::new("Home", place(east, north)), time(now), &TimeZone::UTC, Units::default())
     }
 
     #[test]

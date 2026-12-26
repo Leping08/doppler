@@ -1,20 +1,36 @@
 //! The interface over the map: the radar's name, the warnings, and one bar of controls.
 
+mod cells;
+mod compare;
 mod layers;
+mod nearby;
+mod names;
 mod places;
+mod rainfall;
+mod satellite;
+mod section;
+pub mod settings;
+mod stations;
 
+pub use cells::cell_at;
 pub use places::place_at;
+
+use std::ops::Range;
 
 use rune::tok::TextStyle;
 use rune::{Anim, Color, Cursor, Cx, El, LineCap, ScrollSpec, Shape, Transition, Tx, canvas, col, effect, el, row, spacer, text, text_input};
 
 use crate::alerts::{Kind, Warning};
+use crate::command::Command;
+use crate::compare::Side;
 use crate::geo::{self, PLACES, RANGE_M, Site};
 use crate::palette::{Moment, Product};
 use crate::places::Place;
+use crate::rainfall::{Period, Source};
 use crate::rotation::{self, NEAREST_M, REACH_M, Reading};
 use crate::theme::Theme;
 use crate::track::{self, arrival_text};
+use crate::units::{Distance, Height, Temperature, Units, Wind};
 use crate::{History, Link, Motion, State, gpu, panel};
 
 const TITLE: TextStyle = TextStyle::new(13.5, 600.0);
@@ -27,8 +43,9 @@ const CLOCK: TextStyle = TextStyle::new(12.0, 550.0).features("\"tnum\"");
 const VALUE: TextStyle = TextStyle::new(13.5, 600.0).features("\"tnum\"");
 const TICK: TextStyle = TextStyle::new(10.0, 500.0).features("\"tnum\"");
 
-const MARGIN: f32 = 14.0;
+pub const MARGIN: f32 = 14.0;
 pub const PANEL_W: f32 = 320.0;
+pub const LAYERS_W: f32 = 270.0;
 const DOCK_W: f32 = 806.0;
 const DOCK_H: f32 = 76.0;
 const DOCK_PAD: f32 = 8.0;
@@ -42,12 +59,13 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 
 /// The surface every control sits on.
 fn glass(t: Theme, content: El) -> El {
-    content.fill(t.surface().alpha(0.78)).backdrop_blur(22.0).border(1.0, t.tint(0.08)).radius(13.0).shadow(8.0, 28.0, t.shadow())
+    // Clear enough to look like glass, and solid enough to read small print on over the strongest echoes.
+    content.fill(t.surface().alpha(0.88)).backdrop_blur(22.0).border(1.0, t.tint(0.08)).radius(13.0).shadow(8.0, 28.0, t.shadow())
 }
 
 /// Keeps drags, scrolls and hovers on a surface from reaching the map under it.
 fn solid(surface: El) -> El {
-    surface.on_drag(|_: &mut State, _, _| {}).on_pointer_move_local(|s: &mut State, _, _| (s.pointer, s.hovered_site) = (None, None))
+    surface.on_drag(|_: &mut State, _, _| {}).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
 }
 
 fn dot(size: f32, color: Color) -> El {
@@ -55,11 +73,18 @@ fn dot(size: f32, color: Color) -> El {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    crate::prefs::follow_system(s, &s.heard_dark[0], cx);
     let t = s.theme;
-    let mut root = el().w_full().h_full().fill(t.water()).child(ground(s));
+    let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
     root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
-    root = root.child(top_bar(s, cx)).child(dock(s));
+    root = root.child(layer_notes(s)).child(top_bar(s, cx)).child(dock(s));
+    if let Some(panel) = section::panel(s, cx) {
+        root = root.child(panel);
+    }
+    if let Some(period) = s.rainfall.shown {
+        root = root.child(rainfall::card(s, period));
+    }
     if s.list_open {
         root = root.child(warning_panel(s));
     }
@@ -69,8 +94,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.places_open {
         root = root.child(places::panel(s, cx));
     }
+    if let Some(round) = s.nearby_card() {
+        root = root.child(nearby::card(s, round));
+    }
     if let Some(notice) = s.notice() {
-        root = root.child(notice_pill(t, notice));
+        root = root.child(notice_pill(s, notice));
     }
     if s.picker.is_some() {
         root = root.child(picker(s, cx));
@@ -80,44 +108,103 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 // ---- the map
 
-/// The map and everything placed by its camera. `s.size` is this element's, not the window's.
-fn ground(s: &State) -> El {
-    el().key("ground").w_full().h_full().child(map(s)).child(labels(s)).child(measure_pill(s)).child(rotation_card(s))
+/// The map and everything placed by its camera: all of it, or one half while it's split. `s.size` is
+/// this element's, not the window's. The halves differ only in their echoes, in which one says what
+/// needs saying once, and in where the pointer is, so nothing else here asks which `side` this is.
+fn ground(s: &State, side: Side) -> El {
+    let mut ground = el().key("ground").w_full().h_full().child(map(s, side)).child(section::line(s)).child(labels(s, side));
+    if s.speaks(side) {
+        ground = ground.child(measure_pill(s)).child(rotation_card(s)).child(cells::card(s));
+    }
+    ground.child(nearby::spot(s))
 }
 
-fn map(s: &State) -> El {
-    let over_place = s.pointer.is_some_and(|at| place_at(s, at).is_some());
+/// How tall each layer's line is, with the gap under it, and about how wide.
+const NOTE_H: f32 = 32.0;
+const NOTES_W: f32 = 300.0;
+
+/// What each layer has to say for itself.
+fn notes(s: &State) -> impl Iterator<Item = El> {
+    let t = s.theme;
+    let stations = stations::note(s, crate::recovery::now_ms()).map(|(words, doubtful)| (words.to_owned(), doubtful));
+    [("cells", cells::note(s)), ("satellite", satellite::note(s)), ("stations", stations)].into_iter().filter_map(move |(key, note)| {
+        let (words, doubtful) = note?;
+        let line = text(words).font(SMALL).color(if doubtful { t.amber() } else { t.soft() });
+        Some(glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0))
+    })
+}
+
+/// Where a stack of cards `height` tall goes above the dock at the left, and above the rainfall.
+fn above_dock(s: &State, height: f32) -> f32 {
+    let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 8.0 } else { 0.0 };
+    (s.window[1] - DOCK_H - 2.0 * MARGIN - 2.0 - rainfall - height).max(56.0)
+}
+
+/// How tall a panel under the top bar at the left may be: down to the dock, or to the rainfall.
+fn side_h(s: &State) -> f32 {
+    let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 2.0 } else { 0.0 };
+    s.window[1] - 52.0 - DOCK_H - 2.0 * MARGIN - rainfall
+}
+
+/// How much of the corner above the dock the layers' notes take.
+fn notes_h(s: &State) -> f32 {
+    notes(s).count() as f32 * NOTE_H
+}
+
+fn layer_notes(s: &State) -> El {
+    let top = above_dock(s, notes_h(s) - 6.0);
+    let notes: Vec<El> = notes(s).collect();
+    col().key("layer-notes").absolute(MARGIN, top).frame_motion(Anim::INSTANT).inert().gap(6.0).items_start().children(notes)
+}
+
+fn map(s: &State, side: Side) -> El {
+    let over_mark = s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some());
     let cursor = match (s.measuring_cursor(), s.hovered_site) {
         _ if s.is_picking() => Cursor::Crosshair,
         (Some(cursor), _) => cursor,
-        (None, None) if over_place => Cursor::Pointer,
+        (None, None) if over_mark => Cursor::Pointer,
         (None, Some(_)) => Cursor::Pointer,
         (None, None) => Cursor::Default,
     };
-    effect(gpu::MAP)
+    effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
         .key("map")
-        .label("Radar map")
+        .label(if s.is_split() { compare::name(s, side) } else { "Radar map".to_owned() })
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .cursor(cursor)
-        .on_layout(State::on_resize)
-        .on_drag(State::on_drag)
+        .frame_motion(Anim::INSTANT)
+        .on_drag(move |s: &mut State, d, tx| s.on_drag(side, d, tx))
         .on_wheel(State::on_wheel)
         .on_magnify(State::on_magnify)
-        .on_pointer_move_local(State::on_pointer)
-        .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
+        .on_pointer_move_local(move |s: &mut State, e, tx| {
+            s.enter(side);
+            s.on_pointer(e, tx);
+        })
+        .on_hover_change(move |s: &mut State, inside, _: &mut Tx| {
             if !inside {
-                (s.pointer, s.hovered_site) = (None, None);
+                s.leave(side);
             }
         })
 }
 
+/// What controls hide of the map, as left, top, right and bottom. The halves share one answer, so
+/// that a name shows in both or in neither.
+fn covered(s: &State) -> Vec<[f32; 4]> {
+    if s.is_split() { vec![[0.0, 0.0, s.size[0], TOP_BAR[3]], compare::HEADER] } else { vec![TOP_BAR] }
+}
+
+/// The highest a card on the map may go.
+fn clear_top(s: &State) -> f32 {
+    if s.is_split() { compare::HEADER[3] + 6.0 } else { 56.0 }
+}
+
 /// City names, largest first, each placed only where it clears the ones before it.
-fn labels(s: &State) -> El {
+fn labels(s: &State, side: Side) -> El {
     let t = s.theme;
     const MOST: usize = 42;
     let mut layer = el().key("labels").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut towns = el().key("towns").absolute(0.0, 0.0).w_full().h_full().inert();
     let mut taken: Vec<[f32; 4]> = Vec::with_capacity(MOST);
     let label = |at: [f32; 2], size: f32, name: &str, color: Color, key: String| {
         text(name.to_owned())
@@ -136,10 +223,11 @@ fn labels(s: &State) -> El {
         layer = layer.child(label([x + 11.0, y - 8.5], 12.5, &name, t.ink(), "hovered-site".into()));
     }
     // Names keep out from behind the top bar, where only pieces of them would show.
-    taken.push(TOP_BAR);
-    // Names keep off the ends of a measurement.
-    let ends = s.measured().into_iter().flat_map(|(from, to)| [from, to]);
-    for end in ends.chain(s.couplet().into_iter().flatten()) {
+    taken.extend(covered(s));
+    // Names keep off the ends of a measurement or cross-section, and the spot radars are listed for.
+    let ends = s.measured().or(s.section_ends()).into_iter().flat_map(|(from, to)| [from, to]);
+    let spot = s.nearby_card().map(|n| n.ground);
+    for end in ends.chain(s.couplet().into_iter().flatten()).chain(spot) {
         let [x, y] = s.camera.project(end, s.size);
         taken.push([x - 9.0, y - 9.0, x + 9.0, y + 9.0]);
     }
@@ -150,7 +238,15 @@ fn labels(s: &State) -> El {
         taken.push([x - 18.0, y - 9.0, x + 18.0, y + 9.0]);
         layer = layer.child(label([x - clock.len() as f32 * 3.3, y - 8.5], 12.5, &clock, color, format!("path-{}", time.as_second())));
     }
+    let pins = taken.len();
     layer = layer.child(places::pins(s, &mut taken));
+    layer = layer.child(cells::names(s, &mut taken));
+    let (plots, station_card) = stations::plots(s, &mut taken);
+    layer = layer.child(plots).child(names::shields(s, &mut taken));
+    // However many marks there are, towns get their share.
+    let marks = pins..taken.len();
+    let most = marks.end + MOST;
+    let alerts: Vec<&Warning> = s.warnings.iter().filter(|w| !w.kind.is_watch() && in_sight(s, w)).collect();
     // Smaller towns earn a name as the map gets closer.
     let least = (2.6e6 / ((s.camera.zoom - 12.6) * 1.9).exp2()) as u32;
     for (i, place) in PLACES.iter().enumerate().take_while(|(_, p)| p.population >= least) {
@@ -158,24 +254,81 @@ fn labels(s: &State) -> El {
         if x < -80.0 || y < -20.0 || x > s.size[0] + 80.0 || y > s.size[1] + 20.0 {
             continue;
         }
-        let size = match place.population {
-            1_000_000.. => 13.0,
-            200_000.. => 12.0,
-            _ => 11.0,
+        let (size, half, room) = name_room(place, [x, y]);
+        // A name is all that says where a town is, so it never crosses into a warning or out of one.
+        let sides = |y: f32| {
+            let at = s.camera.unproject([x, y], s.size);
+            alerts.iter().map(move |w| w.contains(at))
         };
-        let half = place.name.chars().count() as f32 * size * 0.29;
-        let rect = [x - half - 16.0, y - size - 5.0, x + half + 16.0, y + size + 5.0];
-        if taken.iter().any(|t| overlap(rect, *t)) {
-            continue;
+        let Some(down) = dodge(room, marks.clone(), &taken, |down| sides(y).eq(sides(y + down))) else { continue };
+        if down != 0.0 {
+            // It has left the town, so a square shows where that is: dots are stations and radars.
+            let square = el().size(4.0, 4.0).fill(t.ink().alpha(0.76)).outline(1.0, 0.0, t.name_halo());
+            towns = towns.child(square.key(format!("town-{i}")).absolute((x - 2.0).round(), (y - 2.0).round()).frame_motion(Anim::INSTANT));
         }
-        taken.push(rect);
+        let y = y + down;
+        taken.push([room[0], room[1] + down, room[2], room[3] + down]);
         let color = if place.population >= 200_000 { t.ink().alpha(0.94) } else { t.ink().alpha(0.76) };
         layer = layer.child(label([x - half, y - size * 0.68], size, place.name, color, format!("place-{i}")));
-        if taken.len() >= MOST {
+        if taken.len() >= most {
             break;
         }
     }
-    layer
+    layer = layer.child(names::counties(s, &mut taken, &storm_lines(s, &alerts)));
+    // Only by the pointer itself, not its mirror in the other half.
+    let layer = layer.children(station_card.filter(|_| s.mirrored(side).is_none()));
+    // Towns lie under the marks that pushed their names aside.
+    el().key("names").absolute(0.0, 0.0).w_full().h_full().inert().child(towns).child(layer)
+}
+
+/// How far down to move a town's name to clear the marks in its way: a little, or not at all.
+fn dodge(room: [f32; 4], marks: Range<usize>, taken: &[[f32; 4]], stays: impl Fn(f32) -> bool) -> Option<f32> {
+    const FAR: f32 = 30.0;
+    let free = |down: f32| taken.iter().all(|t| !overlap([room[0], room[1] + down, room[2], room[3] + down], *t));
+    if free(0.0) {
+        return Some(0.0);
+    }
+    // Another town keeps its place, or names would pile up around every city.
+    if taken[marks.end..].iter().any(|t| overlap(room, *t)) {
+        return None;
+    }
+    let ways = taken[marks].iter().filter(|t| overlap(room, **t)).flat_map(|t| [t[1] - room[3] - 0.5, t[3] - room[1] + 0.5]);
+    ways.filter(|down| down.abs() <= FAR && free(*down) && stays(*down)).min_by(|a, b| a.abs().total_cmp(&b.abs()))
+}
+
+/// Whether any of a warning's shape may be on the map.
+fn in_sight(s: &State, w: &Warning) -> bool {
+    let on_screen = |p| s.camera.project(p, s.size);
+    w.bounds().is_some_and(|(lo, hi)| {
+        let ([x0, y0], [x1, y1]) = (on_screen(lo), on_screen(hi));
+        overlap([x0, y0, x1, y1], [0.0, 0.0, s.size[0], s.size[1]])
+    })
+}
+
+/// The lines on the map that say most, as pairs of points on the screen: the edges of warnings, the
+/// selected storm's path, and storm cells' forecasts.
+fn storm_lines(s: &State, alerts: &[&Warning]) -> Vec<[[f32; 2]; 2]> {
+    let mut paths: Vec<Vec<geo::Point>> = Vec::new();
+    for ring in alerts.iter().flat_map(|w| &w.rings) {
+        paths.push(ring.iter().chain(ring.first()).copied().collect());
+    }
+    if let Some((w, track)) = s.selected_warning().and_then(|w| Some((w, w.track.as_ref()?))) {
+        paths.push(track.marks(w.expires, s.camera.scale()).into_iter().map(|time| track::middle(&track.at(time))).collect());
+    }
+    paths.extend(s.shown_cells().iter().map(|c| std::iter::once(c.at).chain(c.ahead.iter().copied()).collect()));
+    let on_screen = |path: Vec<geo::Point>| path.into_iter().map(|p| s.camera.project(p, s.size)).collect::<Vec<_>>();
+    paths.into_iter().map(on_screen).flat_map(|p| p.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()).collect()
+}
+
+/// The size of a town's name, half its width, and the room it keeps to itself.
+fn name_room(place: &geo::Place, [x, y]: [f32; 2]) -> (f32, f32, [f32; 4]) {
+    let size = match place.population {
+        1_000_000.. => 13.0,
+        200_000.. => 12.0,
+        _ => 11.0,
+    };
+    let half = place.name.chars().count() as f32 * size * 0.29;
+    (size, half, [x - half - 16.0, y - size - 5.0, x + half + 16.0, y + size + 5.0])
 }
 
 /// Where to write the time beside each mark on the selected storm's path, as many as have room.
@@ -218,7 +371,8 @@ fn measure_pill(s: &State) -> El {
         detail += &format!(" \u{b7} Beam {}", s.units.height(up));
     }
     let top = if y >= from_y { y + CLEAR } else { y - CLEAR - H };
-    let top = top.clamp(56.0, (s.size[1] - DOCK_H - 2.0 * MARGIN - H).max(56.0));
+    let highest = clear_top(s);
+    let top = top.clamp(highest, (s.size[1] - DOCK_H - 2.0 * MARGIN - H).max(highest));
     let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
     let words = col()
         .role("status")
@@ -247,8 +401,9 @@ fn rotation_card(s: &State) -> El {
     let h = 41.0 + lines.len() as f32 * LINE_H;
     let marks = s.couplet().map_or([y, y], |ends| ends.map(|end| s.camera.project(end, s.size)[1]));
     let (above, below) = (marks[0].min(marks[1]) - CLEAR - h, marks[0].max(marks[1]) + CLEAR);
-    let lowest = (s.size[1] - DOCK_H - 2.0 * MARGIN - h).max(56.0);
-    let top = if below <= lowest || above < 56.0 { below.min(lowest) } else { above };
+    let highest = clear_top(s);
+    let lowest = (s.size[1] - DOCK_H - 2.0 * MARGIN - h).max(highest);
+    let top = if below <= lowest || above < highest { below.min(lowest) } else { above };
     let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
     let mut words = col().role("status").h(h).px(14.0).items_center().justify_center();
     words = words.child(text(title).font(VALUE).color(t.ink()));
@@ -274,7 +429,7 @@ fn rotation_words(s: &State, report: &rotation::Report) -> (String, Vec<(String,
     let up = s.sweep_height_m(c.middle().ground_m).map(|m| s.units.height(m));
     let mut lines = vec![(format!("{sense} \u{b7} Peaks {} apart", apart(s, c.apart_m, c.row_m)), false)];
     lines.extend(up.map(|up| (format!("Beam {up} above the radar"), false)));
-    let correlation = report.correlation.map(|cc| format!(" \u{b7} Correlation {}", Product::Correlation.format(cc)));
+    let correlation = report.correlation.map(|cc| format!(" \u{b7} Correlation {}", Product::Correlation.format(cc, s.units)));
     lines.push((format!("Scanned {}{}", clock(c.ms), correlation.unwrap_or_default()), false));
     if report.low_correlation {
         lines.push(("Low correlation here".to_owned(), true));
@@ -283,17 +438,13 @@ fn rotation_words(s: &State, report: &rotation::Report) -> (String, Vec<(String,
         lines.push(("Less certain: velocities were dealiased".to_owned(), false));
     }
     lines.push(("An estimate from radar".to_owned(), false));
-    (format!("Rotational velocity {}", Product::Velocity.format(c.speed * Product::Velocity.per_unit())), lines)
+    (format!("Rotational velocity {}", s.units.wind(c.speed as f64)), lines)
 }
 
 /// A distance between gates, no finer than the rows are wide.
 fn apart(s: &State, metres: f64, row_m: f64) -> String {
-    const HALF_MILE: f64 = 804.672;
-    if row_m < HALF_MILE / 2.0 {
-        return s.units.distance(metres);
-    }
-    let halves = (metres / HALF_MILE).round().max(1.0);
-    format!("about {} mi", halves / 2.0)
+    const QUARTER_MILE: f64 = 402.336;
+    if row_m < QUARTER_MILE { s.units.distance(metres) } else { format!("about {}", s.units.half_mile_distance(metres)) }
 }
 
 // ---- the top bar
@@ -314,7 +465,7 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .window_drag()
         .gap(8.0)
-        .child(site_button(s))
+        .child(site_button(s).on_layout(|s: &mut State, [x, ..]| s.lead = x))
         .child(locate_button(s))
         .child(national_button(s))
         .child(measure_button(s))
@@ -346,16 +497,17 @@ fn site_button(s: &State) -> El {
         .gap(9.0)
         .items_center()
         .child(dot(7.0, color))
-        .child(text(name).font(TITLE).color(t.ink()))
+        .child(text(name).font(TITLE).color(t.ink()).shrink().min_w(48.0).truncate())
         .child(text(detail).font(SMALL).color(t.soft()))
         .child(el().w(1.0).h(13.0).fill(t.tint(0.12)))
-        .child(text(status).font(SMALL).color(t.soft()))
+        .child(text(status).font(SMALL).color(t.soft()).shrink().min_w(56.0).truncate())
         .child(chevron(t))
         .hover(t.tint(0.05))
         .press(t.tint(0.09))
         .focusable(true)
         .on_press(|s: &mut State, tx: &mut Tx| if s.picker.is_some() { s.picker = None } else { s.open_picker(tx) });
-    glass(t, button).radius(17.0)
+    // In a narrow window this gives way, so that the warnings never have to.
+    glass(t, button).radius(17.0).shrink().min_w(0.0)
 }
 
 fn locate_button(s: &State) -> El {
@@ -379,11 +531,11 @@ fn measure_button(s: &State) -> El {
     round_button(s.theme, "measure", if on { "Stop measuring" } else { "Measure a distance" }, icon(s.theme, points, on), |s, _| s.toggle_measure())
 }
 
-/// Two arrows chasing each other round.
+/// A spiral.
 fn rotation_button(s: &State) -> El {
     let on = s.metering().is_some();
-    let arrows = "M2 6.2A5.1 5.1 0 0 1 11.4 4.4M11.8 1.6V4.6H8.8M12 7.8A5.1 5.1 0 0 1 2.6 9.6M2.2 12.4V9.4H5.2";
-    round_button(s.theme, "rotation-meter", if on { "Stop measuring rotation" } else { "Measure rotation" }, icon(s.theme, arrows, on), |s, _| s.toggle_rotation())
+    let spiral = "M7 7A1.3 1.3 0 0 1 9.6 7A2.6 2.6 0 0 1 4.4 7A3.9 3.9 0 0 1 12.2 7A5.2 5.2 0 0 1 1.8 7";
+    round_button(s.theme, "rotation-meter", if on { "Stop measuring rotation" } else { "Measure rotation" }, icon(s.theme, spiral, on), |s, _| s.toggle_rotation())
 }
 
 /// A sun or a moon: the look a press changes to.
@@ -416,9 +568,10 @@ fn round_button(t: Theme, key: &'static str, name: &'static str, icon: Shape, pr
     glass(t, button).radius(17.0)
 }
 
-fn notice_pill(t: Theme, notice: &'static str) -> El {
+fn notice_pill(s: &State, notice: &'static str) -> El {
+    let t = s.theme;
     let pill = glass(t, row().role("status").px(15.0).h(34.0).items_center().child(text(notice).font(BODY).color(t.ink()))).radius(17.0);
-    row().key("notice").absolute(0.0, 58.0).w_full().justify_center().inert().child(pill)
+    row().key("notice").absolute(0.0, clear_top(s) + 2.0).w_full().justify_center().inert().child(pill)
 }
 
 fn chevron(t: Theme) -> El {
@@ -431,8 +584,12 @@ fn chevron_up(t: Theme) -> El {
 
 /// A time of day, with the day unless it's today.
 fn clock(ms: i64) -> String {
-    let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system());
-    let today = time.date() == jiff::Zoned::now().date();
+    clock_at(ms, &jiff::Zoned::now())
+}
+
+fn clock_at(ms: i64, now: &jiff::Zoned) -> String {
+    let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(now.time_zone().clone());
+    let today = time.date() == now.date();
     time.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }).to_string()
 }
 
@@ -527,14 +684,14 @@ fn warning_panel(s: &State) -> El {
             list = list.child(warning_row(s, warning, None, is_open(warning)));
         }
     }
-    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(s.size[1] - 52.0 - DOCK_H - 2.0 * MARGIN).clip_rounded(13.0);
-    el().key("warning-place").absolute((s.size[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
+    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(s.window[1] - 52.0 - DOCK_H - 2.0 * MARGIN).clip_rounded(13.0);
+    el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 
 /// When the storm comes near each of the user's places.
 fn arrivals(s: &State, w: &Warning) -> Option<El> {
     let (now, zone) = (jiff::Timestamp::now(), jiff::tz::TimeZone::system());
-    let lines: Vec<String> = s.watched().iter().filter_map(|place| arrival_text(w, place, now, &zone)).collect();
+    let lines: Vec<String> = s.watched().iter().filter_map(|place| arrival_text(w, place, now, &zone, s.units)).collect();
     let line = |line: String| text(line).font(STRONG).color(s.theme.ink()).wrap().w_full();
     (!lines.is_empty()).then(|| col().w_full().pt(8.0).gap(4.0).children(lines.into_iter().map(line)))
 }
@@ -629,17 +786,33 @@ fn remaining(w: &Warning) -> String {
 
 fn dock(s: &State) -> El {
     let t = s.theme;
-    let controls = row().w_full().h(34.0).items_center().child(products(s)).child(spacer()).child(legend(s)).child(spacer()).child(readout(s)).child(
+    let raining = s.rainfall.shown.is_some();
+    let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(
         switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth),
     );
-    let bar = col().key("dock").w(DOCK_W).h(DOCK_H).px(DOCK_PAD).pt(6.0).gap(3.0).child(timeline(s)).child(controls);
+    let bar = col().key("dock").w(DOCK_W).h(DOCK_H).px(DOCK_PAD).pt(6.0).gap(3.0).child(if raining { rainfall::instead_of_timeline(t) } else { timeline(s) }).child(controls);
     row()
         .key("dock-place")
-        .absolute(0.0, (s.size[1] - DOCK_H - MARGIN - 2.0).max(0.0))
+        .absolute(0.0, (s.window[1] - DOCK_H - MARGIN - 2.0).max(0.0))
         .frame_motion(Anim::INSTANT)
         .w_full()
         .justify_center()
         .child(solid(glass(t, bar).radius(14.0)).key("dock-surface").on_wheel(|_: &mut State, _, _| true))
+}
+
+/// The products, and what they show. A split map keeps each half's scale in its header.
+fn dock_middle(s: &State) -> Vec<El> {
+    if s.is_split() {
+        return vec![compare::focus_button(s), products(s), spacer(), compare::readout(s)];
+    }
+    if s.rainfall.shown.is_some() {
+        return vec![products(s), spacer()];
+    }
+    let value = match s.national {
+        true => national_probe(s).and_then(|p| p.0),
+        false => probe(s, s.product).and_then(|p| p.value),
+    };
+    vec![products(s), spacer(), legend(s, s.shown_product(), value), spacer(), readout(s)]
 }
 
 fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static str, on: bool, flip: fn(&mut State)) -> El {
@@ -667,7 +840,7 @@ fn timeline(s: &State) -> El {
     const TILT_W: f32 = 92.0;
     const UNFOLD_W: f32 = 58.0;
     const GAP: f32 = 10.0;
-    let velocity = s.shown_product().moment() == Moment::Velocity;
+    let velocity = Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
     let extras = [(velocity, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
     let track = DOCK_W - 2.0 * DOCK_PAD - PLAY_W - TIME_W - 2.0 * GAP - extras;
     let mut bar = row()
@@ -817,9 +990,9 @@ fn tilt_stepper(s: &State) -> El {
 
 fn products(s: &State) -> El {
     let t = s.theme;
-    let mut group = row().key("products").role("radiogroup").label("Product").padding(2.5).radius(8.0).fill(t.tint(0.05));
+    let mut group = row().key("products").role("radiogroup").label(if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() }).padding(2.5).radius(8.0).fill(t.tint(0.05));
     for product in Product::ALL {
-        let on = s.shown_product() == product;
+        let on = s.is_on(Command::Show(product)) == Some(true);
         group = group.child(
             row()
                 .key(product.name())
@@ -841,10 +1014,10 @@ fn products(s: &State) -> El {
     group
 }
 
-fn legend(s: &State) -> El {
+/// A product's scale, with a mark at the value under the pointer.
+fn legend(s: &State, product: Product, value: Option<f32>) -> El {
     let t = s.theme;
     const STEPS: usize = 84;
-    let product = s.shown_product();
     let (lo, hi) = product.range();
     let place = |value: f32| ((value - lo) / (hi - lo)).clamp(0.0, 1.0) * LEGEND_W;
     let mut bar = row().key("bar").absolute(0.0, 9.0).w(LEGEND_W).h(8.0).clip_rounded(4.0);
@@ -853,20 +1026,16 @@ fn legend(s: &State) -> El {
         bar = bar.child(el().w(LEGEND_W / STEPS as f32).h(8.0).fill(rgb([r, g, b]).alpha(a as f32 / 255.0)));
     }
     let mut scale = el().key("legend").inert().w(LEGEND_W).h(34.0).child(bar);
-    for tick in product.ticks() {
+    for (at, tick) in product.ticks(s.units) {
         scale = scale.child(
             row()
                 .key(format!("tick-{tick}"))
-                .absolute(place(*tick) - 15.0, 20.0)
+                .absolute(place(at) - 15.0, 20.0)
                 .w(30.0)
                 .justify_center()
-                .child(text(tick.to_string()).font(TICK).color(t.soft())),
+                .child(text(tick).font(TICK).color(t.soft())),
         );
     }
-    let value = match s.national {
-        true => national_probe(s).and_then(|p| p.0),
-        false => probe(s).and_then(|p| p.value),
-    };
     if let Some(value) = value {
         let marker = el().w(3.0).h(16.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());
         scale = scale.child(marker.key("marker").absolute(place(value) - 1.5, 5.0).frame_motion(Anim::INSTANT));
@@ -883,20 +1052,21 @@ struct Probe {
     up_m: f64,
 }
 
-fn probe(s: &State) -> Option<Probe> {
+fn probe(s: &State, product: Product) -> Option<Probe> {
     let at = s.camera.unproject(s.pointer?, s.size);
     let (metres, bearing) = geo::distance_bearing(s.site.at, at);
-    let sweep = s.sweep().filter(|_| metres < RANGE_M)?;
-    let [east, north] = s.motion_removed();
+    let sweep = s.scan()?.sweeps[product.moment() as usize].as_ref().filter(|_| metres < RANGE_M)?;
+    let [east, north] = s.motion_removed(product);
     let storm = (east as f64 * bearing.to_radians().sin() + north as f64 * bearing.to_radians().cos()) as f32;
-    let value = sweep.sample(metres, bearing, s.unfold).map(|v| (v - storm) * s.product.per_unit());
+    let value = sweep.sample(metres, bearing, s.unfold).map(|v| (v - storm) * product.per_unit());
     Some(Probe { value, metres, bearing, up_m: beam_m(s, at)? })
 }
 
 /// How high above sea level, in metres, the beam on show passes over a place, if it reaches there.
 fn beam_m(s: &State, at: geo::Point) -> Option<f64> {
     let metres = geo::distance_bearing(s.site.at, at).0;
-    let sweep = s.sweep().filter(|_| !s.national && metres < RANGE_M)?;
+    // Either half's will do: they're scanned at the same tilt.
+    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && s.rainfall.shown.is_none() && metres < RANGE_M)?;
     Some(sweep.beam_height_m(metres) + s.site.elevation_m as f64)
 }
 
@@ -910,19 +1080,18 @@ fn national_probe(s: &State) -> Option<(Option<f32>, &'static str)> {
 }
 
 fn readout(s: &State) -> El {
+    let unsure = s.product == Product::StormRelative && motion_unknown(s);
     let t = s.theme;
-    let echo = |v: Option<f32>| v.map_or_else(|| "No echo".to_owned(), |v| s.shown_product().format(v));
-    let (value, detail) = match (probe(s), s.sweep()) {
+    let echo = |v: Option<f32>| v.map_or_else(|| "No echo".to_owned(), |v| s.shown_product().format(v, s.units));
+    let (value, detail) = match (probe(s, s.product), s.sweep()) {
         _ if s.national => match (national_probe(s), s.mosaic()) {
             (Some((value, city)), _) => (echo(value), format!("Near {city}")),
             (None, Some(_)) => ("dBZ".to_owned(), "All radars".to_owned()),
             (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
         },
-        (Some(p), _) => (
-            echo(p.value),
-            format!("{} {} \u{b7} {}", s.units.rough_distance(p.metres), geo::compass(p.bearing), s.units.height(p.up_m)),
-        ),
-        (None, Some(_)) => (s.product.unit().to_owned(), about(s)),
+        (Some(p), _) if unsure => (echo(p.value), about(s, s.product)),
+        (Some(p), _) => (echo(p.value), whereabouts(s, &p)),
+        (None, Some(_)) => (s.product.unit(s.units).to_owned(), about(s, s.product)),
         (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
     };
     col()
@@ -930,22 +1099,34 @@ fn readout(s: &State) -> El {
         .w(128.0)
         .gap(1.0)
         .child(text(value).font(VALUE).color(t.ink()))
-        .child(text(detail).font(SMALL).color(t.soft()).w_full().truncate())
+        .child(text(detail).font(SMALL).color(if unsure { t.amber() } else { t.soft() }).w_full().truncate())
 }
 
-/// What to know about the product on show while the pointer is elsewhere.
-fn about(s: &State) -> String {
-    match s.product {
+/// A product on show takes off the storm's motion, and there's none to take: it's plain velocity.
+fn motion_unknown(s: &State) -> bool {
+    !s.national && s.products().contains(&Product::StormRelative) && s.storm_motion().is_none()
+}
+
+/// How far a probe is from the radar, which way, and how high the beam is there.
+fn whereabouts(s: &State, p: &Probe) -> String {
+    format!("{} {} \u{b7} {}", s.units.rough_distance(p.metres), geo::compass(p.bearing), s.units.height(p.up_m))
+}
+
+/// What to know about a product on show while the pointer is elsewhere.
+fn about(s: &State, product: Product) -> String {
+    match product {
         Product::Reflectivity => "Echo strength".to_owned(),
         Product::Velocity => if s.unfold { "Toward / away" } else { "As measured" }.to_owned(),
         Product::StormRelative => {
             let (name, [east, north]) = match s.storm_motion() {
-                Some(Motion::Storm(v)) => ("Storm", v),
-                Some(Motion::Wind(v)) => ("Wind", v),
+                Some(Motion::Cell(v)) => (format!("Cell {}", s.cells.selected.as_deref().unwrap_or_default()), v),
+                Some(Motion::Storm(v)) => ("Storm".to_owned(), v),
+                Some(Motion::Nearest(v)) => ("Nearest".to_owned(), v),
+                Some(Motion::Wind(v)) => ("Wind".to_owned(), v),
                 None => return "Motion unknown".to_owned(),
             };
             let toward = (east.atan2(north) as f64).to_degrees().rem_euclid(360.0);
-            format!("{name} {} at {:.0} kt", geo::compass(toward), east.hypot(north) * s.product.per_unit())
+            format!("{name} {} at {}", geo::compass(toward), s.units.wind(east.hypot(north) as f64))
         }
         Product::Correlation => "Low can mean debris".to_owned(),
         Product::SpectrumWidth => "Turbulence".to_owned(),
@@ -976,7 +1157,25 @@ fn picker(s: &State, cx: &mut Cx<State>) -> El {
     for (i, site) in found.into_iter().enumerate() {
         rows = rows.child(site_row(s, site, i == picker.index));
     }
-    let panel = glass(t, col().w(PANEL_W).child(field).child(el().w_full().h(1.0).fill(t.tint(0.07))).child(rows))
+    let rule = || el().w_full().h(1.0).fill(t.tint(0.07));
+    let next = row()
+        .key("next-radar")
+        .role("button")
+        .label("See this spot from another radar")
+        .w_full()
+        .h(38.0)
+        .px(16.0)
+        .items_center()
+        .hover(t.tint(0.05))
+        .focusable(true)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.picker = None;
+            s.run(Command::NextRadar, tx);
+        })
+        .child(text("See this spot from another radar").font(STRONG).color(t.ink()))
+        .child(spacer())
+        .child(text("B").font(SMALL).color(t.soft()));
+    let panel = glass(t, col().w(PANEL_W).child(field).child(rule()).child(rows).children(s.can(Command::NextRadar).then(rule).into_iter().chain(s.can(Command::NextRadar).then_some(next))))
         .key("picker")
         .clip_rounded(13.0);
     el().key("picker-layer")
@@ -1037,6 +1236,8 @@ fn stage_storm(s: &mut State, points: &[(f64, f64)]) {
     s.camera = geo::Camera::around(from, 60_000.0, s.size);
 }
 
+const METRIC: Units = Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
+
 type Scene = (&'static str, fn(&mut State));
 
 pub const SCENES: &[Scene] = &[
@@ -1048,10 +1249,36 @@ pub const SCENES: &[Scene] = &[
     ("zdr", |s| s.product = Product::DifferentialReflectivity),
     ("layers", |s| s.layers_open = true),
     ("layers-light", |s| (s.layers_open, s.theme) = (true, Theme::Light)),
+    ("stations", stations::scene),
+    ("stations-past", |s| {
+        stations::scene(s);
+        stations::scene_past(s);
+    }),
+    ("stations-live", |s| s.layers.stations = true),
     ("tilt", |s| s.tilt = 1.8),
+    ("names", |s| {
+        s.size = [1280.0, 820.0];
+        s.camera = geo::Camera::around(s.site.at, 80_000.0, s.size);
+    }),
+    ("names-light", |s| {
+        s.size = [1280.0, 820.0];
+        s.camera = geo::Camera::around(s.site.at, 80_000.0, s.size);
+        s.theme = Theme::Light;
+    }),
     ("here", |s| s.here = Some(geo::Point::from_lat_lon(36.53, -87.36))),
     ("national", |s| (s.national, s.camera) = (true, geo::country(s.size))),
     ("light", |s| s.theme = Theme::Light),
+    // Look at these two with `--window settings`.
+    ("settings", |_| rune::scene_window(settings::window())),
+    ("settings-light", |s| {
+        s.set_appearance(crate::theme::Appearance::Light);
+        s.units = METRIC;
+        rune::scene_window(settings::window());
+    }),
+    ("metric", |s| {
+        example_rotation(s);
+        (s.units, s.product) = (METRIC, Product::Velocity);
+    }),
     ("measure", |s| {
         let to = geo::destination(s.site.at, 120_000.0, 118.0);
         s.measure = Some(crate::Measure { from: Some(s.site.at), to: Some(to), grip: None });
@@ -1066,6 +1293,60 @@ pub const SCENES: &[Scene] = &[
     ("rotation-light", |s| {
         example_rotation(s);
         s.theme = Theme::Light;
+    }),
+    ("clouds", crate::satellite::example),
+    ("clouds-light", |s| {
+        crate::satellite::example(s);
+        s.theme = Theme::Light;
+    }),
+    ("satellite", |s| s.layers.satellite = true),
+    ("satellite-national", |s| (s.layers.satellite, s.national, s.camera) = (true, true, geo::country(s.size))),
+    ("compare", compare::scene),
+    ("compare-light", |s| {
+        compare::scene(s);
+        s.theme = Theme::Light;
+    }),
+    ("compare-late", compare::scene_late),
+    // Everything at once, which is where marks and cards would collide.
+    ("busy", |s| {
+        crate::satellite::example(s);
+        section::scene(s);
+        s.toggle_compare();
+        s.layers.stations = true;
+        s.show_example_cells();
+    }),
+    ("busy-rainfall", |s| {
+        s.toggle_compare();
+        s.site = geo::site("KJAX").expect("KJAX is embedded");
+        stations::scene(s);
+        crate::satellite::example(s);
+        rainfall::scene(s, Source::Gauges, 1);
+    }),
+    ("nearby", scene_nearby),
+    ("nearby-light", |s| {
+        scene_nearby(s);
+        s.theme = Theme::Light;
+    }),
+    ("nearby-none", |s| {
+        s.camera.center = geo::Point::from_lat_lon(35.0, -60.0);
+        s.size = [1280.0, 820.0];
+        s.step_radar(1);
+    }),
+    ("cells", scene_cells),
+    ("cells-light", |s| {
+        scene_cells(s);
+        s.theme = Theme::Light;
+    }),
+    ("cells-none", State::show_no_cells),
+    ("cells-live", |s| s.layers.cells = true),
+    ("section", section::scene),
+    ("section-light", |s| {
+        section::scene(s);
+        (s.theme, s.product, s.list_open) = (Theme::Light, Product::StormRelative, true);
+    }),
+    ("section-live", |s| {
+        let [a, b] = [250.0, 70.0].map(|bearing| geo::destination(s.site.at, 90_000.0, bearing));
+        s.section = Some(crate::section::Section::between(a, b));
     }),
     ("raw", |s| s.smooth = false),
     ("warnings", |s| s.list_open = true),
@@ -1090,6 +1371,21 @@ pub const SCENES: &[Scene] = &[
         s.places[0].zones.clear();
         s.elsewhere_open = true;
     }),
+    ("rainfall", |s| rainfall::scene(s, Source::Gauges, 1)),
+    ("rainfall-light", |s| {
+        rainfall::scene(s, Source::Gauges, 1);
+        s.theme = Theme::Light;
+    }),
+    ("rainfall-old", |s| {
+        rainfall::scene(s, Source::Radar, 9);
+        (s.list_open, s.layers_open) = (true, true);
+    }),
+    // These two wait for the feed's own.
+    ("rainfall-24", |s| s.show_rainfall(Period::Day)),
+    ("rainfall-72", |s| {
+        (s.national, s.camera) = (true, geo::country(s.size));
+        s.show_rainfall(Period::ThreeDays);
+    }),
     ("offline", |s| {
         s.theme = Theme::Dark;
         crate::recovery::outage(s);
@@ -1101,12 +1397,29 @@ pub const SCENES: &[Scene] = &[
     ("picker", |s| s.picker = Some(crate::Picker { query: Default::default(), index: 0 })),
 ];
 
+/// Two steps along the radars that see northern Oklahoma.
+fn scene_nearby(s: &mut State) {
+    s.size = [1280.0, 820.0];
+    s.camera = geo::Camera::around(geo::Point::from_lat_lon(36.4, -97.88), 150_000.0, s.size);
+    s.step_radar(1);
+    s.step_radar(1);
+}
+
 /// Every kind of alert, three of them at a saved place.
 fn scene_watches(s: &mut State) {
     let home = Place { zones: vec!["GAC069".into()], ..Place::new("Home", geo::Point::from_lat_lon(31.45, -82.885)) };
     s.site = geo::site("KJAX").expect("KJAX is embedded");
     (s.warnings, s.warnings_link, s.staged) = (std::sync::Arc::new(crate::alerts::examples()), Link::Live, true);
     (s.places, s.list_open) = (vec![home], true);
+}
+
+/// Storm cells from a real outbreak, with the card open on one that has a tornado signature.
+fn scene_cells(s: &mut State) {
+    s.show_example_cells();
+    (s.warnings_link, s.product) = (Link::Live, Product::StormRelative);
+    s.cells.selected = Some("N0".into());
+    s.size = [1280.0, 820.0];
+    s.camera = geo::Camera::around(geo::destination(s.site.at, 60_000.0, 0.0), 160_000.0, s.size);
 }
 
 /// A made-up storm southwest of the radar, with the rotation meter on its couplet.
@@ -1116,4 +1429,100 @@ fn example_rotation(s: &mut State) {
     s.show_example(rotation::example(spot, jiff::Timestamp::now().as_millisecond()), geo::Camera { center: at, zoom: 18.8 });
     s.product = Product::StormRelative;
     s.rotation = Some(rotation::Meter::at(at));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_town_steps_aside_for_a_mark_but_not_for_another_town() {
+        let (room, stay) = ([0.0, 0.0, 80.0, 30.0], |_: f32| true);
+        let mark = [40.0, 20.0, 60.0, 60.0];
+        assert_eq!(dodge(room, 0..0, &[], stay), Some(0.0));
+        assert_eq!(dodge(room, 0..1, &[mark], stay), Some(-10.5));
+        // The nearer way is blocked, so it goes under.
+        assert_eq!(dodge(room, 0..2, &[mark, [0.0, -8.0, 80.0, -4.0]], stay), None, "60 points down is too far to be the same place");
+        assert_eq!(dodge(room, 0..2, &[[40.0, 9.0, 60.0, 29.0], [0.0, -8.0, 80.0, -4.0]], stay), Some(29.5));
+        assert_eq!(dodge(room, 0..1, &[mark], |down| down > 0.0), None, "it would cross a warning\u{2019}s edge");
+        assert_eq!(dodge(room, 0..0, &[mark], stay), None, "that's a town's room");
+    }
+
+    /// The app laid out with no window, and where each element with a key is.
+    fn placed(size: [f32; 2], set: impl FnOnce(&mut State) + 'static) -> (rune::Runtime<State>, Vec<(String, [f32; 4])>) {
+        let spec = rune::AppSpec::new("Doppler", (size[0], size[1]), State::new, view);
+        let mut rt = rune::App::new(spec).keep_running().headless_runtime((size[0], size[1]), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.update(move |s, _| {
+            set(s);
+            s.size = size;
+        });
+        (1..6).for_each(|i| {
+            rt.frame(i as f64 / 60.0);
+        });
+        let found = rt.elements().into_iter().filter_map(|e| Some((e.key?.to_string(), e.rect))).collect();
+        (rt, found)
+    }
+
+    fn bounds(found: &[(String, [f32; 4])], key: &str) -> [f32; 4] {
+        found.iter().find(|(k, _)| k == key).unwrap_or_else(|| panic!("no {key}")).1
+    }
+
+    #[test]
+    fn the_warnings_button_stays_in_the_window() {
+        let mut cut = Vec::new();
+        for id in ["KTLX", "KJAX", "KDGX"] {
+            let (_, found) = placed([920.0, 560.0], move |s| {
+                scene_watches(s);
+                crate::recovery::outage(s);
+                scene_watches(s);
+                (s.link, s.site) = (Link::Connecting, geo::site(id).unwrap());
+            });
+            let [x, _, w, _] = bounds(&found, "warnings");
+            if x + w > 920.0 {
+                cut.push(format!("{id}: {x:.0} to {:.0}", x + w));
+            }
+        }
+        assert!(cut.is_empty(), "the window is 920 wide: {cut:?}");
+    }
+
+    #[test]
+    fn a_cells_card_leaves_its_rotation_in_view() {
+        let (rt, found) = placed([1280.0, 820.0], scene_cells);
+        let cell = rt.state.selected_cell().expect("one is selected");
+        let [x, y] = rt.state.camera.project(cell.rotation().expect("it rotates").at, rt.state.size);
+        let [left, top, w, h] = bounds(&found, "cell-card");
+        let hidden = (left..left + w).contains(&x) && (top..top + h).contains(&y);
+        assert!(!hidden, "{}\u{2019}s rotation is at {x:.0},{y:.0}, under its card at {left:.0},{top:.0} {w:.0}x{h:.0}", cell.id);
+    }
+
+    /// A town has no dot, so its name is all that says which side of a warning it's on.
+    #[test]
+    fn a_towns_name_stays_on_its_side_of_a_warning() {
+        let mut wrong = Vec::new();
+        for (what, stations_on) in [("alone", false), ("with stations", true)] {
+            for out in 0..12 {
+                let (rt, found) = placed([1280.0, 820.0], move |s| {
+                    if stations_on {
+                        stations::scene(s);
+                    }
+                    stage_storm(s, &[(-28.0, -6.0)]);
+                    (s.list_open, s.pointer) = (false, None);
+                    s.camera.zoom -= out as f64 * 0.1;
+                });
+                let s = &rt.state;
+                let warning = s.selected_warning().expect("it's selected");
+                for (key, [_, y, _, h]) in &found {
+                    let Some(place) = key.strip_prefix("place-").and_then(|i| PLACES.get(i.parse::<usize>().ok()?)) else { continue };
+                    let [px, py] = s.camera.project(place.at, s.size);
+                    let written = s.camera.unproject([px, y + h / 2.0], s.size);
+                    if warning.contains(place.at) != warning.contains(written) {
+                        let side = if warning.contains(place.at) { "inside, written outside" } else { "outside, written inside" };
+                        wrong.push(format!("{what}, zoom -{:.1}: {} is {side}, {:.0} pt away", out as f64 * 0.1, place.name, y + h / 2.0 - py));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
 }

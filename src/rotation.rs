@@ -203,7 +203,7 @@ impl<'a> Patch<'a> {
         let margin = reach + BLOCK_GATES as f64 * f.gate_m as f64;
         let mut near = (0..f.gates).filter(|&g| (sweep.gate_ground_m(g) - at.ground_m).abs() <= margin);
         let first_gate = near.next().unwrap_or(0);
-        let gates = near.last().map_or(0, |last| last + 1 - first_gate);
+        let gates = near.next_back().map_or(0, |last| last + 1 - first_gate);
         let half = if at.ground_m > reach { ((reach / at.ground_m).asin() / turn).ceil() as usize + EDGE_ROWS } else { f.rows };
         let half = half.min((f.rows - 1) / 2);
         let (rows, first_row) = (2 * half + 1, (sweep.row_at(at.bearing) + f.rows - half) % f.rows);
@@ -215,12 +215,12 @@ impl<'a> Patch<'a> {
         let scanned: Vec<bool> = (0..rows).map(|i| sweep.row_ms(row(i)) > 0 && (!begun || sweep.scanned_since(row(i), start_ms))).collect();
         let ground_m: Vec<f64> = (0..gates).map(|g| sweep.gate_ground_m(first_gate + g)).collect();
         let (mut values, mut away) = (Vec::with_capacity(rows * gates), Vec::with_capacity(rows * gates));
-        for i in 0..rows {
+        for (i, &scanned) in scanned.iter().enumerate() {
             let bearing = azimuth(f, row(i));
             let (s, c) = bearing.to_radians().sin_cos();
             let along = east * s as f32 + north * c as f32;
             for (g, &ground_m) in ground_m.iter().enumerate() {
-                values.push(sweep.gate(row(i), first_gate + g).filter(|_| scanned[i]).map(|v| v - along));
+                values.push(sweep.gate(row(i), first_gate + g).filter(|_| scanned).map(|v| v - along));
                 away.push(Spot { ground_m, bearing }.away_m(at));
             }
         }

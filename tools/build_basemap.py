@@ -1,27 +1,28 @@
 # /// script
 # dependencies = ["shapely>=2.1", "pyshp", "numpy", "mapbox-earcut>=1.0,<2"]
 # ///
-"""Builds assets/{basemap.bin,places.tsv,sites.tsv} from public-domain sources.
+"""Builds assets/{basemap.bin,places.tsv,sites.tsv,counties.tsv,shields.tsv} from public-domain sources.
 
-    uv run tools/build_basemap.py <download-dir>
+    uv run tools/build_basemap.py <download-dir>          everything
+    uv run tools/build_basemap.py <download-dir> names    only counties.tsv and shields.tsv
 
 Sources: US Census cartographic boundaries and TIGER primary roads, Natural Earth 10m, and the
 NWS radar station list. Coordinates are Web Mercator, 0..1 over the world with y down, stored as
 offsets from ORIGIN so f32 keeps about a metre of precision across North America.
 """
-import csv, io, json, math, struct, sys, urllib.request, zipfile
+import csv, io, json, math, re, struct, sys, urllib.request, zipfile
 from collections import defaultdict
 from pathlib import Path
 
 import mapbox_earcut, numpy as np, shapefile, shapely
 from shapely.geometry import shape, box
-from shapely.ops import unary_union, linemerge
+from shapely.ops import unary_union, linemerge, polygonize
 
 SRC = Path(sys.argv[1])
 OUT = Path(__file__).resolve().parent.parent / "assets"
 CENSUS, NE = "https://www2.census.gov/geo/tiger", "https://naciscdn.org/naturalearth/10m"
 URLS = {
-    "cb_2023_us_county_500k.zip": f"{CENSUS}/GENZ2023/shp/", "cb_2023_us_state_500k.zip": f"{CENSUS}/GENZ2023/shp/",
+    "cb_2021_us_county_500k.zip": f"{CENSUS}/GENZ2021/shp/", "cb_2023_us_county_500k.zip": f"{CENSUS}/GENZ2023/shp/", "cb_2023_us_state_500k.zip": f"{CENSUS}/GENZ2023/shp/",
     "tl_2023_us_primaryroads.zip": f"{CENSUS}/TIGER2023/PRIMARYROADS/",
     "ne_10m_admin_0_countries_lakes.zip": f"{NE}/cultural/", "ne_10m_populated_places.zip": f"{NE}/cultural/",
     "ne_10m_lakes.zip": f"{NE}/physical/",
@@ -88,8 +89,171 @@ def segments(geoms):
     return np.vstack([np.hstack([c[:-1], c[1:]]) for c in (np.asarray(g.coords) for g in geoms)])
 
 
-counties = list(area(load("cb_2023_us_county_500k.zip")))
+def ground(points):
+    """Latitudes, longitudes and Mercator units per kilometre at Mercator points."""
+    lat = np.degrees(np.arctan(np.sinh((0.5 - points[:, 1]) * 2 * math.pi)))
+    return lat, points[:, 0] * 360 - 180, 1000 / (2 * math.pi * 6_371_000 * np.cos(np.radians(lat)))
+
+
+def county_name(record):
+    """As the Weather Service writes it: "City of Norfolk" in Virginia, but "Baltimore City"."""
+    name = record["NAMELSAD"]
+    if name.endswith(" city"):
+        name = name.removesuffix(" city")
+        return f"City of {name}" if record["STUSPS"] == "VA" else name.removesuffix(" City") + " City"
+    return name
+
+
+def name_spots(geometry, aspect):
+    """Up to three places for a name in a county, best first, each with the widest box of the name's
+    shape that stays inside. The spares are for when a town has the first."""
+    shapely.prepare(geometry)
+    west, north, east, south = geometry.bounds
+    xs, ys = np.meshgrid(np.linspace(west, east, 23)[1:-1], np.linspace(north, south, 23)[1:-1])
+    points = np.column_stack([xs.ravel(), ys.ravel()])
+    fits, over = np.zeros(len(points)), np.full(len(points), (east - west) / 2)
+    for _ in range(9):
+        half = (fits + over) / 2
+        x, y = points.T
+        inside = shapely.contains_properly(geometry, shapely.box(x - half, y - half / aspect, x + half, y + half / aspect))
+        fits, over = np.where(inside, half, fits), np.where(inside, over, half)
+    centre = np.asarray(geometry.centroid.coords)[0]
+    away = np.hypot(*(points - centre).T)
+    spots = []
+    # Near the middle beats a little more room.
+    free = fits > 0
+    while free.any() and len(spots) < 3:
+        good = free & (fits >= 0.88 * fits[free].max())
+        best = np.flatnonzero(good)[away[good].argmin()]
+        if spots and fits[best] < 0.6 * fits[spots[0]]:
+            break
+        spots.append(best)
+        free &= np.abs(points[:, 1] - points[best, 1]) > 0.2 * (south - north)
+    return points[spots], 2 * fits[spots]
+
+
+def write_counties(counties, shapes):
+    rows = []
+    for (record, _), geometry in zip(counties, shapes):
+        name = county_name(record)
+        points, widths = name_spots(geometry, len(name) * 7 / 16)
+        if not len(points):
+            # Honolulu County's far islands stretch the grid until it misses Oahu.
+            points, widths = name_spots(max(polygons(geometry), key=lambda g: g.area), len(name) * 7 / 16)
+        if len(points):
+            lat, lon, km = ground(points)
+            rows.append("\t".join([name, *(f"{a:.3f} {o:.3f} {w:.1f}" for a, o, w in zip(lat, lon, widths / km))]))
+    (OUT / "counties.tsv").write_text("".join(r + "\n" for r in sorted(rows)), encoding="utf-8")
+    print("counties", len(rows))
+
+
+def write_names(counties, shapes):
+    write_counties(counties, shapes)
+    places = [line.split("\t") for line in (OUT / "places.tsv").read_text(encoding="utf-8").splitlines()]
+    write_shields(merc([(float(lon), float(lat)) for _, lat, lon, people in places if int(people) >= 200_000]))
+
+
+def interstate(name):
+    """The number on an interstate's shield, from a TIGER name such as "I- 35 E" or "I- H-1"."""
+    # Business routes have shields of their own. I-181 became I-26 years ago.
+    if re.search(r"\b(Bus|Spr)\b", name):
+        return None
+    found = re.search(r"I- ?-?(?:H-?(\d+)|(\d+)(?: ?([EWC])\b)?)", name)
+    if not found or found[2] == "181":
+        return None
+    hawaii, number, branch = found.groups()
+    if hawaii:
+        return "H" + hawaii
+    # Only these really split into lettered branches. Elsewhere the letter is the way a carriageway runs.
+    return number + (branch or "" if number in ("35", "69") else "")
+
+
+def write_shields(big_cities):
+    """Points along each interstate, each with how many kilometres it is from those listed before it.
+    Showing those farther apart than some distance on screen spaces them evenly at any zoom."""
+    STEP, JOIN, CLOSEST = 1.0, 8.0, 8.0
+    routes = defaultdict(list)
+    for record, geometry in load("tl_2023_us_primaryroads.zip", lambda r: r["RTTYP"] == "I"):
+        number = interstate(record["FULLNAME"])
+        if number:
+            routes[number] += lines(shapely.transform(shape(geometry), merc))
+    samples = {}
+    for number, parts in routes.items():
+        km = ground(np.array([p.coords[0] for p in parts]))[2] * STEP
+        counts = [max(1, int(p.length / k)) for p, k in zip(parts, km)]
+        samples[number] = np.vstack([shapely.get_coordinates(shapely.line_interpolate_point(p, (np.arange(n) + 0.5) / n, normalized=True))
+                                     for p, n in zip(parts, counts)])
+    everything = np.vstack(list(samples.values()))
+    owner = np.repeat(np.arange(len(samples)), [len(s) for s in samples.values()])
+    tree, cities = shapely.STRtree(shapely.points(everything)), shapely.STRtree(shapely.points(big_cities))
+    rows = []
+    for i, (number, points) in enumerate(samples.items()):
+        km = ground(points)[2]
+        dots = shapely.points(points)
+        # Near a junction a shield could be on either road, and a big city's name needs the room.
+        near, other = tree.query(dots, predicate="dwithin", distance=4 * km)
+        worth = np.ones(len(points))
+        worth[np.unique(near[owner[other] != i])] /= 3
+        worth[np.unique(cities.query(dots, predicate="dwithin", distance=25 * km)[0])] /= 3
+        # A number can be on several roads far apart, and a road can be in pieces.
+        joined = shapely.get_parts(shapely.union_all(shapely.buffer(dots, JOIN / 2 * km, quad_segs=2)))
+        piece_of, room = np.zeros(len(points), int), np.zeros(len(points))
+        for j, piece in enumerate(joined):
+            members = np.flatnonzero(shapely.contains(piece, dots))
+            piece_of[members] = j
+            p = points[members]
+            far = lambda a: np.hypot(*(p - a).T)
+            one = p[far(p[0]).argmax()]
+            two = p[far(one).argmax()]
+            # No nearer an end than half the way to another shield.
+            room[members] = 2 * np.minimum(far(one), far(two)) / km[members]
+        # A road's first shield shows while the whole road is still short on screen.
+        first, apart = np.full(len(joined), 3), np.full(len(points), np.inf)
+        while True:
+            free = np.minimum(room * first[piece_of], apart)
+            best = np.where(free < CLOSEST, 0, free * worth).argmax()
+            if free[best] < CLOSEST:
+                break
+            lat, lon, _ = ground(points[best:best + 1])
+            rows.append((number, lat[0], lon[0], free[best]))
+            first[piece_of[best]] = 1
+            apart = np.minimum(apart, np.hypot(*(points - points[best]).T) / km)
+    rows.sort(key=lambda r: -r[3])
+    (OUT / "shields.tsv").write_text("".join(f"{n}\t{a:.4f}\t{o:.4f}\t{k:.0f}\n" for n, a, o, k in rows))
+    print("shields", len(rows), "on", len(samples), "interstates")
+
+
+def with_old_connecticut(counties):
+    """The counties, but Connecticut's own eight in place of the planning regions the Census has drawn
+    since 2022: the Weather Service still warns by county. They fill the state's outline as it is, so
+    that its border stays shared with the states around it."""
+    ours = lambda r: r["STUSPS"] == "CT"
+    old = list(area(load("cb_2021_us_county_500k.zip", ours)))
+    outline = shapely.coverage_union_all([g for r, g in counties if ours(r)])
+    corners = shapely.points(shapely.get_coordinates(outline))
+    tree, coast = shapely.STRtree(corners), shapely.union_all([g for _, g in old]).boundary
+    between = []
+    for line in lines(linemerge([shapely.LineString([e[:2], e[2:]]) for e in shared_edges([g for _, g in old])])):
+        c = shapely.get_coordinates(line)
+        for end in (0, -1):
+            # Where a border meets the outline, it has to meet it at a corner the neighbour has too.
+            if coast.distance(shapely.Point(c[end])) < METRE:
+                c[end] = shapely.get_coordinates(corners[tree.nearest(shapely.Point(c[end]))])[0]
+        between.append(shapely.LineString(c))
+    pieces = defaultdict(list)
+    for piece in polygonize(unary_union([outline.boundary, *between])):
+        if outline.contains(piece.representative_point()):
+            pieces[max(range(len(old)), key=lambda i: old[i][1].intersection(piece).area)].append(piece)
+    drawn = [(record, shapely.coverage_union_all(pieces[i])) for i, (record, _) in enumerate(old)]
+    at = next(i for i, (r, _) in enumerate(counties) if ours(r))
+    return counties[:at] + drawn + [c for c in counties[at:] if not ours(c[0])]
+
+
+counties = with_old_connecticut(list(area(load("cb_2023_us_county_500k.zip"))))
 simple = shapely.coverage_simplify([g for _, g in counties], 160 * METRE)
+if sys.argv[2:] == ["names"]:
+    write_names(counties, simple)
+    sys.exit()
 by_state = defaultdict(list)
 for (record, _), geometry in zip(counties, simple):
     by_state[record["STUSPS"]].append(geometry)
@@ -187,3 +351,4 @@ for f in json.load(urllib.request.urlopen(request))["features"]:
         sites.append((p["id"], p["name"], round(lat, 5), round(lon, 5), round(p["elevation"]["value"])))
 (OUT / "sites.tsv").write_text("".join("\t".join(map(str, s)) + "\n" for s in sorted(sites)))
 print("places", len(places), "sites", len(sites))
+write_names(counties, simple)

@@ -35,7 +35,7 @@ impl Finder {
             let client = Client::new();
             for at in asked {
                 let found = client.text(&format!("https://api.weather.gov/points/{at}")).and_then(|json| parse(&json));
-                let found = found.or_else(|error| if is_outside(&error) { Ok(Vec::new()) } else { Err(error) });
+                let found = found.or_else(|error| if is_outside(&*error) { Ok(Vec::new()) } else { Err(error) });
                 if let Err(error) = &found {
                     eprintln!("zones: {error}");
                 }
@@ -67,7 +67,7 @@ impl Finder {
 }
 
 /// The service answers "not found" for a place it doesn't cover, such as one in Canada.
-fn is_outside(error: &Box<dyn std::error::Error + Send + Sync>) -> bool {
+fn is_outside(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     matches!(error.downcast_ref(), Some(ureq::Error::StatusCode(404)))
 }
 
@@ -145,8 +145,8 @@ mod tests {
 
     #[test]
     fn only_not_found_means_a_place_is_not_covered() {
-        assert!(is_outside(&ureq::Error::StatusCode(404).into()));
-        assert!(!is_outside(&ureq::Error::StatusCode(500).into()));
-        assert!(!is_outside(&"no county given".into()));
+        assert!(is_outside(&ureq::Error::StatusCode(404)));
+        assert!(!is_outside(&ureq::Error::StatusCode(500)));
+        assert!(!is_outside(&*Box::<dyn std::error::Error + Send + Sync>::from("no county given")));
     }
 }

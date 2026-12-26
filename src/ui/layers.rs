@@ -1,9 +1,9 @@
 //! The panel that turns the map's layers and tools on and off.
 
 use super::*;
-use crate::command::Command;
 
 const LAYERS: [Command; 4] = [Command::Cells, Command::Satellite, Command::Stations, Command::Names];
+const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
 const VIEWS: [Command; 2] = [Command::Compare, Command::Section];
 
 pub fn button(s: &State) -> El {
@@ -16,13 +16,14 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
     let t = s.theme;
     let line = || el().w_full().h(1.0).fill(t.tint(0.07));
     let rows = |commands: &[Command]| commands.iter().fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
-    let content = col().child(rows(&LAYERS)).child(line()).child(rows(&VIEWS));
-    let panel = solid(glass(t, content)).key("layers-panel").w(270.0).clip_rounded(13.0);
+    let list = col().key("layers-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default());
+    let list = list.child(rows(&LAYERS)).child(line()).child(rows(&RAINFALL)).child(line()).child(rows(&VIEWS));
+    let panel = solid(glass(t, col().child(list))).key("layers-panel").w(LAYERS_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("layers-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 
 /// A command that turns something on, with its key and whether it is.
-fn command_row(s: &State, command: Command) -> El {
+pub fn command_row(s: &State, command: Command) -> El {
     let (t, on, can) = (s.theme, s.is_on(command) == Some(true), s.can(command));
     let key = command.key().unwrap_or_default().to_uppercase();
     let (track, knob) = (if on { t.accent() } else { t.tint(0.16) }, if on { 14.0 } else { 2.0 });
@@ -44,6 +45,7 @@ fn command_row(s: &State, command: Command) -> El {
         .on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx))
         .child(text(command.name()).font(STRONG).color(if can { t.ink() } else { t.soft().alpha(0.5) }))
         .child(spacer())
-        .child(text(key).font(SMALL).color(t.soft()))
+        // Nothing here is ever off for another reason.
+        .child(text(if can { key } else { "Zoom in to use".to_owned() }).font(SMALL).color(t.soft()))
         .child(toggle)
 }

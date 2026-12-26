@@ -11,6 +11,7 @@ pub use rune_notify::Permission;
 use crate::alerts::{self, Warning};
 use crate::places::Place;
 use crate::track;
+use crate::units::Units;
 use crate::{Link, NOTICE_SECONDS, State};
 
 /// The user-info entry that says which warning a notification is about.
@@ -83,7 +84,7 @@ pub struct Notice {
 
 /// The alerts to post, and what has been told once they are: each warning that newly covers a
 /// place, or has got worse since the user last heard.
-pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned) -> (Vec<Notice>, Vec<Told>) {
+pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned, units: Units) -> (Vec<Notice>, Vec<Told>) {
     let mut notices = Vec::new();
     // One that drops out of a list and comes back before it expires is the same warning.
     let listed = |t: &Told| warnings.iter().any(|w| w.whole() == t.key);
@@ -107,7 +108,7 @@ pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned
         }
         if !new.is_empty() || worse {
             // Where the storm is still to come matters most, then the places this is news to.
-            let arrivals = covered.iter().filter_map(|p| Some((track::arrival(w, p, now.timestamp(), now.time_zone())?, new.contains(&[p.lat, p.lon]))));
+            let arrivals = covered.iter().filter_map(|p| Some((track::arrival(w, p, now.timestamp(), now.time_zone(), units)?, new.contains(&[p.lat, p.lon]))));
             let arrival = arrivals.min_by_key(|(a, new)| (a.past, !new, a.at)).map(|(a, _)| a.text);
             notices.push(Notice {
                 key: w.key.clone(),
@@ -257,7 +258,7 @@ impl State {
         if self.warnings_link != Link::Live || !self.permission.is_some_and(Permission::is_allowed) {
             return;
         }
-        let (notices, told) = decide(&self.places, &self.warnings, &self.told, &Zoned::now());
+        let (notices, told) = decide(&self.places, &self.warnings, &self.told, &Zoned::now(), self.units);
         self.told = told;
         if let Some(notifier) = &self.notifier {
             notices.iter().for_each(|n| notifier.post(n));
@@ -276,7 +277,10 @@ impl State {
         let exact = self.warnings.iter().find(|w| w.key == key);
         let found = exact.or_else(|| self.warnings.iter().filter(part).find(at_places)).or_else(|| self.warnings.iter().find(part));
         if let Some(key) = found.map(|w| w.key.clone()) {
-            (self.picker, self.measure, self.rotation, self.editing) = (None, None, None, None);
+            // It's about what's happening now, so nothing may be left hiding the newest radar.
+            self.end_tools();
+            self.hide_rainfall();
+            self.show_newest();
             self.select(&key);
         } else if self.warnings_link == Link::Live {
             self.notice = Some(("That alert isn\u{2019}t in the latest list. It may have ended", self.now + NOTICE_SECONDS));
@@ -323,6 +327,10 @@ mod tests {
 
     fn now() -> Zoned {
         at("2026-12-26T21:00:00Z")
+    }
+
+    fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned) -> (Vec<Notice>, Vec<Told>) {
+        super::decide(places, warnings, told, now, Units::default())
     }
 
     /// The titles posted as each list of warnings arrives in turn.

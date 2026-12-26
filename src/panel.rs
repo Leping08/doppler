@@ -58,7 +58,8 @@ pub fn button(link: Link, fetched: bool, incomplete: bool, warnings: &[Warning])
         (Link::Live, false) if incomplete => "Incomplete",
         (Link::Live, true) => "No warnings",
         (Link::Live, false) if crowded => "",
-        (Link::Live, false) if warnings.iter().all(|w| w.kind.is_watch()) => "Watches",
+        (Link::Live, false) if warnings.iter().all(|w| w.kind.is_watch()) => if total() == 1 { "Watch" } else { "Watches" },
+        (Link::Live, false) if total() == 1 => "Warning",
         (Link::Live, false) => "Warnings",
     };
     (counts, words.to_owned())
@@ -160,7 +161,7 @@ mod tests {
         assert_eq!(shown(Link::Connecting, &[]), (0, "Updating".into()), "not an all-clear");
         assert_eq!(shown(Link::Offline, &all[..2]), (2, "Not updating".into()));
         assert_eq!(shown(Link::Offline, &[]), (0, "Warnings unavailable".into()));
-        assert_eq!(shown(Link::Live, &all[..1]), (1, "Warnings".into()));
+        assert_eq!(shown(Link::Live, &all[..1]), (1, "Warning".into()));
         assert_eq!(shown(Link::Live, &all[3..]), (2, "Watches".into()));
     }
 

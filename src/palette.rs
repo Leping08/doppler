@@ -1,4 +1,9 @@
-//! Radar colour scales, shared by the shader's lookup table and the legend.
+//! Radar colour scales, shared by the shader's lookup table and the legend. Speeds here are always in
+//! knots, whatever the user reads, so that a colour keeps its speed.
+
+use serde::{Deserialize, Serialize};
+
+use crate::units::Units;
 
 /// A value and its sRGB colour with straight alpha.
 type Stop = (f32, [u8; 4]);
@@ -23,7 +28,8 @@ impl Moment {
 }
 
 /// What the map shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Product {
     Reflectivity,
     Velocity,
@@ -74,30 +80,36 @@ impl Product {
         }
     }
 
-    pub fn unit(self) -> &'static str {
+    fn is_speed(self) -> bool {
+        matches!(self.moment(), Moment::Velocity | Moment::SpectrumWidth)
+    }
+
+    /// What the user reads its values in.
+    pub fn unit(self, units: Units) -> &'static str {
         match self {
             Product::Reflectivity => "dBZ",
-            Product::Velocity | Product::StormRelative | Product::SpectrumWidth => "kt",
+            Product::Velocity | Product::StormRelative | Product::SpectrumWidth => units.wind_name(),
             Product::Correlation => "CC",
             Product::DifferentialReflectivity => "dB",
         }
     }
 
-    /// Display units per unit of the radar's own (dBZ, m/s, ratio).
+    /// The scale's units (dBZ, knots, ratio) per unit of the radar's own (dBZ, m/s, ratio).
     pub fn per_unit(self) -> f32 {
-        if self.unit() == "kt" { 1.943_844 } else { 1.0 }
+        if self.is_speed() { 1.943_844 } else { 1.0 }
     }
 
-    /// A value in display units, as text.
-    pub fn format(self, value: f32) -> String {
+    /// A value in the scale's units, as the user reads it.
+    pub fn format(self, value: f32, units: Units) -> String {
         match self {
             Product::Correlation => format!("{value:.2}"),
             Product::DifferentialReflectivity => format!("{value:.1} dB"),
-            _ => format!("{value:.0} {}", self.unit()),
+            Product::Reflectivity => format!("{value:.0} dBZ"),
+            Product::Velocity | Product::StormRelative | Product::SpectrumWidth => units.knots(value),
         }
     }
 
-    /// The values at the legend's ends, in display units.
+    /// The values at the legend's ends, in the scale's units.
     pub fn range(self) -> (f32, f32) {
         match self.moment() {
             Moment::Reflectivity => (5.0, 75.0),
@@ -108,14 +120,15 @@ impl Product {
         }
     }
 
-    pub fn ticks(self) -> &'static [f32] {
-        match self.moment() {
+    /// The legend's marks: where each sits, in the scale's units, and what it says.
+    pub fn ticks(self, units: Units) -> Vec<(f32, String)> {
+        let marks: &[f32] = match self.moment() {
+            Moment::Velocity | Moment::SpectrumWidth => return units.speed_ticks(self),
             Moment::Reflectivity => &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0],
-            Moment::Velocity => &[-75.0, -50.0, -25.0, 0.0, 25.0, 50.0, 75.0],
             Moment::Correlation => &[0.4, 0.6, 0.8, 0.9, 1.0],
-            Moment::SpectrumWidth => &[5.0, 10.0, 15.0, 20.0, 25.0],
             Moment::DifferentialReflectivity => &[-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
-        }
+        };
+        marks.iter().map(|&mark| (mark, mark.to_string())).collect()
     }
 
     fn stops(self) -> &'static [Stop] {
@@ -200,7 +213,8 @@ impl Product {
         std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
     }
 
-    /// The display values at the ends of [`Self::table`].
+    /// The values at the ends of [`Self::table`], in the scale's units. The shader's scale: the same
+    /// in any wind unit.
     pub fn table_range(self) -> (f32, f32) {
         match self.moment() {
             Moment::Reflectivity => (0.0, 80.0),

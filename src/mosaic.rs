@@ -13,7 +13,7 @@ use crate::geo::Point;
 use crate::net::{Client, Result};
 use crate::recovery::{Watch, Woke, retry_after, wait};
 
-const BUCKET: &str = "https://noaa-mrms-pds.s3.amazonaws.com";
+pub const BUCKET: &str = "https://noaa-mrms-pds.s3.amazonaws.com";
 const PRODUCT: &str = "MergedBaseReflectivityQC_00.50";
 const POLL: Duration = Duration::from_secs(15);
 /// How long pictures are kept after the view leaves them.
@@ -27,6 +27,8 @@ pub const NORTH: f64 = 55.0;
 const COLS: usize = 7000;
 const ROWS: usize = 3500;
 const CELL_DEG: f64 = 0.01;
+/// More than the largest grid takes unpacked, so that a bad file can't fill the memory.
+const MOST_BYTES: u64 = 64 << 20;
 
 /// Codes are half-decibels, as in a radar's own reflectivity. 0 is no echo.
 pub const SCALE: f32 = 2.0;
@@ -71,7 +73,7 @@ impl Show {
         if on { Self::On } else { Self::Off }
     }
 
-    fn hear(&mut self, ask: Self) {
+    pub fn hear(&mut self, ask: Self) {
         if ask != Self::Again {
             *self = ask;
         }
@@ -86,12 +88,16 @@ pub fn covers(p: Point) -> bool {
 impl Grid {
     /// The reflectivity at a point, if there is an echo there.
     pub fn sample(&self, p: Point) -> Option<f32> {
+        self.code_at(p).filter(|&code| code > 1).map(|code| (code as f32 - OFFSET) / SCALE)
+    }
+
+    /// The code of the cell a point lies in.
+    pub fn code_at(&self, p: Point) -> Option<u8> {
         let (col, row) = ((p.lon() - WEST) / self.cell_deg, (NORTH - p.lat()) / self.cell_deg);
         if col < 0.0 || row < 0.0 || col >= self.cols as f64 || row >= self.rows as f64 {
             return None;
         }
-        let code = self.codes[row as usize * self.cols + col as usize];
-        (code > 1).then(|| (code as f32 - OFFSET) / SCALE)
+        Some(self.codes[row as usize * self.cols + col as usize])
     }
 
     /// Averages the echoes in each two-by-two block that is at least half echo.
@@ -183,7 +189,7 @@ fn refresh(client: &Client, held: &mut Vec<Mosaic>, asks: &Receiver<Show>, show:
     let (first, rest) = missing.split_at(missing.first().is_some_and(|k| k.0 == newest) as usize);
     for batch in first.chunks(1).chain(rest.chunks(WORKERS)) {
         let fetch = |&&(ms, ref key): &&(i64, String)| {
-            let full = decode(&client.bytes(&format!("{BUCKET}/{key}"))?)?;
+            let full = decode(&client.bytes(&format!("{BUCKET}/{key}"))?, code)?;
             Ok(Mosaic { ms, half: Arc::new(full.halved()), full: (ms == newest).then(|| Arc::new(full)) })
         };
         let before = held.len();
@@ -231,16 +237,16 @@ fn kept(times: &[i64]) -> Vec<i64> {
 }
 
 /// The time in `…_20261223-222201.grib2.gz`, in Unix milliseconds.
-fn time_of(key: &str) -> Option<i64> {
+pub fn time_of(key: &str) -> Option<i64> {
     let time = key.strip_suffix(".grib2.gz")?.rsplit('_').next()?;
     let time = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", time).ok()?;
     Some(time.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond())
 }
 
-/// Reads the one PNG-packed grid in a gzipped GRIB2 file.
-fn decode(gz: &[u8]) -> Result<Grid> {
+/// Reads the one PNG-packed grid in a gzipped GRIB2 file, giving each value the code `code` does.
+pub fn decode(gz: &[u8], code: fn(f32) -> u8) -> Result<Grid> {
     let mut grib = Vec::new();
-    flate2::read::GzDecoder::new(gz).read_to_end(&mut grib)?;
+    flate2::read::GzDecoder::new(gz).take(MOST_BYTES).read_to_end(&mut grib)?;
     let packed = packed(&grib).ok_or("not a GRIB2 grid this can read")?;
     let mut png = png::Decoder::new(BufReader::new(std::io::Cursor::new(packed.png))).read_info()?;
     let info = png.info();

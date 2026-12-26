@@ -1,5 +1,7 @@
 //! Draws the map at its slot in Rune's scene: land, the radar sweep, borders and warnings.
 
+mod cells;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -17,16 +19,20 @@ use rune_gpu::{
 
 use crate::State;
 use crate::alerts::Warning;
+use crate::compare::Side;
 use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
 use crate::mosaic::{self, Grid, Mosaic};
 use crate::palette::{Moment, Product};
+use crate::rainfall;
 use crate::rotation::REACH_M;
+use crate::satellite::{Frame as Ground, Picture};
 use crate::sweep::Sweep;
 use crate::theme::Theme;
 use crate::track::{Track, middle};
 
-/// The effect slot the map paints.
+/// The effect slot the map paints, or its left half, and the one for its right half.
 pub const MAP: u32 = 1;
+pub const MAP_RIGHT: u32 = 2;
 
 static BASEMAP: &[u8] = include_bytes!("../assets/basemap.bin");
 const SEGMENT: u64 = 16;
@@ -89,6 +95,8 @@ struct Pipelines {
     line: RenderPipeline,
     radar: RenderPipeline,
     national: RenderPipeline,
+    clouds: RenderPipeline,
+    rainfall: RenderPipeline,
 }
 
 struct SweepTexture {
@@ -98,6 +106,11 @@ struct SweepTexture {
 
 struct GridTexture {
     grid: Arc<Grid>,
+    group: BindGroup,
+}
+
+struct CloudTexture {
+    picture: Arc<Picture>,
     group: BindGroup,
 }
 
@@ -122,8 +135,12 @@ struct Engine {
     /// Sweeps already uploaded, so a loop uploads each of its frames once.
     sweeps: Vec<SweepTexture>,
     grids: Vec<GridTexture>,
+    clouds: Vec<CloudTexture>,
+    /// The rainfall on show, and the one before it.
+    totals: Vec<GridTexture>,
     shapes: Option<Shapes>,
     ruler: Option<Ruler>,
+    tracks: Option<cells::Tracks>,
     path: Option<Path>,
     couplet: Option<Couplet>,
 }
@@ -164,33 +181,54 @@ impl Engine {
             sites: buffer(device, cast_slice(&sites), BufferUsages::VERTEX),
             sweeps: Vec::new(),
             grids: Vec::new(),
+            clouds: Vec::new(),
+            totals: Vec::new(),
             shapes: None,
             ruler: None,
+            tracks: None,
             path: None,
             couplet: None,
         }
     }
 
-    fn prepare(&mut self, device: &Device, queue: &Queue, sweep: Option<&Arc<Sweep>>, grid: Option<&Arc<Grid>>, warnings: &Arc<Vec<Warning>>) {
+    fn prepare(&mut self, device: &Device, queue: &Queue, sweeps: [Option<&Arc<Sweep>>; 2], grid: Option<&Arc<Grid>>, rain: Option<&Arc<Grid>>, warnings: &Arc<Vec<Warning>>) {
         // One nothing else holds has been replaced, or has left the loop.
         self.sweeps.retain(|s| Arc::strong_count(&s.sweep) > 1);
-        if let Some(sweep) = sweep.filter(|sweep| self.sweeps.iter().all(|s| !Arc::ptr_eq(&s.sweep, sweep))) {
+        for sweep in sweeps.into_iter().flatten() {
+            // Both velocities come from one sweep.
+            if self.sweeps.iter().any(|s| Arc::ptr_eq(&s.sweep, sweep)) {
+                continue;
+            }
             let f = sweep.format;
-            let group = self.upload(device, queue, sweep.moment, [f.rows, f.gates], &sweep.codes, &sweep.folds);
+            let group = self.upload(device, queue, &Product::table_of(sweep.moment), [f.rows, f.gates], &sweep.codes, &sweep.folds);
             self.sweeps.push(SweepTexture { sweep: sweep.clone(), group });
         }
         self.grids.retain(|g| Arc::strong_count(&g.grid) > 1);
         if let Some(grid) = grid.filter(|grid| self.grids.iter().all(|g| !Arc::ptr_eq(&g.grid, grid))) {
-            let group = self.upload(device, queue, Moment::Reflectivity, [grid.rows, grid.cols], &grid.codes, &[]);
+            let group = self.upload(device, queue, &Product::table_of(Moment::Reflectivity), [grid.rows, grid.cols], &grid.codes, &[]);
             self.grids.push(GridTexture { grid: grid.clone(), group });
+        }
+        self.totals.retain(|g| Arc::strong_count(&g.grid) > 1);
+        if let Some(grid) = rain.filter(|grid| self.totals.iter().all(|g| !Arc::ptr_eq(&g.grid, grid))) {
+            let group = self.upload(device, queue, &rainfall::table(), [grid.rows, grid.cols], &grid.codes, &[]);
+            self.totals.push(GridTexture { grid: grid.clone(), group });
         }
         if self.shapes.as_ref().is_none_or(|s| !Arc::ptr_eq(&s.of, warnings)) {
             self.shapes = Some(Shapes::new(device, warnings));
         }
     }
 
+    fn prepare_clouds(&mut self, device: &Device, queue: &Queue, picture: Option<&Arc<Picture>>) {
+        self.clouds.retain(|c| Arc::strong_count(&c.picture) > 1);
+        if let Some(picture) = picture.filter(|picture| self.clouds.iter().all(|c| !Arc::ptr_eq(&c.picture, picture))) {
+            let Ground { cols, rows, .. } = picture.frame;
+            let group = self.upload(device, queue, &Product::table_of(Moment::Reflectivity), [rows, cols], &picture.cold, &[]);
+            self.clouds.push(CloudTexture { picture: picture.clone(), group });
+        }
+    }
+
     /// Bins and what the shader needs to colour them.
-    fn upload(&self, device: &Device, queue: &Queue, moment: Moment, [rows, gates]: [usize; 2], codes: &[u8], folds: &[i8]) -> BindGroup {
+    fn upload(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], [rows, gates]: [usize; 2], codes: &[u8], folds: &[i8]) -> BindGroup {
         let texture = |label, format, width: usize, height: usize, bytes: &[u8]| -> TextureView {
             let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
             let descriptor = TextureDescriptor {
@@ -209,7 +247,7 @@ impl Engine {
             texture.create_view(&Default::default())
         };
         let codes = texture("codes", TextureFormat::R8Uint, gates, rows, codes);
-        let colors = texture("colors", TextureFormat::Rgba8Unorm, 256, 1, cast_slice(&Product::table_of(moment)));
+        let colors = texture("colors", TextureFormat::Rgba8Unorm, 256, 1, cast_slice(colors));
         let folds = match folds {
             [] => texture("folds", TextureFormat::R8Sint, 1, 1, &[0]),
             folds => texture("folds", TextureFormat::R8Sint, gates, rows, cast_slice(folds)),
@@ -262,6 +300,8 @@ impl Engine {
             line: build("line", &[], PrimitiveTopology::TriangleStrip, &[Some(segments)]),
             radar: build("radar", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             national: build("national", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
+            clouds: build("clouds", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
+            rainfall: build("rainfall", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
         };
         self.pipelines.insert(format, pipelines);
     }
@@ -279,12 +319,17 @@ impl Engine {
         pass.set_index_buffer(self.land_indices.slice(..), IndexFormat::Uint32);
         pass.draw_indexed(0..self.land_count, 0, 0..1);
 
-        // Satellite clouds go here, under every echo.
+        if let Some(texture) = scene.clouds.and_then(|picture| self.clouds.iter().find(|c| Arc::ptr_eq(&c.picture, picture))) {
+            self.clouds(pass, texture, pipelines, scene, base);
+        }
         if let Some(texture) = scene.grid.and_then(|grid| self.grids.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.national(pass, texture, pipelines, scene, base);
         }
         if let Some(texture) = scene.sweep.filter(|_| scene.opacity > 0.0).and_then(|sweep| self.sweeps.iter().find(|s| Arc::ptr_eq(&s.sweep, sweep))) {
             self.radar(pass, texture, pipelines, scene, base);
+        }
+        if let Some(texture) = scene.rain.and_then(|grid| self.totals.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
+            self.rainfall(pass, texture, pipelines, scene, base);
         }
 
         let half = [base.slot[2] / base.scale / 2.0, base.slot[3] / base.scale / 2.0];
@@ -319,7 +364,10 @@ impl Engine {
         if let Some(shapes) = &self.shapes {
             shapes.draw(pass, &pen, scene.selected);
         }
-        // Storm cells' tracks go here, over the warnings' shapes and under the selected storm's path.
+        // Over the warnings' shapes and under the selected storm's path.
+        if let Some(tracks) = &self.tracks {
+            tracks.draw(pass, &pen, &paint, &self.sites);
+        }
         if let Some(path) = &self.path {
             path.draw(pass, &pen, ink, halo, &self.sites);
         }
@@ -355,6 +403,21 @@ impl Engine {
         }
     }
 
+    fn clouds(&self, pass: &mut RenderPass<'_>, texture: &CloudTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
+        let (Ground { area, cols, rows }, center) = (texture.picture.frame, scene.camera.center);
+        let across = [area.max.x - area.min.x, area.max.y - area.min.y];
+        let view = View {
+            center: [(center.x - area.min.x) as f32, (center.y - area.min.y) as f32],
+            b: scene.theme.paint().cloud,
+            c: [rows as f32, cols as f32, (cols as f64 / across[0]) as f32, (rows as f64 / across[1]) as f32],
+            ..base
+        };
+        pass.set_pipeline(&pipelines.clouds);
+        pass.set_bind_group(0, &texture.group, &[]);
+        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        pass.draw(0..4, 0..1);
+    }
+
     fn national(&self, pass: &mut RenderPass<'_>, texture: &GridTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
         let grid = &texture.grid;
         let (lo, hi) = Product::Reflectivity.table_range();
@@ -362,13 +425,29 @@ impl Engine {
         let per_code = steps / mosaic::SCALE;
         let view = View {
             a: [scene.grid_opacity, scene.smooth as u32 as f32],
-            b: [ORIGIN.lon() as f32, ORIGIN.lat() as f32, mosaic::WEST as f32, mosaic::NORTH as f32],
-            c: [grid.rows as f32, grid.cols as f32, grid.cell_deg as f32, 0.0],
-            d: [(1.0 / pixels_per_cell(base.scale, grid)) as f32, 0.0, 0.0, 0.0],
             e: [per_code, -mosaic::OFFSET * per_code - lo * steps, 0.0, 0.0],
-            ..base
+            ..over_grid(grid, base)
         };
         pass.set_pipeline(&pipelines.national);
+        pass.set_bind_group(0, &texture.group, &[]);
+        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        pass.draw(0..4, 0..1);
+    }
+
+    fn rainfall(&self, pass: &mut RenderPass<'_>, texture: &GridTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
+        const STRIPES: f64 = 9.0;
+        let view = over_grid(&texture.grid, base);
+        let (apart, center) = (STRIPES * scene.density as f64, scene.camera.center);
+        // The stripes stay with the ground as the map moves.
+        let along = ((center.x + center.y) * base.scale as f64).rem_euclid(apart);
+        let view = View {
+            a: [1.0, scene.smooth as u32 as f32],
+            d: [view.d[0], apart as f32, along as f32, 0.0],
+            e: [1.0, 0.0, 0.0, 0.0],
+            ink: opaque(scene.theme.paint().ink),
+            ..view
+        };
+        pass.set_pipeline(&pipelines.rainfall);
         pass.set_bind_group(0, &texture.group, &[]);
         pass.set_immediates(0, bytemuck::bytes_of(&view));
         pass.draw(0..4, 0..1);
@@ -397,6 +476,16 @@ impl Engine {
         pass.set_bind_group(0, &texture.group, &[]);
         pass.set_immediates(0, bytemuck::bytes_of(&view));
         pass.draw(0..4, 0..1);
+    }
+}
+
+/// What the shader needs to find a latitude-longitude grid's cells.
+fn over_grid(grid: &Grid, base: View) -> View {
+    View {
+        b: [ORIGIN.lon() as f32, ORIGIN.lat() as f32, mosaic::WEST as f32, mosaic::NORTH as f32],
+        c: [grid.rows as f32, grid.cols as f32, grid.cell_deg as f32, 0.0],
+        d: [(1.0 / pixels_per_cell(base.scale, grid)) as f32, 0.0, 0.0, 0.0],
+        ..base
     }
 }
 
@@ -649,8 +738,11 @@ struct Scene<'a> {
     hovered_site: Option<&'static crate::geo::Site>,
     selected: Option<&'a str>,
     sweep: Option<&'a Arc<Sweep>>,
+    clouds: Option<&'a Arc<Picture>>,
     grid: Option<&'a Arc<Grid>>,
     grid_opacity: f32,
+    /// Rainfall, which takes the radar's place.
+    rain: Option<&'a Arc<Grid>>,
     national: bool,
     product: Product,
     unfold: bool,
@@ -683,20 +775,28 @@ impl Compositor<State> for Map {
         let state = &f.rt.state;
         let fade = state.national_opacity();
         // A playing loop keeps to one level of detail, so its last frame doesn't jump out.
-        let grid = state.mosaic().filter(|_| fade > 0.0).map(|m| {
+        let raining = state.rainfall.shown.is_some();
+        let rain = state.rainfall.total().map(|t| &t.grid);
+        let grid = state.mosaic().filter(|_| fade > 0.0 && !raining).map(|m| {
             let scale = (state.camera.scale() * DENSITY) as f32;
             if state.is_playing() { m.half.clone() } else { detail(m, scale).clone() }
         });
-        engine.prepare(f.device, f.queue, state.sweep(), grid.as_ref(), &state.warnings);
+        engine.prepare_clouds(f.device, f.queue, state.clouds());
+        engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !raining)), grid.as_ref(), rain, &state.warnings);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
+        engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
         engine.path = state.selected_warning().and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
         f.prepare_ui();
         let (device, clear, state) = (f.device, f.rt.clear_color(), &f.rt.state);
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            if site.mark != MAP {
-                return;
-            }
+            let side = match site.mark {
+                MAP => Side::Left,
+                MAP_RIGHT => Side::Right,
+                _ => return,
+            };
+            let [left, right] = state.products();
+            let product = side.pick(left, right);
             engine.pipelines(device, site.format);
             let [x, y, w, h] = site.instance.rect;
             let scene = Scene {
@@ -704,13 +804,15 @@ impl Compositor<State> for Map {
                 site: state.site,
                 hovered_site: state.hovered_site,
                 selected: state.selected.as_deref(),
-                sweep: state.sweep(),
+                clouds: state.clouds(),
+                sweep: state.sweep_in(side).filter(|_| !raining),
                 grid: grid.as_ref(),
                 grid_opacity: fade,
+                rain: state.rainfall.total().map(|t| &t.grid),
                 national: state.national,
-                product: state.product,
+                product,
                 unfold: state.unfold,
-                motion: state.motion_removed(),
+                motion: state.motion_removed(product),
                 here: state.here,
                 opacity: state.radar_opacity() * (1.0 - fade),
                 smooth: state.smooth,

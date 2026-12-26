@@ -197,15 +197,29 @@ fn radar_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 // a, c.xy, d.zw, e: as for a radar. b: the vertices' origin, then the grid's north-west corner, as
 // longitude and latitude in degrees. c.z: a cell in degrees. d.x: cells per pixel.
 
-fn national(px: vec2<f32>) -> vec4<f32> {
+// The row and column at a pixel, counted from the first cell's centre.
+fn cell_at(px: vec2<f32>) -> vec2<f32> {
     let m = view.center + (px - view.slot.xy - view.slot.zw * 0.5) / view.scale;
     let y = asinh(tan(radians(view.b.y))) - m.y * TAU;
     let lon = view.b.x + m.x * 360.0;
     let lat = degrees(atan(sinh(y)));
-    let row = (view.b.w - lat) / view.c.z - 0.5;
-    let col = (lon - view.b.z) / view.c.z - 0.5;
-    if row < 0.0 || col < 0.0 || row > view.c.x - 1.0 || col > view.c.y - 1.0 { return vec4<f32>(0.0); }
-    return blend(row, col, 0.0);
+    return vec2<f32>(view.b.w - lat, lon - view.b.z) / view.c.z - 0.5;
+}
+
+fn in_grid(cell: vec2<f32>) -> bool {
+    return all(cell >= vec2<f32>(0.0)) && all(cell <= view.c.xy - 1.0);
+}
+
+fn national(px: vec2<f32>) -> vec4<f32> {
+    let cell = cell_at(px);
+    if !in_grid(cell) { return vec4<f32>(0.0); }
+    return blend(cell.x, cell.y, 0.0);
+}
+
+fn national_mean(px: vec2<f32>) -> vec4<f32> {
+    if view.d.x <= 0.7 { return national(px); }
+    return (national(px + vec2<f32>(-0.375, -0.125)) + national(px + vec2<f32>(0.125, -0.375))
+        + national(px + vec2<f32>(0.375, 0.125)) + national(px + vec2<f32>(-0.125, 0.375))) * 0.25;
 }
 
 @vertex
@@ -215,14 +229,75 @@ fn national_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn national_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    var c: vec4<f32>;
-    if view.d.x > 0.7 {
-        c = (national(at.xy + vec2<f32>(-0.375, -0.125)) + national(at.xy + vec2<f32>(0.125, -0.375))
-            + national(at.xy + vec2<f32>(0.375, 0.125)) + national(at.xy + vec2<f32>(-0.125, 0.375))) * 0.25;
-    } else {
-        c = national(at.xy);
-    }
-    c *= view.a.x;
+    let c = national_mean(at.xy) * view.a.x;
     if c.a < 0.002 { discard; }
     return output(vec4<f32>(c.rgb / c.a, c.a));
+}
+
+// ---- rainfall: the national pass, with stripes where there's no data
+// As for the national picture, but codes are steps in the colour table, and d.yz are the stripes'
+// spacing in pixels and how far along them the slot's centre is.
+
+@vertex
+fn rainfall_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return radar_corner(i);
+}
+
+@fragment
+fn rainfall_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let cell = cell_at(at.xy);
+    let near = vec2<i32>(round(cell));
+    if !in_grid(cell) || textureLoad(codes, near.yx, 0).r == 0u {
+        let from_centre = at.xy - view.slot.xy - view.slot.zw * 0.5;
+        let across = abs(fract((from_centre.x + from_centre.y + view.d.z) / view.d.y) - 0.5) * view.d.y / sqrt(2.0);
+        let stripe = clamp(view.d.y * 0.07 + 0.5 - across, 0.0, 1.0);
+        return output(vec4<f32>(view.ink.rgb, 0.05 + 0.13 * stripe));
+    }
+    let c = national_mean(at.xy);
+    if c.a < 0.002 { discard; }
+    return output(vec4<f32>(c.rgb / c.a, c.a));
+}
+
+// ---- satellite clouds: `codes` holds how cold each pixel is, 0 where there's no data
+// b: the coldest cloud's colour and strength. c: rows, columns, then columns and rows per Mercator
+// unit. `center` is the camera's from the picture's north-west corner.
+
+@vertex
+fn clouds_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return radar_corner(i);
+}
+
+// Weights of four neighbours on a smooth curve: the satellite's pixels are much coarser than the
+// screen's, and straight blending would show their corners.
+fn spline(t: f32) -> vec4<f32> {
+    let u = 1.0 - t;
+    return vec4<f32>(u * u * u, 3.0 * t * t * t - 6.0 * t * t + 4.0, 3.0 * u * u * u - 6.0 * u * u + 4.0, t * t * t) / 6.0;
+}
+
+@fragment
+fn clouds_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(view.c.yx);
+    let p = (view.center + (at.xy - view.slot.xy - view.slot.zw * 0.5) / view.scale) * view.c.zw;
+    if any(p < vec2<f32>(0.0)) || any(p >= view.c.yx) { discard; }
+    // Its own edge stays sharp: past it nothing is known.
+    if textureLoad(codes, vec2<i32>(p), 0).r == 0u { discard; }
+    let corner = floor(p - 0.5);
+    let across = spline(p.x - 0.5 - corner.x);
+    let down = spline(p.y - 0.5 - corner.y);
+    var sum = 0.0;
+    var weight = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let step = vec2<i32>(i & 3, i >> 2);
+        let code = textureLoad(codes, clamp(vec2<i32>(corner) + step - 1, vec2<i32>(0), size - 1), 0).r;
+        if code == 0u { continue; }
+        let w = across[step.x] * down[step.y];
+        sum += f32(code) * w;
+        weight += w;
+    }
+    // Bare ground is about 70 to 130, and 150 at -15 C; the highest tops pass 220. Starting any lower
+    // would tint cold, clear ground, and low cloud is as warm as the ground anyway.
+    let cloud = smoothstep(135.0, 225.0, sum / max(weight, 0.001));
+    let alpha = view.b.a * cloud;
+    if alpha < 0.004 { discard; }
+    return output(vec4<f32>(view.b.rgb, alpha));
 }

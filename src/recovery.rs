@@ -12,7 +12,7 @@ use crate::feed::Want;
 use crate::mosaic::Show;
 use crate::palette::Moment;
 use crate::sweep::{Format, Scan, Sweep};
-use crate::{Link, State, alerts};
+use crate::{Link, State, alerts, rainfall};
 
 /// The longest wait between tries: someone may be watching for a tornado.
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
@@ -112,6 +112,11 @@ impl State {
         self.machine.network.online
     }
 
+    /// The window has been out of sight long enough for the feeds to rest.
+    pub fn resting(&self) -> bool {
+        self.machine.resting
+    }
+
     pub fn on_power(&mut self, event: PowerEvent, _: &mut Tx) {
         if let PowerEvent::DidWake { .. } = event {
             self.wake();
@@ -143,10 +148,11 @@ impl State {
     /// count its time out of sight too.
     pub fn count_hidden(&mut self, now_ms: i64) {
         self.rest(self.machine.visible, now_ms);
+        self.steer_satellite();
     }
 
-    fn links(&mut self) -> [&mut Link; 3] {
-        [&mut self.link, &mut self.national_link, &mut self.warnings_link]
+    fn links(&mut self) -> [&mut Link; 4] {
+        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.warnings_link]
     }
 
     fn set_links(&mut self, to: Link) {
@@ -166,6 +172,10 @@ impl State {
         if !self.machine.resting {
             self.tell_radar(Want::Newest);
             self.tell_national(Show::Again);
+            self.retry_satellite();
+            self.stations.tell(Show::Again);
+            self.retry_cells();
+            self.rainfall.tell(rainfall::Ask::Again);
         }
         if let Some(feed) = &self.warnings_feed {
             feed.send(()).ok();
@@ -189,6 +199,8 @@ impl State {
                 (self.link, self.national_link) = (Link::Connecting, Link::Connecting);
                 self.tell_radar(Want::Newest);
                 self.tell_national(Show::of(self.national_wanted));
+                self.tend_stations();
+                self.ask_rainfall();
             }
         } else if now_ms - *self.machine.hidden_ms.get_or_insert(now_ms) > REST_AFTER_MS && !self.machine.resting {
             self.machine.resting = true;
@@ -196,10 +208,21 @@ impl State {
             // So that the window doesn't come back claiming to be live.
             (self.link, self.national_link) = (Link::Connecting, Link::Connecting);
             self.tell_radar(Want::Nothing);
+            self.rainfall.tell(rainfall::Ask::Rest);
             if self.national_wanted {
                 self.tell_national(Show::Paused);
             }
+            self.tend_stations();
         }
+        self.follow_cells(self.machine.resting);
+    }
+
+    /// Runs the stations' feed only while they're on the map and someone may be looking.
+    pub fn tend_stations(&mut self) {
+        self.stations.tell(match self.layers.stations {
+            true if self.machine.resting => Show::Paused,
+            on => Show::of(on),
+        });
     }
 
     fn tell_radar(&self, want: Want) {
@@ -216,12 +239,12 @@ impl State {
 
     /// Keeps a paused loop's frame through the scans that are about to arrive, however old it is.
     pub fn hold_frame(&mut self) {
-        self.held = self.at.filter(|_| !self.is_playing());
+        self.held = self.at.filter(|_| !self.is_playing()).or(self.rainfall.aside.paused_at());
     }
 
     /// The frame a paused loop rests on is being kept past its hour.
     pub fn holding(&self) -> bool {
-        self.held.is_some() && self.held == self.at
+        self.held.is_some() && (self.held == self.at || self.held == self.rainfall.aside.paused_at())
     }
 }
 
@@ -259,6 +282,17 @@ mod tests {
 
     const WIFI: NetworkStatus = NetworkStatus::online_with(NetworkKind::Wifi);
     const NONE: NetworkStatus = NetworkStatus::OFFLINE;
+
+    #[test]
+    fn a_paused_frame_is_held_while_rainfall_hides_it() {
+        let mut s = State::new();
+        s.at = Some(5);
+        s.show_rainfall(rainfall::Period::Day);
+        s.hold_frame();
+        assert!(s.at_newest() && s.holding());
+        s.hide_rainfall();
+        assert!(s.at == Some(5) && s.holding());
+    }
 
     #[test]
     fn a_jump_in_wall_clock_time_is_sleep() {
@@ -380,7 +414,7 @@ mod tests {
         s.hear_radar(s.site, Update::Offline);
         let Update::Scans(scans) = scan(now_ms() - 9 * 60_000) else { unreachable!() };
         s.hear_radar(s.site, Update::Past(scans));
-        assert!(s.sweep().is_some() && !s.is_live());
+        assert!(s.scan().is_some() && !s.is_live());
     }
 
     #[test]

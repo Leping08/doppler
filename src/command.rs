@@ -4,10 +4,12 @@ use rune::Tx;
 
 use crate::State;
 use crate::palette::Product;
+use crate::rainfall::Period;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Show(Product),
+    Rainfall(Period),
     Play,
     StepBack,
     StepForward,
@@ -47,6 +49,9 @@ impl Command {
         Command::Show(Product::Correlation),
         Command::Show(Product::SpectrumWidth),
         Command::Show(Product::DifferentialReflectivity),
+        Command::Rainfall(Period::Day),
+        Command::Rainfall(Period::TwoDays),
+        Command::Rainfall(Period::ThreeDays),
         Command::Play,
         Command::StepBack,
         Command::StepForward,
@@ -80,6 +85,7 @@ impl Command {
     pub fn name(self) -> &'static str {
         match self {
             Command::Show(product) => product.name(),
+            Command::Rainfall(period) => period.name(),
             Command::Play => "Play the past hour",
             Command::StepBack => "Step back",
             Command::StepForward => "Step forward",
@@ -120,6 +126,9 @@ impl Command {
             Command::Show(Product::Correlation) => "4",
             Command::Show(Product::SpectrumWidth) => "5",
             Command::Show(Product::DifferentialReflectivity) => "6",
+            Command::Rainfall(Period::Day) => "7",
+            Command::Rainfall(Period::TwoDays) => "8",
+            Command::Rainfall(Period::ThreeDays) => "9",
             Command::Play => " ",
             Command::Dealias => "d",
             Command::Smooth => "s",
@@ -160,6 +169,7 @@ impl State {
         }
         match command {
             Command::Show(product) => self.choose(product),
+            Command::Rainfall(period) => self.toggle_rainfall(period),
             Command::Play => self.toggle_play(tx),
             Command::StepBack => self.step(-1),
             Command::StepForward => self.step(1),
@@ -174,7 +184,10 @@ impl State {
             Command::Names => self.layers.names = !self.layers.names,
             Command::Measure => self.toggle_measure(),
             Command::Rotation => self.toggle_rotation(),
-            Command::Section => self.toggle_section(),
+            Command::Section => {
+                self.end_rainfall_for_tool();
+                self.toggle_section();
+            }
             Command::FindRadar => self.open_picker(tx),
             Command::NextRadar => self.step_radar(1),
             Command::PreviousRadar => self.step_radar(-1),
@@ -194,18 +207,19 @@ impl State {
     /// Whether a command that turns something on has. `None` for one that only does something.
     pub fn is_on(&self, command: Command) -> Option<bool> {
         Some(match command {
-            Command::Show(product) => self.shown_product() == product,
+            Command::Show(product) => self.rainfall.shown.is_none() && self.shown_product() == product,
+            Command::Rainfall(period) => self.rainfall.shown == Some(period),
             Command::Play => self.is_playing(),
             Command::Dealias => self.unfold,
             Command::Smooth => self.smooth,
-            Command::Compare => self.compare.is_some(),
+            Command::Compare => self.is_split(),
             Command::Cells => self.layers.cells,
             Command::Satellite => self.layers.satellite,
             Command::Stations => self.layers.stations,
             Command::Names => self.layers.names,
             Command::Measure => self.measure.is_some(),
             Command::Rotation => self.metering().is_some(),
-            Command::Section => self.section.is_some(),
+            Command::Section => self.sectioning().is_some(),
             Command::National => self.national,
             Command::Places => self.places_open,
             Command::Warnings => self.list_open,
@@ -218,8 +232,18 @@ impl State {
     /// Whether a command would do anything now.
     pub fn can(&self, command: Command) -> bool {
         match command {
+            // The radar and its loop are out of sight.
+            Command::Play | Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::NextRadar | Command::PreviousRadar
+                if self.rainfall.shown.is_some() => false,
             Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.tilts.len()),
             Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
+            Command::Play => self.is_playing() || self.times().len() > 1,
+            Command::StepBack | Command::StepForward => self.times().len() > 1,
+            Command::NextRadar | Command::PreviousRadar => !self.national,
+            // They're of one radar, but can be turned off anywhere.
+            Command::Cells => !self.national || self.layers.cells,
+            // The national picture has no heights.
+            Command::Section => !self.national,
             _ => true,
         }
     }

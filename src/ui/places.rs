@@ -37,7 +37,7 @@ fn layout(s: &State) -> Vec<Pin<'_>> {
         let Pin { name, body: [_, top, right, _], .. } = pins[i];
         let label = [right, top, right + 8.0 + width(name), top + 19.0];
         let others = pins.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, p)| [Some(p.body), p.label]).flatten();
-        if !name.is_empty() && !others.chain([TOP_BAR]).any(|t| overlap(label, t)) {
+        if !name.is_empty() && !others.chain(covered(s)).any(|t| overlap(label, t)) {
             pins[i].label = Some(label);
         }
     }
@@ -119,7 +119,7 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
         add = add.child(action(t, "add-here", "Add your location", move |s| s.name_place(here)));
     }
     let content = col().child(list).child(add).child(el().w_full().h(1.0).fill(t.tint(0.07))).child(alert_note(s));
-    let panel = solid(glass(t, content)).key("places-panel").w(PANEL_W).max_h(s.size[1] - 52.0 - DOCK_H - 2.0 * MARGIN).clip_rounded(13.0);
+    let panel = solid(glass(t, content)).key("places-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("places-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 

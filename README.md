@@ -26,21 +26,34 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | Pinch, turn a mouse wheel, or hold ⌘ and scroll | Zoom |
 | Click a dot, or press ⌘K | Change radar |
 | Click a warning | Read it, see the storm's path, and when it comes near your places |
-| 1, 2, 3, 4 | Reflectivity, velocity, storm-relative velocity, correlation coefficient |
+| 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
+| 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
+| V | See two products side by side. Click a half to choose which one the product bar and keys change |
 | Space | Play or pause the past hour |
 | ←, → | Step back or forward one scan |
 | ↑, ↓ | Go to a higher or lower tilt |
 | D | Dealias velocity, or show it as measured |
+| B, ⇧B | See the same spot from the next or previous radar that reaches it |
 | L | Go to your location |
 | P | Show your places: save one, rename it, or go to it |
 | Click a pin | Go to that place |
 | M | Measure: click two points, or drag from one to the other. Drag an end to move it, Esc to clear |
 | R | Measure rotation: click where inbound meets outbound. Click elsewhere to move it, Esc to end |
+| X | Cross-section: click two points to see a slice through the storm between them, by height. Striped areas weren't scanned |
+| C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
+| I | Satellite clouds under the radar |
+| O | Weather stations: temperature, dew point and wind. Hover over one for more |
+| H | County and highway names, which appear as you zoom in |
+| Y | Show every layer and view in one panel |
 | N, or zoom out | Show the whole country. Zoom in anywhere to return to live radar |
 | S | Smooth, or show raw bins |
 | W | Show the warnings list |
 | T | Switch between dark and light |
 | 0, +, − | Recentre, zoom in, zoom out |
+| ⌘, | Settings: dark, light or matching macOS, and the units for distance, rainfall, height, wind and temperature |
+
+Every command is in the menu bar too. Doppler reopens with the radar, product, tilt, layers and view you
+left.
 
 ## How it works
 
@@ -55,8 +68,20 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
   few, too weak, too noisy or too close to the radar. Its limits were tuned on archived scans of
   tornadoes and of ordinary weather. Where velocities wrapped, a wrong unfolding can still pass for
   rotation, so the card says when a number rests on one.
+- `section.rs` slices the newest scan at each tilt along a line, at each beam's true height. It fills only
+  small gaps between beams, and leaves out scans too old to go with the rest.
+- `compare.rs` splits the map in two halves that share the camera, radar, tilt and time.
+- `nearby.rs` finds the radars that reach the middle of the view, nearest first.
 - `mosaic.rs` fetches NOAA's national MRMS mosaic every two minutes while it's on show, and its past
   hour.
+- `rainfall.rs` fetches MRMS rainfall totals, which come hourly and run to the time shown rather than to
+  now. The one made with the most rain gauges arrives about an hour late. If it's missing, the card says
+  what stands in for it. They are estimates, and snow counts as the water in it.
+- `cells.rs` reads the radar's own storm tracking and circulation products. They are estimates too: they
+  miss storms and flag false ones.
+- `satellite.rs` fetches infrared pictures from NOAA nowCOAST. Infrared shows cold cloud tops, so low
+  cloud and fog may not show, and very cold ground can look like thin cloud. Alaska isn't covered.
+- `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
 - `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches.
 - `track.rs` projects a warned storm in a straight line from where the Weather Service last located
@@ -71,7 +96,11 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once
   the window has been out of sight for five minutes. Warnings never do.
 - `location.rs` asks macOS where you are, only when you choose to go there.
-- `ui.rs` lays out the controls and city names.
+- `command.rs` lists everything you can do, with its name and key, and `menu.rs` builds the menu bar from
+  it.
+- `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement.
+- `names.rs` holds county names and interstate shields.
+- `ui.rs` lays out the controls and city names, and `ui/` the panels and cards.
 - `theme.rs` holds the dark and light colours of the controls and the map.
 
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it
@@ -82,7 +111,8 @@ Alerts for saved places also need the bundled app, with Doppler running and the 
 window leaves it running; quit it with ⌘Q.
 
 `tools/build_basemap.py` rebuilds the map in `assets/` from US Census and Natural Earth data, both in
-the public domain.
+the public domain. `uv run tools/build_basemap.py <download-dir> names` rebuilds only the county names and
+interstate numbers.
 
 ## Website
 
