@@ -19,7 +19,7 @@ use super::{Earlier, Found, HOUR_MS, Lead, MODELS, Model, Part, Piece, Run};
 use crate::State;
 use crate::feed::tags;
 use crate::net::{Client, Result, is_passing};
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::recovery::{Connection, Woke, now_ms, retry_after};
 
 const FETCHERS: usize = 5;
 /// Between looks for hours of a run that's still coming out, and for the next run once it's all out.
@@ -358,7 +358,7 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
 
 fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update)) {
     const IDLE: Duration = Duration::from_secs(3600);
-    let (mut client, mut watch) = (Client::patient(), Watch::new());
+    let mut connection = Connection::patient();
     let mut following: Vec<usize> = Vec::new();
     let mut known: Vec<Vec<Listed>> = vec![Vec::new(); MODELS.len()];
     // The runs of the model beside it that each was last looked through for.
@@ -381,7 +381,7 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
             let list = |run| {
                 from_hosts(id, |host| {
                     let first = address(host, &model.listing(run));
-                    Ok(pages(&first, |url| client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, run, key)).collect())
+                    Ok(pages(&first, |url| connection.client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, run, key)).collect())
                 })
             };
             let pause = match look(model, &mut known[id], &started, now_ms(), list, |found| publish(Update::Runs(id, found.to_vec()))) {
@@ -406,27 +406,32 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
             publish(Update::Matched([*a, *b]));
         }
         let pause = following.iter().filter_map(|id| due[*id]).map(|at| at.saturating_duration_since(Instant::now())).min().unwrap_or(IDLE);
-        match wait(asks, &mut watch, pause) {
-            Woke::Asked(Ask::Follow(models)) => {
-                // Worth a try right away, whatever happened before.
-                for id in models.iter().filter(|id| !following.contains(id)) {
-                    if std::mem::take(&mut failures[*id]) > 0 {
-                        due[*id] = None;
-                    }
-                }
-                (following, matched) = (models, false);
+        let asked = match connection.wait(asks, pause) {
+            Woke::Asked(asked) => asked,
+            Woke::Slept => {
+                shared.renew();
+                vec![Ask::Again]
             }
-            // Connections opened before a sleep are dead, but would look young.
-            again @ (Woke::Asked(Ask::Again) | Woke::Slept) => {
-                client = Client::patient();
-                failures.fill(0);
-                due.fill(None);
-                if matches!(again, Woke::Slept) {
-                    shared.renew();
-                }
-            }
-            Woke::Due => {}
+            Woke::Due => continue,
             Woke::Quit => return,
+        };
+        for ask in asked {
+            match ask {
+                Ask::Follow(models) => {
+                    // Worth a try right away, whatever happened before.
+                    for id in models.iter().filter(|id| !following.contains(id)) {
+                        if std::mem::take(&mut failures[*id]) > 0 {
+                            due[*id] = None;
+                        }
+                    }
+                    (following, matched) = (models, false);
+                }
+                Ask::Again => {
+                    connection.reconnect();
+                    failures.fill(0);
+                    due.fill(None);
+                }
+            }
         }
     }
 }

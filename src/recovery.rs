@@ -39,7 +39,7 @@ pub fn retry_after(failures: u32) -> Duration {
 }
 
 /// Notices sleep by comparing the clocks each time it's asked.
-pub struct Watch {
+struct Watch {
     wall_ms: i64,
     awake: Instant,
 }
@@ -66,7 +66,7 @@ pub enum Woke<T> {
 }
 
 /// Waits, ending early for an ask or when the Mac turns out to have slept.
-pub fn wait<T>(asks: &Receiver<T>, watch: &mut Watch, time: Duration) -> Woke<T> {
+fn wait<T>(asks: &Receiver<T>, watch: &mut Watch, time: Duration) -> Woke<T> {
     const LOOK: Duration = Duration::from_secs(2);
     let due = Instant::now() + time;
     loop {
