@@ -51,7 +51,7 @@ const MENUS: &[(&str, &[&[Command]])] = &[
 type Link = (&'static str, fn(&mut State, &mut Tx));
 
 const LINKS: [Link; 2] = [
-    ("Doppler on GitHub", |_, tx| _ = tx.open_url("https://github.com/taylorotwell/doppler")),
+    ("Doppler on GitHub", |_, tx| _ = tx.open_url("https://github.com/Leping08/doppler")),
     ("National Weather Service Alerts", |_, tx| _ = tx.open_url("https://www.weather.gov/alerts")),
 ];
 
