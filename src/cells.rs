@@ -16,8 +16,8 @@ use rune::AppHandle;
 use crate::feed::{HISTORY_SECONDS, parallel, tags};
 use crate::geo::{Point, Site};
 use crate::level3::{BUCKET, stamp, starts};
-use crate::net::{Client, Result, is_refusal};
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::net::{Result, is_refusal};
+use crate::recovery::{Connection, Woke, now_ms};
 use crate::{Link, State};
 
 const POLL: Duration = Duration::from_secs(20);
@@ -289,45 +289,40 @@ pub fn start(app: &AppHandle<State>) {
 
 fn run(asks: &Receiver<Ask>, publish: impl Fn(&'static Site, Update)) {
     const REST: Duration = Duration::from_secs(3600);
-    let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
+    let mut connection = Connection::new();
     let mut feed: Option<Feed> = None;
     let mut resting = true;
     loop {
         let pause = match feed.as_mut().filter(|_| !resting) {
-            Some(feed) => match feed.step(&|url| client.bytes(url), now_ms()) {
+            Some(feed) => match feed.step(&|url| connection.client.bytes(url), now_ms()) {
                 Ok(more) => {
-                    failures = 0;
+                    connection.worked();
                     publish(feed.site, Update::Volumes(feed.held.values().cloned().collect(), !more));
                     if more { Duration::ZERO } else { POLL }
                 }
                 Err(error) => {
                     eprintln!("{}: storm cells: {error}", feed.site.id);
                     publish(feed.site, Update::Offline);
-                    failures += 1;
-                    retry_after(failures)
+                    connection.failed()
                 }
             },
             None => REST,
         };
-        match wait(asks, &mut watch, pause) {
-            Woke::Due => {}
-            // Connections opened before the sleep are dead, but would look young.
-            Woke::Slept => (client, failures) = (Client::new(), 0),
-            Woke::Asked(ask) => {
-                for ask in std::iter::once(ask).chain(asks.try_iter()) {
-                    match ask {
-                        Ask::Again => client = Client::new(),
-                        Ask::Follow(site) => {
-                            resting = site.is_none();
-                            if let Some(site) = site.filter(|&s| feed.as_ref().is_none_or(|f| !std::ptr::eq(f.site, s))) {
-                                feed = Some(Feed::new(site));
-                            }
-                        }
+        let asked = match connection.wait(asks, pause) {
+            Woke::Asked(asked) => asked,
+            Woke::Due | Woke::Slept => continue,
+            Woke::Quit => return,
+        };
+        for ask in asked {
+            match ask {
+                Ask::Again => connection.reconnect(),
+                Ask::Follow(site) => {
+                    resting = site.is_none();
+                    if let Some(site) = site.filter(|&s| feed.as_ref().is_none_or(|f| !std::ptr::eq(f.site, s))) {
+                        feed = Some(Feed::new(site));
                     }
                 }
-                failures = 0;
             }
-            Woke::Quit => return,
         }
     }
 }

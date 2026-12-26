@@ -14,7 +14,7 @@ use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM, PLACES, Point};
 use crate::mosaic::Show;
 use crate::net::{Client, Result};
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::recovery::{Connection, Woke, now_ms};
 
 const FILE: &str = "https://aviationweather.gov/data/cache/metars.cache.csv.gz";
 const POLL: Duration = Duration::from_secs(5 * 60);
@@ -189,43 +189,40 @@ pub fn start(app: &AppHandle<State>) {
 }
 
 fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
+    let mut connection = Connection::new();
     let (mut show, mut tag) = (Show::Off, None);
     let mut answered: Option<Instant> = None;
     loop {
         // Turning the layer off and on again doesn't fetch the file any sooner.
         let left = answered.map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
-        if show == Show::On && left.is_zero() {
-            match fetch(&client, FILE, &mut tag) {
+        let pause = match show {
+            Show::On if left.is_zero() => match fetch(&connection.client, FILE, &mut tag) {
                 Ok(update) => {
-                    (answered, failures) = (Some(Instant::now()), 0);
+                    answered = Some(Instant::now());
+                    connection.worked();
                     publish(update);
+                    POLL
                 }
                 Err(error) => {
                     eprintln!("stations: {error}");
-                    failures += 1;
                     publish(Update::Offline);
+                    // Nothing here is as pressing as the warnings.
+                    connection.failed() * 4
                 }
-            }
-        }
-        let pause = match show {
-            // Nothing here is as pressing as the warnings.
-            Show::On if failures > 0 => retry_after(failures) * 4,
-            Show::On if left.is_zero() => POLL,
+            },
             Show::On => left,
             _ => POLL,
         };
-        match wait(asks, &mut watch, pause) {
-            Woke::Asked(ask) => {
-                for ask in std::iter::once(ask).chain(asks.try_iter()) {
+        match connection.wait(asks, pause) {
+            Woke::Asked(asked) => {
+                for ask in asked {
                     if ask == Show::Again {
-                        client = Client::new();
+                        connection.reconnect();
                     }
                     show.hear(ask);
                 }
-                failures = 0;
             }
-            Woke::Slept => (client, failures, answered) = (Client::new(), 0, None),
+            Woke::Slept => answered = None,
             Woke::Due => {}
             Woke::Quit => return,
         }
