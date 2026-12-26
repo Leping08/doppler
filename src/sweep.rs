@@ -160,6 +160,11 @@ impl Sweep {
         (n > 2000.0 && det > 0.06 * n * n).then(|| Wind { east: ((vs * cc - vc * sc) / det) as f32, north: ((vc * ss - vs * sc) / det) as f32, gates: n as f32 })
     }
 
+    /// Whether its velocities wrap at the radar's limit.
+    pub fn wraps(&self) -> bool {
+        self.moment == Moment::Velocity && self.format.interval > 0.0
+    }
+
     /// The radar's value at an index into `codes` that holds an echo.
     fn value(&self, at: usize, unfold: bool) -> f32 {
         let f = &self.format;

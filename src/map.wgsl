@@ -80,7 +80,8 @@ fn line_fs(in: Line) -> @location(0) vec4<f32> {
 }
 
 // ---- radar
-// a: opacity, smooth. b: sin(lat), cos(lat), exp(mercator latitude), tilt in radians.
+// a: opacity, then the widest step in codes to blend across, or 0 to show raw bins. For velocities it's the widest
+// between inbound and outbound, and for the rest there's no limit. b: sin(lat), cos(lat), exp(mercator latitude), tilt in radians.
 // c: rows, gates, first gate and gate length in metres. d.x: metres per pixel. d.y: range ring.
 // d.z: codes per velocity fold, 0 to leave them wrapped. d.w: 1 where code 1 means range folded.
 // e: colour steps per code, the step at code 0, then the storm motion in steps, east and north.
@@ -116,56 +117,144 @@ fn polar(px: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(asin(min(length(vec2<f32>(east, north)), 1.0)) * EARTH, fract(atan2(east, north) / TAU + 1.0));
 }
 
-// A gate's raw code, then the code with its folds undone, which may lie outside 0..255.
-fn gate_at(row: i32, gate: i32) -> vec2<f32> {
+// A row just past either end, back round the circle. A remainder would be slow.
+fn around(row: i32, rows: i32) -> i32 {
+    return select(select(row, row - rows, row >= rows), row + rows, row < 0);
+}
+
+// A bin's raw code, then the code with its folds undone, which may lie outside 0..255.
+fn bin_at(row: i32, gate: i32) -> vec2<f32> {
     let rows = i32(view.c.x);
     if gate < 0 || gate >= i32(view.c.y) { return vec2<f32>(0.0); }
-    let at = vec2<i32>(gate, (row + rows) % rows);
+    let at = vec2<i32>(gate, around(row, rows));
     let code = f32(textureLoad(codes, at, 0).r);
     if view.d.z == 0.0 { return vec2<f32>(code); }
     return vec2<f32>(code, code + f32(textureLoad(folds, at, 0).r) * view.d.z);
 }
 
+// The storm's motion along a bearing in turns, in colour steps.
+fn storm_along(bearing: f32) -> f32 {
+    return view.e.z * sin(bearing * TAU) + view.e.w * cos(bearing * TAU);
+}
+
 // The colour of an unfolded code at a bearing in turns, premultiplied.
 fn color_of(code: f32, bearing: f32) -> vec4<f32> {
-    let storm = view.e.z * sin(bearing * TAU) + view.e.w * cos(bearing * TAU);
-    let step = clamp(code * view.e.x + view.e.y - storm, 0.0, 255.0);
+    let step = clamp(code * view.e.x + view.e.y - storm_along(bearing), 0.0, 255.0);
     let low = i32(floor(step));
     let c = mix(textureLoad(colors, vec2<i32>(low, 0), 0), textureLoad(colors, vec2<i32>(min(low + 1, 255), 0), 0), fract(step));
     return vec4<f32>(c.rgb * c.a, c.a);
 }
 
+// Velocities the same way can differ by this many times as much as inbound and outbound can, and still blend. That's
+// less than a wrap comes to.
+const SAME_WAY = 3.0;
+
+// How much each of four bins in a row counts for a place this far from the second to the third: a Catmull-Rom curve, which
+// goes through every bin's own value.
+fn curve(t: f32) -> vec4<f32> {
+    let u = 1.0 - t;
+    return vec4<f32>(-0.5 * t * u * u, 1.0 + t * t * (1.5 * t - 2.5), 1.0 + u * u * (1.5 * u - 2.5), -0.5 * u * t * t);
+}
+
+// Codes at four places in a row, read together: this is most of what smoothing costs.
+fn codes_at(at: vec2<i32>) -> vec4<f32> {
+    return vec4<f32>(vec4<u32>(
+        textureLoad(codes, at, 0).r,
+        textureLoad(codes, at + vec2<i32>(1, 0), 0).r,
+        textureLoad(codes, at + vec2<i32>(2, 0), 0).r,
+        textureLoad(codes, at + vec2<i32>(3, 0), 0).r,
+    ));
+}
+
+fn folds_at(at: vec2<i32>) -> vec4<f32> {
+    return vec4<f32>(vec4<i32>(
+        textureLoad(folds, at, 0).r,
+        textureLoad(folds, at + vec2<i32>(1, 0), 0).r,
+        textureLoad(folds, at + vec2<i32>(2, 0), 0).r,
+        textureLoad(folds, at + vec2<i32>(3, 0), 0).r,
+    ));
+}
+
+// Four bins along a row: their raw codes, then those with their folds undone.
+fn four_at(row: i32, gate: i32) -> mat2x4<f32> {
+    let rows = i32(view.c.x);
+    // At the ends of a row they come one by one.
+    if gate < 0 || gate + 3 >= i32(view.c.y) {
+        return transpose(mat4x2<f32>(bin_at(row, gate), bin_at(row, gate + 1), bin_at(row, gate + 2), bin_at(row, gate + 3)));
+    }
+    let at = vec2<i32>(gate, around(row, rows));
+    let raw = codes_at(at);
+    if view.d.z == 0.0 { return mat2x4<f32>(raw, raw); }
+    return mat2x4<f32>(raw, raw + folds_at(at) * view.d.z);
+}
+
+fn least(of: vec4<f32>) -> f32 {
+    return min(min(of.x, of.y), min(of.z, of.w));
+}
+
+// The echoes among four bins, as a weighted sum and its weight, then the same for only those past `split`.
+fn sum_of(bins: mat2x4<f32>, weights: vec4<f32>, reach: vec2<f32>, split: f32) -> vec4<f32> {
+    let w = select(vec4<f32>(0.0), weights, bins[0] >= vec4<f32>(2.0));
+    let past = select(vec4<f32>(0.0), w, bins[1] > vec4<f32>(split));
+    let values = clamp(bins[1], vec4<f32>(reach.x), vec4<f32>(reach.y));
+    return vec4<f32>(dot(values, w), dot(w, vec4<f32>(1.0)), dot(values, past), dot(past, vec4<f32>(1.0)));
+}
+
+// Which of four bins are range folded.
+fn flags(bins: mat2x4<f32>) -> vec4<f32> {
+    return select(vec4<f32>(0.0), vec4<f32>(1.0), bins[0] == vec4<f32>(1.0));
+}
+
 // The colour at a place in the grid, counted from the first bin's centre, premultiplied.
 fn blend(row: f32, gate: f32, bearing: f32) -> vec4<f32> {
-    let nearest = gate_at(i32(round(row)), i32(round(gate)));
     // Codes 0 and 1 are flags, below threshold and range folded, not values.
-    if nearest.x == 1.0 { return RANGE_FOLDED * view.d.w; }
-    if view.a.y < 0.5 {
+    if view.a.y == 0.0 {
+        let nearest = bin_at(i32(round(row)), i32(round(gate)));
+        if nearest.x == 1.0 { return RANGE_FOLDED * view.d.w; }
         if nearest.x == 0.0 { return vec4<f32>(0.0); }
         return color_of(nearest.y, bearing);
     }
 
-    let r = floor(row);
-    let g = floor(gate);
-    let f = vec2<f32>(gate - g, row - r);
-    var sum = 0.0;
-    var weight = 0.0;
-    var echoes = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let at = vec2<i32>(i & 1, i >> 1);
-        let code = gate_at(i32(r) + at.y, i32(g) + at.x);
-        let w = mix(1.0 - f.x, f.x, f32(at.x)) * mix(1.0 - f.y, f.y, f32(at.y));
-        if code.x < 2.0 { continue; }
-        echoes += w;
-        // Far-apart codes are a real edge, such as a velocity couplet: blending across one would
-        // invent the values between.
-        if nearest.x < 2.0 || abs(code.y - nearest.y) < 40.0 {
-            sum += code.y * w;
-            weight += w;
-        }
-    }
-    if weight < 0.001 { return vec4<f32>(0.0); }
-    return color_of(sum / weight, bearing) * smoothstep(0.3, 0.7, echoes);
+    let r = i32(floor(row));
+    let g = i32(floor(gate));
+    let f = fract(vec2<f32>(gate, row));
+    let second = four_at(r, g - 1);
+    let third = four_at(r + 1, g - 1);
+    // The four bins around, and how far their values reach.
+    let beside = vec4<f32>(second[0].yz, third[0].yz);
+    let values = vec4<f32>(second[1].yz, third[1].yz);
+    let low = least(select(vec4<f32>(1e9), values, beside >= vec4<f32>(2.0)));
+    let high = -least(select(vec4<f32>(1e9), -values, beside >= vec4<f32>(2.0)));
+    if high < low && (view.d.w == 0.0 || all(beside != vec4<f32>(1.0))) { return vec4<f32>(0.0); }
+
+    // Across an edge, only the bins on the side that counts for more go into the value.
+    let calm = (127.5 + storm_along(bearing) - view.e.y) / view.e.x;
+    let turns = low < calm && high > calm;
+    let edge = high - low > view.a.y * select(SAME_WAY, 1.0, turns);
+    let middle = select((low + high) * 0.5, calm, turns);
+    let split = select(1e9, middle, edge);
+    // One from beyond an edge further out would bend the curve.
+    let reach = vec2<f32>(low - view.a.y, high + view.a.y);
+    let across = curve(f.x);
+    let down = curve(f.y);
+    let first = four_at(r - 1, g - 1);
+    let fourth = four_at(r + 2, g - 1);
+    let sums = mat4x4<f32>(
+        sum_of(first, across, reach, split),
+        sum_of(second, across, reach, split),
+        sum_of(third, across, reach, split),
+        sum_of(fourth, across, reach, split),
+    ) * down;
+
+    let upper = sums.w > sums.y - sums.w;
+    let side = select(sums.xy - sums.zw, sums.zw, upper);
+    // Never past what's beside it.
+    let value = clamp(side.x / max(side.y, 0.001), select(low, middle, upper), select(high, middle, edge && !upper));
+    let c = select(vec4<f32>(0.0), color_of(value, bearing), high >= low);
+    if view.d.w == 0.0 { return c * smoothstep(0.3, 0.7, sums.y); }
+    let flagged = mat4x4<f32>(flags(first), flags(second), flags(third), flags(fourth)) * down;
+    let folded = dot(flagged, across);
+    return mix(c, RANGE_FOLDED, smoothstep(0.4, 0.6, folded / max(sums.y + folded, 0.001))) * smoothstep(0.3, 0.7, sums.y + folded);
 }
 
 fn echo(px: vec2<f32>) -> vec4<f32> {

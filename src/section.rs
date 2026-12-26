@@ -22,8 +22,8 @@ const WIDEST_GAP_M: f64 = 1_500.0;
 /// 10 minutes, so an older one is from a scan that has since been missed.
 const OLDEST_MS: i64 = 12 * 60 * 1000;
 /// Velocities further apart than this, in metres per second, are an edge rather than a change of
-/// wind with height. Blending them would invent the calm between.
-const STEEPEST: f32 = 10.0;
+/// wind. Blending them would invent the calm between.
+pub const STEEPEST: f32 = 10.0;
 /// A line shorter than this is only a few gates long.
 pub const SHORTEST_M: f64 = 1_000.0;
 /// Heights above sea level the picture can reach to: the lowest that clears the echoes.
@@ -170,7 +170,7 @@ impl Slice {
                     half_m: sweep.slant_m(ground_m) * (site.beam_deg() / 2.0).to_radians(),
                     echo: if let Echo::Value(v) = echo { Echo::Value(v - storm) } else { echo },
                     // Wrapped velocities differ by up to twice the radar's limit.
-                    steepest: if f.interval > 0.0 { STEEPEST.min(f.interval / f.scale / 2.0) } else { f32::INFINITY },
+                    steepest: if sweep.wraps() { STEEPEST.min(f.interval / f.scale / 2.0) } else { f32::INFINITY },
                 })
             };
             let mut beams: Vec<Beam> = sweeps.iter().filter_map(beam).collect();

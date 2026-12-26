@@ -30,6 +30,7 @@ use crate::palette::{Moment, Product};
 use crate::rainfall;
 use crate::rotation::REACH_M;
 use crate::satellite::Picture;
+use crate::section::STEEPEST;
 use crate::sweep::Sweep;
 use crate::theme::Theme;
 use crate::track::{Track, middle};
@@ -425,7 +426,7 @@ impl Engine {
         let steps = 255.0 / (hi - lo);
         let per_code = steps / mosaic::SCALE;
         let view = View {
-            a: [scene.grid_opacity, scene.smooth as u32 as f32],
+            a: [scene.grid_opacity, if scene.smooth { ANY_STEP } else { 0.0 }],
             e: [per_code, -mosaic::OFFSET * per_code - lo * steps, 0.0, 0.0],
             ..over_grid(grid, base)
         };
@@ -442,7 +443,7 @@ impl Engine {
         // The stripes stay with the ground as the map moves.
         let along = ((center.x + center.y) * base.scale as f64).rem_euclid(apart);
         let view = View {
-            a: [1.0, scene.smooth as u32 as f32],
+            a: [1.0, if scene.smooth { ANY_STEP } else { 0.0 }],
             d: [view.d[0], apart as f32, along as f32, 0.0],
             e: [1.0, 0.0, 0.0, 0.0],
             ink: opaque(scene.theme.paint().ink),
@@ -465,7 +466,7 @@ impl Engine {
         let [east, north] = scene.motion.map(|v| v * steps);
         let view = View {
             center: [(camera.center.x - site.at.x) as f32, (camera.center.y - site.at.y) as f32],
-            a: [scene.opacity, scene.smooth as u32 as f32],
+            a: [scene.opacity, if scene.smooth { widest_step(sweep) } else { 0.0 }],
             b: [lat.sin() as f32, lat.cos() as f32, lat.tan().asinh().exp() as f32, sweep.elevation_deg.to_radians()],
             c: [f.rows as f32, f.gates as f32, f.first_gate_m, f.gate_m],
             d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold { f.interval } else { 0.0 }, sweep.moment.range_folds() as u32 as f32],
@@ -477,6 +478,22 @@ impl Engine {
         pass.set_bind_group(0, &texture.group, &[]);
         pass.set_immediates(0, bytemuck::bytes_of(&view));
         pass.draw(0..4, 0..1);
+    }
+}
+
+/// More codes than there are.
+const ANY_STEP: f32 = 1e6;
+
+/// The most codes an inbound and an outbound bin beside each other may differ by and still be blended when smoothing.
+/// Only velocities have edges to keep: couplets, and wraps.
+fn widest_step(sweep: &Sweep) -> f32 {
+    let f = &sweep.format;
+    let step = STEEPEST * f.scale;
+    match sweep.moment {
+        // Either side of the radar's limit they're nearly alike, but read a whole interval apart as measured.
+        Moment::Velocity if sweep.wraps() => step.min(f.interval / 4.0),
+        Moment::Velocity => step,
+        _ => ANY_STEP,
     }
 }
 
