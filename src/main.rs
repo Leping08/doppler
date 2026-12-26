@@ -23,9 +23,10 @@ mod menu;
 mod mosaic;
 mod moving;
 mod names;
+mod national;
+mod nearby;
 mod net;
 mod notify;
-mod nearby;
 mod palette;
 mod panel;
 mod places;
@@ -48,7 +49,6 @@ mod zones;
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use rune::{App, AppHandle, AppSpec, Cursor, Key, KeyEvent, Phase, PointerEvent, TextEdit, Titlebar, Tx};
@@ -59,8 +59,8 @@ use compare::Side;
 use geo::{Camera, Point, SITES, Site};
 use layers::{Layer, Layers};
 use location::{Location, Locator};
-use mosaic::Mosaic;
 use moving::Moving;
+use national::Mosaics;
 use notify::{Notifier, Permission, Told};
 use palette::{Moment, Product};
 use places::{Editing, Place};
@@ -90,8 +90,9 @@ pub enum Link {
 }
 
 /// The past hour of a loop.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum History {
+    #[default]
     Loading,
     Complete,
     Failed,
@@ -170,13 +171,7 @@ pub struct State {
 
     /// The view shows the whole country rather than one radar.
     pub national: bool,
-    /// What the national feed was last told.
-    national_wanted: bool,
-    national_mix: f32,
-    /// Oldest first.
-    mosaics: Vec<Mosaic>,
-    national_link: Link,
-    national_history: History,
+    mosaics: Mosaics,
 
     /// The past time on show, in Unix milliseconds; `None` follows the newest.
     at: Option<i64>,
@@ -248,7 +243,6 @@ pub struct State {
 
     app: Option<AppHandle<State>>,
     feed: Option<feed::Feed>,
-    national_feed: Option<Sender<mosaic::Show>>,
     machine: Machine,
     notifier: Option<Notifier>,
     zone_finder: Option<zones::Finder>,
@@ -296,11 +290,7 @@ impl State {
             tilt: prefs.tilt,
             site_history: History::Loading,
             national: prefs.view.is_some_and(|v| v.national),
-            national_wanted: false,
-            national_mix: 0.0,
-            mosaics: Vec::new(),
-            national_link: Link::Connecting,
-            national_history: History::Loading,
+            mosaics: Mosaics::default(),
             at: None,
             held: None,
             next_frame: None,
@@ -349,7 +339,6 @@ impl State {
             kept,
             app: None,
             feed: None,
-            national_feed: None,
             machine: Machine::new(),
             notifier: None,
             zone_finder: None,
@@ -375,14 +364,9 @@ impl State {
         self.at.and_then(|at| self.frames().find(|s| s.start_ms >= at)).or_else(|| self.frames().next_back())
     }
 
-    /// The national picture on show.
-    pub fn mosaic(&self) -> Option<&Mosaic> {
-        self.at.and_then(|at| self.mosaics.iter().find(|m| m.ms >= at)).or(self.mosaics.last())
-    }
-
     /// When each frame of the loop began, oldest first, in Unix milliseconds.
     pub fn times(&self) -> Vec<i64> {
-        if self.national { self.mosaics.iter().map(|m| m.ms).collect() } else { self.frames().map(|s| s.start_ms).collect() }
+        if self.national { self.mosaics.list.iter().map(|m| m.ms).collect() } else { self.frames().map(|s| s.start_ms).collect() }
     }
 
     pub fn shown_ms(&self) -> Option<i64> {
@@ -391,7 +375,7 @@ impl State {
 
     /// How much of the loop on show has loaded.
     pub fn history(&self) -> History {
-        if self.national { self.national_history } else { self.site_history }
+        if self.national { self.mosaics.history } else { self.site_history }
     }
 
     /// The newest scan is on show, and will keep being.
@@ -465,7 +449,7 @@ impl State {
         self.set_appearance(self.theme.next());
     }
 
-    // ---- the whole country
+    // ---- the product on show
 
     /// What the map and controls show: the national picture has only reflectivity.
     pub fn shown_product(&self) -> Product {
@@ -479,76 +463,6 @@ impl State {
         self.put(product);
         if self.national && product != Product::Reflectivity {
             self.leave_national();
-        }
-    }
-
-    fn leave_national(&mut self) {
-        let [x, y] = self.camera.project(self.site.at, self.size);
-        let in_view = (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y);
-        self.open_site(if in_view && self.products().iter().all(|p| self.site.measures(p.moment())) { self.site } else { geo::nearest_site(self.camera.center) });
-    }
-
-    /// Goes to the whole country, or back to the radar.
-    pub fn toggle_national(&mut self) {
-        self.picker = None;
-        let to = if self.national { self.home() } else { self.country() };
-        self.fly(to);
-    }
-
-    /// Far enough out that one radar no longer fills the view, the national picture takes over.
-    /// Coming back in, the radar nearest to where the user is heading does.
-    fn update_view(&mut self) {
-        // Nothing is laid out yet.
-        if self.size[0] == 0.0 {
-            return;
-        }
-        const OUT_M: f64 = 430_000.0;
-        const IN_M: f64 = 370_000.0;
-        const SEES_WELL_M: f64 = 200_000.0;
-        let across = |c: Camera| self.size[0].min(self.size[1]) as f64 / 2.0 / c.scale() / c.center.per_metre();
-        let wide = |c: Camera| mosaic::covers(c.center) && across(c) > if self.national { IN_M } else { OUT_M };
-        let national = wide(self.camera);
-        let wanted = wide(self.bound_for());
-        if self.national && !national {
-            let pointed = self.pointer.map(|at| self.camera.unproject(at, self.size));
-            let focus = self.moving.flight.map(|f| f.to.center).or(pointed).unwrap_or(self.camera.center);
-            if geo::distance_bearing(self.site.at, focus).0 > SEES_WELL_M.min(self.site.reach_m()) && !self.is_chosen_for(focus) {
-                self.follow(geo::nearest_site(focus));
-            }
-        }
-        self.national = national;
-        if wanted != self.national_wanted {
-            self.national_wanted = wanted;
-            if let Some(feed) = &self.national_feed {
-                feed.send(mosaic::Show::of(wanted)).ok();
-            }
-        }
-    }
-
-    /// How far the national picture has faded in. It stays until a radar's first sweep lands.
-    fn national_target(&self) -> f32 {
-        let waiting = self.link == Link::Connecting && self.scan().is_none();
-        ((self.national || waiting) && !self.mosaics.is_empty()) as u32 as f32
-    }
-
-    pub fn national_opacity(&self) -> f32 {
-        if rune::is_headless() { self.national_target() } else { self.national_mix }
-    }
-
-    fn hear_national(&mut self, update: mosaic::Update) {
-        match update {
-            mosaic::Update::Pictures(mosaics, complete) => {
-                if !mosaics.is_empty() {
-                    self.national_link = Link::Live;
-                }
-                self.national_history = if complete { History::Complete } else { History::Loading };
-                let kept = self.mosaic().filter(|m| self.holding() && mosaics.first().is_some_and(|first| m.ms < first.ms)).cloned();
-                self.mosaics = kept.into_iter().chain(mosaics).collect();
-            }
-            mosaic::Update::Offline => {
-                (self.national_link, self.national_history) = (Link::Offline, History::Failed);
-                self.hold_frame();
-            }
         }
     }
 
@@ -718,14 +632,14 @@ impl State {
 
     /// The feed behind what's on show.
     pub fn shown_link(&self) -> Link {
-        if self.national { self.national_link } else { self.link }
+        if self.national { self.mosaics.link } else { self.link }
     }
 
     /// When the newest national picture was made, or the newest radial at this tilt scanned. A half
     /// that's behind the other says so itself.
     pub fn newest_ms(&self) -> Option<i64> {
         match self.national {
-            true => Some(self.mosaics.last()?.ms),
+            true => Some(self.mosaics.list.last()?.ms),
             false => {
                 let newest = self.frames().next_back()?;
                 self.products().iter().filter_map(|p| Some(newest.sweeps[p.moment() as usize].as_ref()?.newest_ms)).max()
@@ -1069,9 +983,7 @@ impl State {
         self.steer_satellite();
         self.steer_tiles();
         self.steer_forecast();
-        let (target, step) = (self.national_target(), (dt / FADE_SECONDS) as f32);
-        let mixing = self.national_mix != target;
-        self.national_mix += (target - self.national_mix).clamp(-step, step);
+        let mixing = self.fade_national(dt);
         let mut turned = self.next_frame.is_some_and(|at| now >= at);
         if turned {
             self.advance();
@@ -1292,8 +1204,8 @@ fn start_feeds(app: AppHandle<State>) {
         s.app = Some(own);
         s.feed = Some(feed);
         s.warnings.feed = Some(warnings_feed);
-        national_feed.send(mosaic::Show::of(s.national_wanted)).ok();
-        s.national_feed = Some(national_feed);
+        national_feed.send(mosaic::Show::of(s.mosaics.wanted)).ok();
+        s.mosaics.feed = Some(national_feed);
         s.ask();
     });
 }
@@ -1324,7 +1236,7 @@ fn main() {
             // Without a network there is nothing to wait for.
             !s.online()
                 || s.warnings.link == Link::Live
-                    && (!s.national || !s.mosaics.is_empty())
+                    && (!s.national || !s.mosaics.list.is_empty())
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()
                     && s.forecast_settled()
@@ -1451,24 +1363,6 @@ mod tests {
     }
 
     #[test]
-    fn zooming_in_from_the_country_picks_the_radar_being_pointed_at() {
-        let mut s = State::new();
-        s.site = geo::site("KTLX").unwrap();
-        s.size = [1280.0, 820.0];
-        s.camera = geo::country(s.size);
-        s.update_view();
-        assert!(s.national);
-
-        // Pointing away from the centre: the pointer says where the user is heading.
-        let miami = geo::site("KAMX").unwrap();
-        s.camera = Camera::around(Point::from_lat_lon(27.5, -82.0), 300_000.0, s.size);
-        s.pointer = Some(s.camera.project(miami.at, s.size));
-        s.update_view();
-        assert!(!s.national);
-        assert_eq!(s.site.id, "KAMX");
-    }
-
-    #[test]
     fn measuring_takes_two_clicks_or_a_drag_and_its_ends_can_be_moved() {
         let mut s = State::new();
         s.size = [1280.0, 820.0];
@@ -1547,15 +1441,6 @@ mod tests {
         assert!(s.couplet().is_some());
         s.follow(geo::site("KFWS").unwrap());
         assert!(s.rotation.as_ref().is_some_and(|r| r.at.is_none()));
-    }
-
-    #[test]
-    fn the_national_picture_is_only_for_where_it_reaches() {
-        let mut s = State::new();
-        s.size = [1280.0, 820.0];
-        s.camera = Camera::around(Point::from_lat_lon(61.2, -150.0), 900_000.0, s.size);
-        s.update_view();
-        assert!(!s.national, "Alaska has no national picture");
     }
 
     #[test]

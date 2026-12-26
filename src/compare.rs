@@ -107,7 +107,7 @@ impl State {
     /// to be on its way. Under rainfall or a forecast, which may have halves of its own, they wait for
     /// the echoes.
     pub fn is_split(&self) -> bool {
-        self.forecast.is_split() || self.compare.is_some() && !self.radar_hidden() && !(self.national && self.national_wanted)
+        self.forecast.is_split() || self.compare.is_some() && !self.radar_hidden() && !(self.national && self.mosaics.wanted)
     }
 
     /// The product in each half, left first. They're the same without a split.
@@ -508,11 +508,11 @@ mod tests {
     fn a_wheel_zoom_into_a_radar_keeps_its_ground_as_the_map_splits() {
         let mut s = split();
         let at = [900.0, 200.0];
-        (s.national, s.national_wanted) = (true, true);
+        (s.national, s.mosaics.wanted) = (true, true);
         s.fit();
         let ground = s.camera.unproject(at, s.size);
         s.moving.zooming = Some((1.0, at));
-        (s.national, s.national_wanted) = (false, false);
+        (s.national, s.mosaics.wanted) = (false, false);
         s.fit();
         let held: Point = s.camera.unproject(s.moving.zooming.unwrap().1, s.size);
         assert!((held.x - ground.x).abs() < 1e-9 && (held.y - ground.y).abs() < 1e-9);

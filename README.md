@@ -130,6 +130,7 @@ left.
 - `nearby.rs` finds the radars that reach the middle of the view, nearest first.
 - `mosaic.rs` fetches NOAA's national MRMS mosaic every two minutes while it's on show, and its past
   hour, all at full detail. It keeps only the tiles of a picture that have something in them.
+- `national.rs` moves between one radar and the whole country.
 - `rainfall.rs` fetches MRMS rainfall totals, which come hourly and run to the time shown rather than to
   now. The one made with the most rain gauges arrives about an hour late. If it's missing, the card says
   what stands in for it. They are estimates, and snow counts as the water in it.

@@ -224,7 +224,7 @@ impl State {
     }
 
     fn links(&mut self) -> impl Iterator<Item = &mut Link> {
-        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.warnings.link].into_iter().chain(&mut self.forecast.links)
+        [&mut self.link, &mut self.mosaics.link, &mut self.rainfall.link, &mut self.warnings.link].into_iter().chain(&mut self.forecast.links)
     }
 
     fn set_links(&mut self, to: Link) {
@@ -260,9 +260,9 @@ impl State {
             self.machine.hidden_ms = None;
             if std::mem::take(&mut self.machine.resting) {
                 // A scan that landed as the feeds went to rest is not a sign they're back.
-                (self.link, self.national_link) = (Link::Connecting, Link::Connecting);
+                (self.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
                 self.tell_radar(Want::Newest);
-                self.tell_national(Show::of(self.national_wanted));
+                self.tell_national(Show::of(self.mosaics.wanted));
                 self.tend_stations();
                 self.ask_rainfall();
             }
@@ -270,10 +270,10 @@ impl State {
             self.machine.resting = true;
             self.hold_frame();
             // So that the window doesn't come back claiming to be live.
-            (self.link, self.national_link) = (Link::Connecting, Link::Connecting);
+            (self.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
             self.tell_radar(Want::Nothing);
             self.rainfall.tell(rainfall::Ask::Rest);
-            if self.national_wanted {
+            if self.mosaics.wanted {
                 self.tell_national(Show::Paused);
             }
             self.tend_stations();
@@ -292,12 +292,6 @@ impl State {
     fn tell_radar(&self, want: Want) {
         if let Some(feed) = &self.feed {
             feed.ask(self.asking(want));
-        }
-    }
-
-    fn tell_national(&self, show: Show) {
-        if let Some(feed) = &self.national_feed {
-            feed.send(show).ok();
         }
     }
 
