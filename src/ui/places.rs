@@ -118,7 +118,7 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
     if let Some(here) = s.here {
         add = add.child(action(t, "add-here", "Add your location", move |s| s.name_place(here)));
     }
-    let content = col().child(list).child(add).child(el().w_full().h(1.0).fill(t.tint(0.07))).child(alert_note(s));
+    let content = col().child(list).child(add).child(rule(t)).child(alert_note(s));
     let panel = solid(glass(t, content)).key("places-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("places-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }

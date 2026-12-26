@@ -86,11 +86,7 @@ fn card_h(told: &Told) -> f32 {
 /// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
 /// would otherwise lie over.
 fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
-    let left = match (s.layers_open, s.places_open) {
-        (true, _) => s.lead + LAYERS_W + 8.0,
-        (_, true) => s.lead + PANEL_W + 8.0,
-        _ => MARGIN,
-    };
+    let left = beside_panels(s);
     let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
     let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
     let right = s.window[0] - MARGIN - if s.list_open { PANEL_W + 8.0 } else { 0.0 };

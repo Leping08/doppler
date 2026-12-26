@@ -83,6 +83,11 @@ fn dot(size: f32, color: Color) -> El {
     el().size(size, size).radius(size / 2.0).fill(color)
 }
 
+/// A thin line between the parts of a panel.
+fn rule(t: Theme) -> El {
+    el().w_full().h(1.0).fill(t.tint(0.07))
+}
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::prefs::follow_system(s, &s.heard_dark[0], cx);
     let t = s.theme;
@@ -161,6 +166,15 @@ fn notes(s: &State) -> Vec<(El, f32)> {
 fn above_dock(s: &State, height: f32) -> f32 {
     let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 8.0 } else { 0.0 };
     (s.window[1] - dock_h(s) - 2.0 * MARGIN - 2.0 - rainfall - height).max(56.0)
+}
+
+/// The left edge of a card above the dock: beside a panel that's open, where it would cover some of that.
+fn beside_panels(s: &State) -> f32 {
+    match (s.layers_open, s.places_open) {
+        (true, _) => s.lead + LAYERS_W + 8.0,
+        (_, true) => s.lead + PANEL_W + 8.0,
+        _ => MARGIN,
+    }
 }
 
 /// How tall a panel under the top bar at the left may be: down to the dock, or to the rainfall.
@@ -1203,7 +1217,7 @@ fn picker(s: &State, cx: &mut Cx<State>) -> El {
     for (i, site) in found.into_iter().enumerate() {
         rows = rows.child(site_row(s, site, i == picker.index));
     }
-    let rule = || el().w_full().h(1.0).fill(t.tint(0.07));
+    let another = s.can(Command::NextRadar);
     let next = row()
         .key("next-radar")
         .role("button")
@@ -1221,7 +1235,7 @@ fn picker(s: &State, cx: &mut Cx<State>) -> El {
         .child(text("See this spot from another radar").font(STRONG).color(t.ink()))
         .child(spacer())
         .child(text("B").font(SMALL).color(t.soft()));
-    let panel = glass(t, col().w(PANEL_W).child(field).child(rule()).child(rows).children(s.can(Command::NextRadar).then(rule).into_iter().chain(s.can(Command::NextRadar).then_some(next))))
+    let panel = glass(t, col().w(PANEL_W).child(field).child(rule(t)).child(rows).children(another.then(|| rule(t))).children(another.then_some(next)))
         .key("picker")
         .clip_rounded(13.0);
     el().key("picker-layer")
