@@ -51,8 +51,7 @@ mod units;
 mod zones;
 
 use std::cell::Cell;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, Key, KeyEvent, PointerEvent, TextEdit, Titlebar, Tx};
 
@@ -218,7 +217,7 @@ impl State {
         let prefs = kept.saved.clone();
         let site = geo::site(&prefs.site).unwrap_or_else(|| geo::site("KTLX").expect("KTLX is embedded"));
         let system_dark = theme::system_dark();
-        let (places, places_unreadable) = file(PLACES_FILE).map(|f| places::load(&f)).unwrap_or_default();
+        let (places, places_unreadable) = places::file().map(|f| places::load(&f)).unwrap_or_default();
         let saved_places = places.clone();
         Self {
             now: 0.0,
@@ -303,68 +302,6 @@ impl State {
         if self.national && product != Product::Reflectivity {
             self.leave_national();
         }
-    }
-
-    // ---- the places they care about
-
-    /// Everywhere the user cares about: their saved places, then where they are, if it's known.
-    pub fn watched(&self) -> Vec<Place> {
-        self.places.iter().cloned().chain(self.location.place()).collect()
-    }
-
-    /// Keeps the saved places for the next launch.
-    fn save_places(&mut self) {
-        // Tests have no feed, and like snapshots must leave the user's places alone.
-        if self.radar.feed.is_none() || rune::is_headless() {
-            return;
-        }
-        let file = file(PLACES_FILE);
-        let mut unreadable = self.places_unreadable;
-        if let Some(file) = &file {
-            let (places, damaged) = places::catch_up(file, &self.saved_places, &self.places);
-            self.take_places(places);
-            unreadable |= damaged;
-        }
-        match file.map(|f| places::store(&f, &self.places, unreadable)) {
-            Some(Ok(())) => (self.places_unreadable, self.saved_places) = (false, self.places.clone()),
-            _ => self.say("Couldn\u{2019}t save your places. Changes will be lost when Doppler quits"),
-        }
-    }
-
-    /// Looks up the zones of every watched place that lacks them, however it came to be there. Cheap
-    /// enough to call often: each is asked about once, and again a while after a failure.
-    fn find_zones(&mut self) {
-        // A scene's places are made up, and must not be saved over the user's.
-        if rune::is_headless() || self.zone_finder.is_none() {
-            return;
-        }
-        let unknown = self.watched().into_iter().filter(|p| p.zones.is_empty());
-        for at in unknown.map(|p| zones::coordinates(p.at())).collect::<Vec<_>>() {
-            if let Some(finder) = &mut self.zone_finder {
-                finder.find(at, Instant::now());
-            }
-        }
-    }
-
-    /// Takes the zones found for some coordinates, unless every place there has since gone. None are
-    /// found for a place the Weather Service doesn't cover.
-    fn hear_zones(&mut self, at: &str, found: Option<Vec<String>>) {
-        if let Some(finder) = &mut self.zone_finder {
-            finder.heard(at, found.as_deref(), Instant::now());
-        }
-        let Some(found) = found else { return };
-        self.location.hear_zones(at, &found);
-        let mut changed = false;
-        for place in self.places.iter_mut().filter(|p| p.zones.is_empty() && zones::coordinates(p.at()) == at) {
-            place.zones.clone_from(&found);
-            place.outside = found.is_empty();
-            changed |= !found.is_empty();
-        }
-        if changed {
-            self.save_places();
-        }
-        // A watch already in force may turn out to cover one of them.
-        self.alert_places();
     }
 
     /// Puts a line at the top of the map for a few seconds.
@@ -643,12 +580,6 @@ impl State {
     }
 }
 
-const PLACES_FILE: &str = "places.json";
-
-fn file(name: &str) -> Option<PathBuf> {
-    Some(files::folder()?.join(name))
-}
-
 fn start_feeds(app: AppHandle<State>) {
     let radar = app.clone();
     let feed = feed::start(move |site, update| radar.update(move |s, _| {
@@ -747,29 +678,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_place_goes_where_the_map_was_clicked_even_beside_a_radar() {
-        let mut s = State::new();
-        s.size = [1280.0, 820.0];
-        s.camera = geo::country(s.size);
-        let [x, y] = s.camera.project(geo::site("KTLX").unwrap().at, s.size);
-        let ground = s.camera.unproject([x + 9.0, y], s.size);
-        s.pick_place();
-        s.click([x + 9.0, y], 1);
-        let Some(Editing::Naming { at, .. }) = &s.editing else { panic!("no name asked for") };
-        assert!(geo::distance_bearing(ground, *at).0 < 100.0);
-    }
-
-    #[test]
-    fn a_place_the_service_does_not_cover_is_said_to_be_outside() {
-        let mut s = State::new();
-        s.places = vec![Place::new("Toronto", Point::from_lat_lon(43.65, -79.38))];
-        s.hear_zones("43.6500,-79.3800", Some(Vec::new()));
-        assert_eq!(s.status(&s.places[0]), places::Status::Outside);
-        s.hear_zones("43.6500,-79.3800", Some(vec!["NYC001".into()]));
-        assert!(!s.places[0].outside, "the service was wrong");
-    }
-
-    #[test]
     fn a_clicked_alert_shows_the_newest_radar_with_nothing_in_the_way() {
         let mut s = State::new();
         (s.size, s.warnings.link) = ([1280.0, 820.0], Link::Live);
@@ -782,14 +690,6 @@ mod tests {
         s.open_clicked();
         assert_eq!(s.selected, Some(key));
         assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest());
-    }
-
-    #[test]
-    fn a_places_panel_takes_the_layers_panels_spot() {
-        let mut s = State::new();
-        s.toggle_layers();
-        s.name_place(Point::from_lat_lon(35.3, -97.5));
-        assert!(s.places_open && !s.layers_open);
     }
 
     #[test]
@@ -806,19 +706,6 @@ mod tests {
         assert!(s.list_open && s.moving.flight.is_none() && std::ptr::eq(s.site, site));
         s.click([640.0, 410.0], 1);
         assert_eq!(s.selected, None, "nowhere on the map belongs to it");
-    }
-
-    #[test]
-    fn zones_found_reach_every_place_there_and_no_other() {
-        let mut s = State::new();
-        let (home, away) = (Point::from_lat_lon(31.45, -82.885), Point::from_lat_lon(35.4676, -97.5164));
-        s.location.at = Some(home);
-        s.places = vec![Place::new("Home", home), Place::new("Away", away)];
-        s.hear_zones("31.4500,-82.8850", None);
-        assert!(s.watched().iter().all(|p| p.zones.is_empty()), "a failure leaves them unknown");
-        s.hear_zones("31.4500,-82.8850", Some(vec!["GAC069".into()]));
-        let zones: Vec<_> = s.watched().into_iter().map(|p| (p.name, p.zones.len())).collect();
-        assert_eq!(zones, [("Home".into(), 1), ("Away".into(), 0), ("Your location".into(), 1)]);
     }
 
     #[test]
