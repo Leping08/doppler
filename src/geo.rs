@@ -74,7 +74,8 @@ pub struct Camera {
 }
 
 pub const MIN_ZOOM: f64 = 11.4;
-pub const MAX_ZOOM: f64 = 20.5;
+/// About a quarter of a metre to the point: close enough to read every street's name.
+pub const MAX_ZOOM: f64 = 27.0;
 
 impl Camera {
     /// Points per Mercator unit.

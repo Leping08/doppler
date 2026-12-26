@@ -23,7 +23,8 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | Do this | To |
 | --- | --- |
 | Drag, or scroll with two fingers | Pan |
-| Pinch, turn a mouse wheel, or hold ⌘ and scroll | Zoom |
+| Pinch, turn a mouse wheel, or hold ⌘ and scroll | Zoom, down to single streets and buildings |
+| G | Next map: dark, white, or satellite photos with roads and names on them |
 | Click a dot, or press ⌘K | Change radar |
 | Click a warning | Read it, see the storm's path, and when it comes near your places |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
@@ -45,14 +46,14 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | U | Sunrise and sunset: day, twilight and night on the map, the line where the sun is rising or setting, and the sun's direction, height and times at a place |
-| H | County and highway names, which appear as you zoom in |
+| H | Road and county names, which appear as you zoom in |
 | Y | Show every layer and view in one panel |
 | N, or zoom out | Show the whole country. Zoom in anywhere to return to live radar |
 | S | Smooth, or show raw bins |
 | W | Show the warnings list |
-| T | Switch between dark and light |
+| T | Switch between the white and dark maps |
 | 0, +, − | Recentre, zoom in, zoom out |
-| ⌘, | Settings: dark, light or matching macOS, and the units for distance, rainfall, height, wind and temperature |
+| ⌘, | Settings: the map, which can also follow macOS between dark and white, and the units for distance, rainfall, height, wind and temperature |
 
 The smaller dots are 45 airports' Terminal Doppler radars, which you'll see once you zoom in from the whole
 country. They show finer detail within 89 km, and the lowest tilt's reflectivity on to 417 km. They measure
@@ -78,6 +79,10 @@ left.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
   panning, zooming and smoothing never touch the data again.
+- `tiles.rs` works out which map tiles the view needs and what stands in until they come. `tiles/fetch.rs`
+  fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
+  `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
+  them, and `ui/streets.rs` writes the names and credits. Without them the embedded map still works.
 - `rotation.rs` finds the strongest couplet near a point, and gives no number when the echoes are too
   few, too weak, too noisy or too close to the radar. Its limits were tuned on archived scans of
   tornadoes and of ordinary weather. Where velocities wrapped, a wrong unfolding can still pass for
@@ -136,7 +141,7 @@ left.
 - `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement.
 - `names.rs` holds county names and interstate shields.
 - `ui.rs` lays out the controls and city names, and `ui/` the panels and cards.
-- `theme.rs` holds the dark and light colours of the controls and the map.
+- `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it
 uses the wind the radar measures between 1 and 6 km up, and says so.
@@ -148,6 +153,20 @@ window leaves it running; quit it with ⌘Q.
 `tools/build_basemap.py` rebuilds the map in `assets/` from US Census and Natural Earth data, both in
 the public domain. `uv run tools/build_basemap.py <download-dir> names` rebuilds only the county names and
 interstate numbers.
+
+## Maps
+
+Doppler needs no key or account for its maps.
+
+- Streets come from [OpenFreeMap](https://openfreemap.org), which serves OpenStreetMap data in the
+  OpenMapTiles layout.
+- Satellite photos come from the USGS's National Map. Close up they give way to the USDA's sharper NAIP
+  photos, through Microsoft's Planetary Computer, which cover the lower 48 states and parts of the islands.
+  Microsoft offers that service as it is and may change it. Without it the USGS's photos stay. Outside the
+  US, and in Alaska, there are only blurred ones.
+
+The credits in the corner of the map are part of the terms. Asking for tiles tells these services roughly
+where you're looking, as any online map does.
 
 ## Website
 

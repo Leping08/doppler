@@ -13,6 +13,21 @@ pub fn is_refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
 
 /// Requests under way that nothing may hold up.
 static PRESSING: AtomicUsize = AtomicUsize::new(0);
+/// The server was reached, and has nothing there.
+pub fn is_missing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    matches!(error.downcast_ref(), Some(ureq::Error::StatusCode(404 | 410)))
+}
+
+/// A file, and how it may be kept.
+pub struct Answer {
+    /// `None` if it's still the one tagged.
+    pub bytes: Option<Vec<u8>>,
+    pub tag: Option<String>,
+    /// How long it's good for without asking again.
+    pub fresh_seconds: Option<u64>,
+    /// It mustn't be kept at all.
+    pub private: bool,
+}
 
 #[derive(Clone)]
 pub struct Client {
@@ -104,6 +119,28 @@ impl Client {
         Ok(Some((answer.body_mut().with_config().limit(32 << 20).read_to_vec()?, tag)))
     }
 
+    /// As [`Self::bytes_unless`], with what the server says about keeping it.
+    pub fn fetch(&self, url: &str, tag: Option<&str>) -> Result<Answer> {
+        let _turn = self.turn();
+        let mut ask = self.agent.get(url);
+        if let Some(tag) = tag {
+            ask = ask.header("If-None-Match", tag);
+        }
+        let mut answer = ask.call()?;
+        let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let (tag, (fresh_seconds, private)) = (header("ETag"), keeping(&header("Cache-Control").unwrap_or_default()));
+        let bytes = match answer.status().as_u16() {
+            304 => None,
+            _ => Some(answer.body_mut().with_config().limit(32 << 20).read_to_vec()?),
+        };
+        Ok(Answer { bytes, tag, fresh_seconds, private })
+    }
+
+    pub fn post(&self, url: &str, json: &str) -> Result<Vec<u8>> {
+        let _turn = self.turn();
+        Ok(self.agent.post(url).header("Content-Type", "application/json").send(json)?.body_mut().with_config().limit(1 << 20).read_to_vec()?)
+    }
+
     /// A large file, which may take a minute, given up as soon as `wanted` says no.
     pub fn bytes_while(&self, url: &str, mut wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
         let _turn = self.turn();
@@ -122,6 +159,14 @@ impl Client {
     pub fn text(&self, url: &str) -> Result<String> {
         Ok(String::from_utf8(self.bytes(url)?)?)
     }
+}
+
+/// How long a Cache-Control header lets a file be used without asking again, and whether it forbids
+/// keeping it.
+fn keeping(header: &str) -> (Option<u64>, bool) {
+    let mut words = header.split(',').map(|w| w.trim().to_ascii_lowercase());
+    let private = header.to_ascii_lowercase().contains("no-store");
+    (words.find_map(|w| w.strip_prefix("max-age=")?.parse().ok()), private)
 }
 
 #[cfg(test)]
@@ -148,5 +193,12 @@ mod tests {
         let start = Instant::now();
         radar.turn();
         assert!(start.elapsed() < Duration::from_millis(90), "the radar waits for no one");
+    }
+
+    #[test]
+    fn a_server_says_how_long_its_files_keep() {
+        assert_eq!(keeping("public, max-age=86400"), (Some(86400), false));
+        assert_eq!(keeping("max-age=60, no-store"), (Some(60), true));
+        assert_eq!(keeping(""), (None, false));
     }
 }

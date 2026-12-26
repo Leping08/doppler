@@ -11,6 +11,7 @@ mod satellite;
 mod section;
 pub mod settings;
 mod stations;
+mod streets;
 mod sun;
 
 pub use cells::cell_at;
@@ -80,7 +81,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
     root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
-    root = root.child(layer_notes(s)).child(top_bar(s, cx)).child(dock(s));
+    root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar(s, cx)).child(dock(s));
     if let Some(panel) = section::panel(s, cx) {
         root = root.child(panel);
     }
@@ -137,7 +138,7 @@ fn notes(s: &State) -> Vec<(El, f32)> {
         (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0), NOTE_H)
     };
     let key = satellite::key(s).map(|key| (key, satellite::KEY_H + 6.0));
-    let notes = [cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n))];
+    let notes = [cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), streets::note(s).map(|n| line("streets", n))];
     notes.into_iter().flatten().collect()
 }
 
@@ -198,7 +199,9 @@ fn map(s: &State, side: Side) -> El {
 /// What controls hide of the map, as left, top, right and bottom. The halves share one answer, so
 /// that a name shows in both or in neither.
 fn covered(s: &State) -> Vec<[f32; 4]> {
-    if s.is_split() { vec![[0.0, 0.0, s.size[0], TOP_BAR[3]], compare::HEADER] } else { vec![TOP_BAR] }
+    let mut hidden = if s.is_split() { vec![[0.0, 0.0, s.size[0], TOP_BAR[3]], compare::HEADER] } else { vec![TOP_BAR] };
+    hidden.extend(streets::credits_room(s));
+    hidden
 }
 
 /// The highest a card on the map may go.
@@ -250,7 +253,9 @@ fn labels(s: &State, side: Side) -> El {
     layer = layer.child(sun::marks(s, &mut taken));
     layer = layer.child(cells::names(s, &mut taken));
     let (plots, station_card) = stations::plots(s, &mut taken);
-    layer = layer.child(plots).child(names::shields(s, &mut taken));
+    layer = layer.child(plots);
+    let detail = s.detailed_ground();
+    layer = if detail.streets_cover && s.camera.zoom >= streets::NUMBERS_FROM { layer.child(streets::numbers(s, &detail, &mut taken)) } else { layer.child(names::shields(s, &mut taken)) };
     // However many marks there are, towns get their share.
     let marks = pins..taken.len();
     let most = marks.end + MOST;
@@ -282,7 +287,8 @@ fn labels(s: &State, side: Side) -> El {
             break;
         }
     }
-    layer = layer.child(names::counties(s, &mut taken, &storm_lines(s, &alerts)));
+    let lines = storm_lines(s, &alerts);
+    layer = layer.child(streets::areas(s, &detail, &mut taken)).child(names::counties(s, &mut taken, &lines)).child(streets::names(s, &detail, &mut taken, &lines));
     // Only by the pointer itself, not its mirror in the other half.
     let layer = layer.children(station_card.filter(|_| s.mirrored(side).is_none()));
     // Towns lie under the marks that pushed their names aside.
@@ -546,13 +552,14 @@ fn rotation_button(s: &State) -> El {
     round_button(s.theme, "rotation-meter", if on { "Stop measuring rotation" } else { "Measure rotation" }, icon(s.theme, spiral, on), |s, _| s.toggle_rotation())
 }
 
-/// A sun or a moon: the look a press changes to.
+/// A sun, a picture or a moon: the map a press changes to.
 fn theme_button(s: &State) -> El {
     let (name, path) = match s.theme {
-        Theme::Dark => ("Use the light map", "M7 4.4A2.6 2.6 0 1 1 7 9.6A2.6 2.6 0 1 1 7 4.4ZM7 0.8V1.9M7 12.1V13.2M0.8 7H1.9M12.1 7H13.2M2.6 2.6L3.4 3.4M10.6 10.6L11.4 11.4M2.6 11.4L3.4 10.6M10.6 3.4L11.4 2.6"),
-        Theme::Light => ("Use the dark map", "M12.2 8.6A5.6 5.6 0 1 1 5.4 1.8A4.4 4.4 0 0 0 12.2 8.6Z"),
+        Theme::Dark => ("Use the white map", "M7 4.4A2.6 2.6 0 1 1 7 9.6A2.6 2.6 0 1 1 7 4.4ZM7 0.8V1.9M7 12.1V13.2M0.8 7H1.9M12.1 7H13.2M2.6 2.6L3.4 3.4M10.6 10.6L11.4 11.4M2.6 11.4L3.4 10.6M10.6 3.4L11.4 2.6"),
+        Theme::Light => ("Use the satellite map", "M2.6 1.6H11.4A1.4 1.4 0 0 1 12.8 3V11A1.4 1.4 0 0 1 11.4 12.4H2.6A1.4 1.4 0 0 1 1.2 11V3A1.4 1.4 0 0 1 2.6 1.6ZM1.4 10.4L4.6 6.6L7.2 9.6L9 7.8L12.6 11M9.4 4.6V4.7"),
+        Theme::Satellite => ("Use the dark map", "M12.2 8.6A5.6 5.6 0 1 1 5.4 1.8A4.4 4.4 0 0 0 12.2 8.6Z"),
     };
-    round_button(s.theme, "theme", name, icon(s.theme, path, false), State::toggle_theme)
+    round_button(s.theme, "theme", name, icon(s.theme, path, false), |s, _| s.next_map())
 }
 
 fn icon(t: Theme, path: &str, on: bool) -> Shape {
@@ -1317,6 +1324,14 @@ pub const SCENES: &[Scene] = &[
         let to = geo::destination(s.site.at, 120_000.0, 118.0);
         s.measure = Some(crate::Measure { from: Some(s.site.at), to: Some(to), grip: None });
     }),
+    ("streets", |s| scene_streets(s, Theme::Dark)),
+    ("streets-white", |s| scene_streets(s, Theme::Light)),
+    ("streets-satellite", |s| scene_streets(s, Theme::Satellite)),
+    ("streets-close", |s| {
+        scene_streets(s, Theme::Satellite);
+        s.camera.zoom = 24.5;
+    }),
+    ("satellite-map", |s| s.theme = Theme::Satellite),
     ("track", |s| stage_storm(s, &[(-28.0, -6.0)])),
     ("track-light", |s| {
         s.theme = Theme::Light;
@@ -1464,6 +1479,17 @@ fn scene_cells(s: &mut State) {
     s.cells.selected = Some("N0".into());
     s.size = [1280.0, 820.0];
     s.camera = geo::Camera::around(geo::destination(s.site.at, 60_000.0, 0.0), 160_000.0, s.size);
+}
+
+/// A made-up warned storm over a real town, close enough to read its streets.
+fn scene_streets(s: &mut State, theme: Theme) {
+    stage_storm(s, &[(-28.0, -6.0)]);
+    let spot = rotation::Spot { ground_m: 28_000.0, bearing: 200.0 };
+    let town = geo::destination(s.site.at, 35_000.0, 202.0);
+    s.show_example(rotation::example(spot, jiff::Timestamp::now().as_millisecond()), geo::Camera { center: town, zoom: 22.6 });
+    s.places = vec![Place::new("Home", geo::destination(town, 500.0, 60.0))];
+    s.list_open = false;
+    s.theme = theme;
 }
 
 /// A made-up storm southwest of the radar, with the rotation meter on its couplet.

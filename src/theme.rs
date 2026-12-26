@@ -1,16 +1,18 @@
-//! The dark and light looks, shared by the controls and the map.
+//! The looks, shared by the controls and the map: dark, white, and satellite, which has photos of the
+//! ground under dark controls.
 
 use rune::{Color, ColorScheme};
 use serde::{Deserialize, Serialize};
 
-/// The look the user chose.
+/// The map the user chose. The controls go with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Appearance {
     #[default]
     Dark,
     Light,
-    /// Whatever macOS is.
+    Satellite,
+    /// Dark or light, whichever macOS is.
     System,
 }
 
@@ -19,13 +21,14 @@ impl Appearance {
         match self {
             Appearance::Dark => Theme::Dark,
             Appearance::Light => Theme::Light,
+            Appearance::Satellite => Theme::Satellite,
             Appearance::System => if system_dark { Theme::Dark } else { Theme::Light },
         }
     }
 
     pub fn scheme(self) -> ColorScheme {
         match self {
-            Appearance::Dark => ColorScheme::Dark,
+            Appearance::Dark | Appearance::Satellite => ColorScheme::Dark,
             Appearance::Light => ColorScheme::Light,
             Appearance::System => ColorScheme::System,
         }
@@ -48,6 +51,7 @@ pub fn system_dark() -> bool {
 pub enum Theme {
     Dark,
     Light,
+    Satellite,
 }
 
 /// The map's own colours.
@@ -70,17 +74,63 @@ pub struct Paint {
     pub sunset: [f32; 3],
 }
 
+/// The colours of streets and what's between them.
+pub struct Streets {
+    pub green: [f32; 3],
+    pub water: [f32; 3],
+    pub airfield: [f32; 3],
+    pub building: [f32; 3],
+    pub building_edge: [f32; 3],
+    /// Paths, tracks and railways.
+    pub path: [f32; 3],
+    pub minor: [f32; 3],
+    pub major: [f32; 3],
+    pub motorway: [f32; 3],
+    /// The edges of roads.
+    pub casing: [f32; 3],
+    pub border: [f32; 3],
+    /// How strongly the lines show on the ground, and again over the radar.
+    pub under: f32,
+    pub over: f32,
+}
+
+/// How photos of the ground are toned down, so that the radar stands out from them.
+pub struct Photos {
+    pub color: f32,
+    pub light: f32,
+}
+
+pub const PHOTOS: Photos = Photos { color: 0.82, light: 0.7 };
+
+fn hex(rgb: u32) -> [f32; 3] {
+    [16, 8, 0].map(|shift| (rgb >> shift & 255) as f32 / 255.0)
+}
+
 impl Theme {
     fn pick<T>(self, dark: T, light: T) -> T {
         match self {
-            Theme::Dark => dark,
+            Theme::Dark | Theme::Satellite => dark,
             Theme::Light => light,
         }
     }
 
-    /// The look that isn't this one, chosen outright.
+    /// The next map style around, chosen outright.
+    pub fn next(self) -> Appearance {
+        match self {
+            Theme::Dark => Appearance::Light,
+            Theme::Light => Appearance::Satellite,
+            Theme::Satellite => Appearance::Dark,
+        }
+    }
+
+    /// The white map, or the dark one when it's already white.
     pub fn other(self) -> Appearance {
         self.pick(Appearance::Light, Appearance::Dark)
+    }
+
+    /// The ground shows as photos.
+    pub fn has_photos(self) -> bool {
+        self == Theme::Satellite
     }
 
     // ---- controls
@@ -156,7 +206,11 @@ impl Theme {
 
     /// Set behind the names of places.
     pub fn name_halo(self) -> Color {
-        self.pick(Color::srgb(0x0a0d12).alpha(0.72), Color::srgb(0xffffff).alpha(0.85))
+        match self {
+            // Photos are busier than a drawn map.
+            Theme::Satellite => Color::srgb(0x05070a).alpha(0.88),
+            _ => self.pick(Color::srgb(0x0a0d12).alpha(0.72), Color::srgb(0xffffff).alpha(0.85)),
+        }
     }
 
     /// Counties' names: quieter than towns, and solid so that echoes don't tint them.
@@ -167,6 +221,66 @@ impl Theme {
     /// Behind an interstate's number.
     pub fn shield(self) -> Color {
         Color::srgb(self.pick(0x34539a, 0x3c62ad))
+    }
+
+    /// Streets' names: quieter than towns.
+    pub fn street(self) -> Color {
+        match self {
+            Theme::Satellite => Color::srgb(0xf2f4f7),
+            _ => self.pick(Color::srgb(0xaab2bf), Color::srgb(0x4a525e)),
+        }
+    }
+
+    /// The names of parts of a city.
+    pub fn area(self) -> Color {
+        Color::srgb(self.pick(0xb9c4d6, 0x5a6472))
+    }
+
+    pub fn streets(self) -> Streets {
+        match self {
+            Theme::Dark => Streets {
+                green: hex(0x16211f),
+                water: hex(0x0b0e14),
+                airfield: hex(0x20252e),
+                building: hex(0x1c212a),
+                building_edge: hex(0x282e39),
+                path: hex(0x2b313c),
+                minor: hex(0x323945),
+                major: hex(0x434c5b),
+                motorway: hex(0x6b5f49),
+                casing: hex(0x10131a),
+                border: hex(0x7f8794),
+                under: 1.0,
+                over: 0.5,
+            },
+            Theme::Light => Streets {
+                green: hex(0xebf4e8),
+                water: hex(0xdbe5ee),
+                airfield: hex(0xeceef2),
+                building: hex(0xf3f4f6),
+                building_edge: hex(0xdfe3e8),
+                path: hex(0xd9dde3),
+                minor: hex(0xe4e7ec),
+                major: hex(0xd8dde4),
+                motorway: hex(0xf3d9a4),
+                casing: hex(0xc3cad3),
+                border: hex(0x6d7683),
+                under: 1.0,
+                over: 0.55,
+            },
+            Theme::Satellite => Streets {
+                water: hex(0x15273a),
+                path: hex(0xaeb4bc),
+                minor: hex(0xc9ced6),
+                major: hex(0xe3e6eb),
+                motorway: hex(0xf0cf86),
+                casing: hex(0x14171c),
+                border: hex(0xffffff),
+                under: 0.42,
+                over: 0.3,
+                ..Theme::Dark.streets()
+            },
+        }
     }
 
     pub fn paint(self) -> Paint {

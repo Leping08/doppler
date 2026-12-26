@@ -34,6 +34,7 @@ mod stations;
 mod sun;
 mod sweep;
 mod theme;
+mod tiles;
 mod track;
 mod ui;
 mod units;
@@ -210,6 +211,7 @@ pub struct State {
     pub stations: stations::Stations,
     pub rainfall: rainfall::Rainfall,
     pub sun: sun::Layer,
+    pub tiles: tiles::Tiles,
     /// The radars that see the ground in view, while the user steps through them.
     pub nearby: Option<nearby::Nearby>,
     /// The ground the radar was stepped to for.
@@ -339,6 +341,7 @@ impl State {
             stations: Default::default(),
             rainfall: Default::default(),
             sun: Default::default(),
+            tiles: Default::default(),
             nearby: None,
             chosen_for: None,
             appearance: prefs.appearance,
@@ -473,10 +476,15 @@ impl State {
         self.next_frame = Some(self.now + rest);
     }
 
-    /// Swaps dark and light. While matching the system that means the other look from here on, until
-    /// the user chooses to match again.
-    pub fn toggle_theme(&mut self, _: &mut Tx) {
+    /// Goes to the white map, or from it to the dark one. While matching the system that means this
+    /// one from here on, until the user chooses to match again.
+    pub fn toggle_theme(&mut self) {
         self.set_appearance(self.theme.other());
+    }
+
+    /// Goes round the dark, white and satellite maps.
+    pub fn next_map(&mut self) {
+        self.set_appearance(self.theme.next());
     }
 
     // ---- the whole country
@@ -1236,6 +1244,7 @@ impl State {
         self.check_nearby();
         self.keep_up(tx.window_visible());
         self.steer_satellite();
+        self.steer_tiles();
         let (target, step) = (self.national_target(), (dt / FADE_SECONDS) as f32);
         let mixing = self.national_mix != target;
         self.national_mix += (target - self.national_mix).clamp(-step, step);
@@ -1245,7 +1254,7 @@ impl State {
             tx.instant();
         }
         self.notice = self.notice.filter(|n| now < n.1);
-        let fading = self.shown_at.is_some_and(|at| now - at <= FADE_SECONDS + 0.05);
+        let fading = self.shown_at.is_some_and(|at| now - at <= FADE_SECONDS + 0.05) || self.tiles_fading();
         if moving || refitted {
             tx.instant();
         }
@@ -1449,6 +1458,7 @@ fn start_feeds(app: AppHandle<State>) {
     satellite::start(&app);
     stations::start(&app);
     rainfall::start(&app);
+    tiles::start(&app);
     let located = app.clone();
     let permitted = app.clone();
     let own = app.clone();
@@ -1494,6 +1504,7 @@ fn main() {
                     && (!s.layers.stations || s.stations.settled())
                     && s.cells_settled()
                     && s.rainfall.settled()
+                    && s.tiles_settled()
                     && s.scan().is_some_and(|scan| Product::ALL.map(Product::moment).into_iter().filter(|&m| s.site.measures(m)).all(|m| scan.sweeps[m as usize].as_ref().is_some_and(|s| s.complete())))
         });
     app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());

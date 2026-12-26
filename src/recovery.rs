@@ -106,15 +106,25 @@ impl Machine {
     }
 }
 
-impl State {
+impl Machine {
     /// The system says there is a network.
     pub fn online(&self) -> bool {
-        self.machine.network.online
+        self.network.online
     }
 
     /// The window has been out of sight long enough for the feeds to rest.
     pub fn resting(&self) -> bool {
-        self.machine.resting
+        self.resting
+    }
+}
+
+impl State {
+    pub fn online(&self) -> bool {
+        self.machine.online()
+    }
+
+    pub fn resting(&self) -> bool {
+        self.machine.resting()
     }
 
     pub fn on_power(&mut self, event: PowerEvent, _: &mut Tx) {
@@ -173,6 +183,7 @@ impl State {
             self.tell_radar(Want::Newest);
             self.tell_national(Show::Again);
             self.retry_satellite();
+            self.tiles.again();
             self.stations.tell(Show::Again);
             self.retry_cells();
             self.rainfall.tell(rainfall::Ask::Again);

@@ -83,7 +83,7 @@ impl Kind {
     fn stops(self, theme: Theme) -> &'static [Stop] {
         match (self, theme) {
             // Clear, cold ground can be -20 C, so what's warmer than that stays faint.
-            (Kind::Infrared, Theme::Dark) => &[
+            (Kind::Infrared, Theme::Dark | Theme::Satellite) => &[
                 (18.0, [120, 132, 150, 0]),
                 (5.0, [124, 136, 154, 26]),
                 (-5.0, [128, 140, 158, 58]),
@@ -107,7 +107,7 @@ impl Kind {
                 (-76.0, [38, 58, 116, 230]),
                 (-88.0, [20, 26, 66, 240]),
             ],
-            (Kind::WaterVapor, Theme::Dark) => &[
+            (Kind::WaterVapor, Theme::Dark | Theme::Satellite) => &[
                 (-2.0, [104, 74, 50, 236]),
                 (-12.0, [70, 55, 46, 230]),
                 (-20.0, [40, 42, 50, 226]),
@@ -127,7 +127,7 @@ impl Kind {
                 (-64.0, [66, 90, 142, 240]),
                 (-78.0, [32, 44, 96, 244]),
             ],
-            (Kind::Visible, Theme::Dark) => &[
+            (Kind::Visible, Theme::Dark | Theme::Satellite) => &[
                 (0.0, [10, 13, 18, 240]),
                 (0.06, [30, 34, 41, 240]),
                 (0.15, [62, 67, 75, 242]),

@@ -40,6 +40,7 @@ pub enum Command {
     Places,
     Warnings,
     Layers,
+    NextMap,
     Theme,
     Settings,
 }
@@ -87,6 +88,7 @@ impl Command {
         Command::Places,
         Command::Warnings,
         Command::Layers,
+        Command::NextMap,
         Command::Theme,
         Command::Settings,
     ];
@@ -109,7 +111,7 @@ impl Command {
             Command::NextClouds => "Next cloud picture",
             Command::Stations => "Weather stations",
             Command::Sun => "Sunrise and sunset",
-            Command::Names => "County and highway names",
+            Command::Names => "Road and county names",
             Command::Measure => "Measure a distance",
             Command::Rotation => "Measure rotation",
             Command::Section => "Cross-section",
@@ -124,7 +126,8 @@ impl Command {
             Command::Places => "Your places",
             Command::Warnings => "Warnings",
             Command::Layers => "Layers",
-            Command::Theme => "Light map",
+            Command::NextMap => "Next map style",
+            Command::Theme => "White map",
             Command::Settings => "Settings",
         }
     }
@@ -164,6 +167,7 @@ impl Command {
             Command::Places => "p",
             Command::Warnings => "w",
             Command::Layers => "y",
+            Command::NextMap => "g",
             Command::Theme => "t",
             // Arrows and shortcuts with ⌘ have no text of their own.
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
@@ -218,7 +222,8 @@ impl State {
             Command::Places => self.toggle_places(),
             Command::Warnings => self.list_open = !self.list_open,
             Command::Layers => self.toggle_layers(),
-            Command::Theme => self.toggle_theme(tx),
+            Command::NextMap => self.next_map(),
+            Command::Theme => self.toggle_theme(),
             Command::Settings => self.open_settings(tx),
         }
     }

@@ -1,7 +1,8 @@
-//! Interstate shields and county names on the map.
+//! Highway shields and county names on the map.
 
 use super::*;
 use crate::names::{self, width};
+use crate::tiles::mvt::Network;
 
 const COUNTY: TextStyle = TextStyle::new(9.0, 600.0).tracking(1.1);
 const NUMBER: TextStyle = TextStyle::new(10.0, 700.0).features("\"tnum\"");
@@ -26,7 +27,7 @@ fn in_view(s: &State, [x, y]: [f32; 2], half: f32) -> bool {
     x > -half && y > TOP_BAR[3] + SHIELD_H / 2.0 && x < s.size[0] + half && y < s.size[1] + SHIELD_H
 }
 
-/// Interstate numbers along their roads.
+/// Interstate numbers along their roads, from Doppler's own list.
 pub fn shields(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let mut layer = el().key("shields").absolute(0.0, 0.0).w_full().h_full().inert();
     let zoom = s.camera.zoom;
@@ -37,17 +38,35 @@ pub fn shields(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let cities: Vec<_> = cities.filter(|r| overlap(*r, [-EDGE, -EDGE, s.size[0] + EDGE, s.size[1] + EDGE])).collect();
     for (i, shield) in names::shields(zoom) {
         let [x, y] = s.camera.project(shield.at, s.size);
-        let w = shield_width(shield.number);
-        let rect = [x - w / 2.0 - 2.0, y - SHIELD_H / 2.0 - 2.0, x + w / 2.0 + 2.0, y + SHIELD_H / 2.0 + 2.0];
-        if !in_view(s, [x, y], w) || taken.iter().chain(&cities).any(|t| overlap(rect, *t)) {
+        if !in_view(s, [x, y], shield_width(shield.number)) || cities.iter().any(|c| overlap(room(shield.number, [x, y]), *c)) {
             continue;
         }
-        taken.push(rect);
-        let number = text(shield.number).font(NUMBER).color(Color::srgb(0xffffff));
-        let sign = row().w(w).h(SHIELD_H).pb(1.5).items_center().justify_center().child(canvas(outline(s.theme, w)).absolute(0.0, 0.0).size(w, SHIELD_H)).child(number);
-        layer = layer.child(sign.key(format!("shield-{i}")).absolute((x - w / 2.0).round(), (y - SHIELD_H / 2.0).round()).frame_motion(Anim::INSTANT).transition(Transition::none()));
+        layer = layer.children(sign(s.theme, Network::Interstate, shield.number, [x, y], taken).map(|sign| sign.key(format!("shield-{i}"))));
     }
     layer
+}
+
+fn room(number: &str, [x, y]: [f32; 2]) -> [f32; 4] {
+    let (w, h) = (shield_width(number) / 2.0 + 2.0, SHIELD_H / 2.0 + 2.0);
+    [x - w, y - h, x + w, y + h]
+}
+
+/// A highway's number on its sign, if there's room for it.
+pub fn sign(t: Theme, network: Network, number: &str, at: [f32; 2], taken: &mut Vec<[f32; 4]>) -> Option<El> {
+    let (w, rect) = (shield_width(number), room(number, at));
+    if taken.iter().any(|t| overlap(rect, *t)) {
+        return None;
+    }
+    taken.push(rect);
+    let (black, white) = (Color::srgb(0x1b2028), Color::srgb(0xffffff));
+    let (shape, ink, down) = match network {
+        Network::Interstate => (outline(w, t.shield(), white.alpha(0.8)), white, 1.5),
+        Network::Us => (outline(w, white, black.alpha(0.75)), black, 1.5),
+        Network::State => (Shape::new().rounded_rect([0.5, 2.0, w - 1.0, 16.0], 8.0, black.alpha(0.75)).rounded_rect([1.5, 3.0, w - 3.0, 14.0], 7.0, white), black, 0.0),
+    };
+    let number = text(number.to_owned()).font(NUMBER).color(ink);
+    let sign = row().w(w).h(SHIELD_H).pb(down).items_center().justify_center().child(canvas(shape).absolute(0.0, 0.0).size(w, SHIELD_H)).child(number);
+    Some(sign.absolute((at[0] - w / 2.0).round(), (at[1] - SHIELD_H / 2.0).round()).frame_motion(Anim::INSTANT).transition(Transition::none()))
 }
 
 fn shield_width(number: &str) -> f32 {
@@ -60,13 +79,13 @@ fn shield_width(number: &str) -> f32 {
 }
 
 /// The interstate shield: two shallow scallops along the top, and sides that curve in to a point.
-fn outline(t: Theme, w: f32) -> Shape {
+fn outline(w: f32, fill: Color, rim: Color) -> Shape {
     let x = |along: f32| along * w;
     let path = format!(
         "M{} 1.2Q{} 3.4 {} 1.6Q{} 3.4 {} 1.2C{} 5 {} 8 {} 10.5C{} 15 {} 17.4 {} 19.2C{} 17.4 {} 15 {} 10.5C{} 8 {} 5 {} 1.2Z",
         x(0.17), x(0.34), x(0.5), x(0.66), x(0.83), x(0.93), x(0.96), x(0.95), x(0.93), x(0.7), x(0.5), x(0.3), x(0.07), x(0.05), x(0.04), x(0.07), x(0.17),
     );
-    Shape::new().fill_svg(&path, t.shield()).stroke_svg(&path, 1.0, LineCap::Round, Color::srgb(0xffffff).alpha(0.8))
+    Shape::new().fill_svg(&path, fill).stroke_svg(&path, 1.0, LineCap::Round, rim)
 }
 
 /// County names, each only where it fits inside its county and clear of everything else, `lines` included.

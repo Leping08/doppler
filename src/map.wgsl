@@ -13,6 +13,7 @@ struct View {
     b: vec4<f32>,
     c: vec4<f32>,
     d: vec4<f32>,
+    // For shapes and lines, xy is what `center` leaves out of the camera's centre.
     e: vec4<f32>,
     // The range ring's colour.
     ink: vec4<f32>,
@@ -29,7 +30,7 @@ fn clip(px: vec2<f32>) -> vec4<f32> {
 }
 
 fn place(p: vec2<f32>) -> vec2<f32> {
-    return (p - view.center) * view.scale + view.slot.xy + view.slot.zw * 0.5;
+    return (p - view.center - view.e.xy) * view.scale + view.slot.xy + view.slot.zw * 0.5;
 }
 
 fn output(c: vec4<f32>) -> vec4<f32> {

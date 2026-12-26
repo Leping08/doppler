@@ -78,7 +78,7 @@ impl View {
         let mut camera = Camera { center: self.center(), zoom: geo::MIN_ZOOM };
         // Panning holds the centre to where the map goes.
         camera.pan(0.0, 0.0);
-        camera.center == self.center() && (1_000.0..20_000_000.0).contains(&self.radius_m)
+        camera.center == self.center() && (10.0..20_000_000.0).contains(&self.radius_m)
     }
 }
 
@@ -155,9 +155,17 @@ fn old(folder: &Path) -> Prefs {
 /// Where the app keeps its files. Tests have nowhere, and nor does a snapshot unless it's been given
 /// a home of its own, so neither can see or change what the user has saved.
 pub fn folder() -> Option<PathBuf> {
-    let folder = rune::dirs::AppDirs::new("doppler")?.data().to_path_buf();
-    let users_own = || home().is_none_or(|home| folder == home.join("Library/Application Support/doppler"));
-    (!cfg!(test) && !(rune::is_headless() && users_own())).then_some(folder)
+    own(rune::dirs::AppDirs::new("doppler")?.data())
+}
+
+/// Where it keeps what it can fetch again.
+pub fn cache_folder() -> Option<PathBuf> {
+    own(rune::dirs::AppDirs::new("doppler")?.cache())
+}
+
+fn own(folder: &Path) -> Option<PathBuf> {
+    let users = || home().is_none_or(|home| folder.starts_with(home.join("Library")));
+    (!cfg!(test) && !(rune::is_headless() && users())).then(|| folder.to_path_buf())
 }
 
 /// The user's home folder, whatever `HOME` says.
@@ -538,7 +546,7 @@ mod tests {
         frames(&mut rt, 2.0);
         assert_eq!(rt.state.theme, Theme::Light);
         // T picks the other look, and stops matching.
-        rt.update(|s, tx| s.toggle_theme(tx));
+        rt.update(|s, _| s.toggle_theme());
         assert_eq!((rt.state.theme, rt.state.appearance), (Theme::Dark, Appearance::Dark));
         rt.set_system_dark(true);
         rt.set_system_dark(false);

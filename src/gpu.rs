@@ -1,7 +1,8 @@
-//! Draws the map at its slot in Rune's scene: land, the radar sweep, borders and warnings.
+//! Draws the map at its slot in Rune's scene: the ground, the radar sweep, roads, borders and warnings.
 
 mod cells;
 mod clouds;
+mod ground;
 mod sun;
 
 use std::collections::HashMap;
@@ -140,6 +141,7 @@ struct Engine {
     tracks: Option<cells::Tracks>,
     path: Option<Path>,
     couplet: Option<Couplet>,
+    ground: ground::Ground,
 }
 
 impl Engine {
@@ -185,6 +187,7 @@ impl Engine {
             tracks: None,
             path: None,
             couplet: None,
+            ground: ground::Ground::new(device),
         }
     }
 
@@ -307,6 +310,13 @@ impl Engine {
         pass.set_index_buffer(self.land_indices.slice(..), IndexFormat::Uint32);
         pass.draw_indexed(0..self.land_count, 0, 0..1);
 
+        let (place, lines) = (&scene.place, scene.theme.streets());
+        let (streets, borders) = (self.ground.streets_opacity(zoom), self.ground.borders_opacity(zoom));
+        self.ground.draw_ground(pass, format, place, scene.theme);
+        // Close up, a photo shows the road itself.
+        let laid = if scene.theme.has_photos() { streets * (1.0 - 0.5 * ((zoom - 22.5) / 2.0).clamp(0.0, 1.0) as f32) } else { streets };
+        self.ground.lay_roads(pass, format, place, lines.under * laid);
+
         self.clouds.draw(pass, format, scene, &base);
         // Under every echo, so that none changes colour.
         if let Some(sun) = scene.sun {
@@ -321,6 +331,7 @@ impl Engine {
         if let Some(texture) = scene.rain.and_then(|grid| self.totals.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.rainfall(pass, texture, pipelines, scene, base);
         }
+        self.ground.lay_roads(pass, format, place, lines.over * laid);
 
         let half = [base.slot[2] / base.scale / 2.0, base.slot[3] / base.scale / 2.0];
         let visible: Vec<&Cell> = self
@@ -328,7 +339,12 @@ impl Engine {
             .iter()
             .filter(|c| (0..2).all(|i| c.max[i] >= base.center[i] - half[i] && c.min[i] <= base.center[i] + half[i]))
             .collect();
-        let mut layer = |layer: Layer, stroke: Stroke| {
+        let mut layer = |layer: Layer, mut stroke: Stroke| {
+            // Streets come with finer roads and shores of their own, and borders once they're close.
+            stroke.color[3] *= 1.0 - if matches!(layer, Layer::Road | Layer::Coast) { streets } else { borders };
+            if stroke.color[3] <= 0.0 {
+                return;
+            }
             pen.pick(pass, &stroke);
             pass.set_vertex_buffer(0, self.segments.slice(..));
             for cell in visible.iter().filter(|c| c.layer == layer as u32) {
@@ -496,8 +512,10 @@ impl Pen<'_> {
     /// A dot at `at`, drawn by shifting the camera so that `anchor`, the first instance in the
     /// bound buffer, lands there.
     fn dot(&self, pass: &mut RenderPass<'_>, at: [f32; 2], anchor: [f32; 2], width: f32, color: [f32; 4]) {
-        let center = [0, 1].map(|i| self.base.center[i] - at[i] + anchor[i]);
-        Pen { pipelines: self.pipelines, base: View { center, ..self.base }, density: self.density }.pick(pass, &Stroke { width, color, round: true });
+        // What the shift comes to goes in the small part of the centre, which keeps it exact close up.
+        let [x, y, z, w] = self.base.e;
+        let small = [self.base.center[0] - at[0] + x, self.base.center[1] - at[1] + y, z, w];
+        Pen { pipelines: self.pipelines, base: View { center: anchor, e: small, ..self.base }, density: self.density }.pick(pass, &Stroke { width, color, round: true });
         pass.draw(0..4, 0..1);
     }
 
@@ -736,6 +754,7 @@ struct Scene<'a> {
     theme: Theme,
     /// Pixels per point.
     density: f32,
+    place: ground::Place,
 }
 
 #[derive(Default)]
@@ -769,7 +788,13 @@ impl Compositor<State> for Map {
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
         engine.path = state.selected_warning().and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
+        engine.ground.load(f.device, f.queue, &state.tiles, state.detailed_ground());
         f.prepare_ui();
+        let slot = f.effect_slot(MAP).map(|slot| ([slot.rect[2], slot.rect[3]].map(|v| v.round() as u32), slot.scale));
+        if let Some((size, density)) = slot {
+            let state = &f.rt.state;
+            engine.ground.draw_roads(f.device, f.encoder, state.camera, size, density, state.theme);
+        }
         let (device, clear, state) = (f.device, f.rt.clear_color(), &f.rt.state);
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             let side = match site.mark {
@@ -781,7 +806,11 @@ impl Compositor<State> for Map {
             let product = side.pick(left, right);
             engine.pipelines(device, site.format);
             engine.clouds.pipeline(device, site.format);
+            engine.ground.ready(device, site.format);
             let [x, y, w, h] = site.instance.rect;
+            let slot = [x - site.origin[0], y - site.origin[1], w, h];
+            let encoded = site.srgb_blend as u32 as f32;
+            let target_size = site.size.map(|s| s as f32);
             let scene = Scene {
                 camera: state.camera,
                 site: state.site,
@@ -802,13 +831,18 @@ impl Compositor<State> for Map {
                 smooth: state.smooth,
                 theme: state.theme,
                 density: site.scale,
+                place: ground::Place { camera: state.camera, slot, target_size, encoded, density: site.scale, scissor: site.scissor },
             };
+            // The centre in two parts, since close up a pixel is less than one can tell apart.
+            let center = state.camera.center.local();
+            let rest = [state.camera.center.x - ORIGIN.x - center[0] as f64, state.camera.center.y - ORIGIN.y - center[1] as f64].map(|v| v as f32);
             let base = View {
-                center: state.camera.center.local(),
+                center,
+                e: [rest[0], rest[1], 0.0, 0.0],
                 scale: (state.camera.scale() * site.scale as f64) as f32,
-                encoded: site.srgb_blend as u32 as f32,
-                slot: [x - site.origin[0], y - site.origin[1], w, h],
-                target_size: site.size.map(|s| s as f32),
+                encoded,
+                slot,
+                target_size,
                 ..View::default()
             };
             engine.draw(pass, site.format, &scene, base);

@@ -47,7 +47,12 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     prefs::follow_system(s, &s.heard_dark[1], cx);
     let (t, units) = (s.theme, s.units);
-    let looks = [(Appearance::System, "Match system", "Match system"), (Appearance::Light, "Light", "Light"), (Appearance::Dark, "Dark", "Dark")];
+    let maps = [
+        (Appearance::System, "Match system", "Match system, dark or white"),
+        (Appearance::Dark, "Dark", "Dark"),
+        (Appearance::Light, "White", "White"),
+        (Appearance::Satellite, "Satellite", "Satellite"),
+    ];
     let distances = [(Distance::Miles, "mi", "Miles"), (Distance::Kilometres, "km", "Kilometres")];
     let heights = [(Height::Feet, "ft", "Feet"), (Height::Metres, "m", "Metres")];
     let winds = [
@@ -57,7 +62,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         (Wind::MetresPerSecond, "m/s", "Metres per second"),
     ];
     let temperatures = [(Temperature::Fahrenheit, "\u{b0}F", "Fahrenheit"), (Temperature::Celsius, "\u{b0}C", "Celsius")];
-    let appearance = [choice(t, "Appearance", &looks, s.appearance, State::set_appearance)];
+    let map = [choice(t, "Map", &maps, s.appearance, State::set_appearance)];
     let units = [
         choice(t, "Distance and rainfall", &distances, units.distance, |s, distance| s.units = Units { distance, ..s.units }),
         choice(t, "Height", &heights, units.height, |s, height| s.units = Units { height, ..s.units }),
@@ -72,7 +77,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .px(14.0)
         .pt(8.0)
         .pb(16.0)
-        .child(group(t, None, appearance.into()))
+        .child(group(t, None, map.into()))
         .child(group(t, Some("Units"), units.into()))
         .child(group(t, Some("Radar"), radar.into()))
         .child(text(note).font(SMALL).color(t.soft()).wrap().w_full().px(10.0).pt(12.0))
@@ -88,7 +93,7 @@ fn group(t: Theme, name: Option<&'static str>, rows: Vec<El>) -> El {
 }
 
 /// One of a few, each with its name as shown and as spoken. A press applies it and saves it.
-fn choice<T: Copy + PartialEq + 'static>(t: Theme, name: &'static str, options: &[(T, &'static str, &'static str)], now: T, set: fn(&mut State, T)) -> El {
+pub fn choice<T: Copy + PartialEq + 'static>(t: Theme, name: &'static str, options: &[(T, &'static str, &'static str)], now: T, set: fn(&mut State, T)) -> El {
     let mut group = row().key(name).role("radiogroup").label(name).focus_group().padding(2.5).radius(8.0).fill(t.tint(0.05));
     for &(option, shown, spoken) in options {
         let on = option == now;

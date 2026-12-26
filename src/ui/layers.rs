@@ -1,6 +1,7 @@
-//! The panel that turns the map's layers and tools on and off.
+//! The panel that chooses the map and turns its layers and tools on and off.
 
 use super::*;
+use crate::theme::Appearance;
 
 const LAYERS: [Command; 5] = [Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::Names];
 const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
@@ -19,9 +20,19 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
     let list = col().key("layers-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default());
     // Under the clouds' own row, which comes second.
     let layers = rows(&LAYERS[..2]).pb(0.0).child(satellite::kinds(s));
-    let list = list.child(layers).child(rows(&LAYERS[2..]).pt(0.0)).child(line()).child(rows(&RAINFALL)).child(line()).child(rows(&VIEWS));
+    let list = list.child(col().w_full().padding(6.0).child(map(s))).child(line()).child(layers).child(rows(&LAYERS[2..]).pt(0.0)).child(line()).child(rows(&RAINFALL)).child(line()).child(rows(&VIEWS));
     let panel = solid(glass(t, col().child(list))).key("layers-panel").w(LAYERS_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("layers-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
+}
+
+fn map(s: &State) -> El {
+    let maps = [(Appearance::Dark, "Dark", "Dark"), (Appearance::Light, "White", "White"), (Appearance::Satellite, "Satellite", "Satellite")];
+    let now = match s.theme {
+        Theme::Dark => Appearance::Dark,
+        Theme::Light => Appearance::Light,
+        Theme::Satellite => Appearance::Satellite,
+    };
+    settings::choice(s.theme, "Map", &maps, now, State::set_appearance)
 }
 
 /// A command that turns something on, with its key and whether it is.
