@@ -9,10 +9,11 @@ use std::cell::RefCell;
 use std::f64::consts::TAU;
 use std::sync::{Arc, Weak};
 
+use crate::State;
 use crate::geo::{self, Point};
+use crate::motion::Motion;
 use crate::palette::Moment;
 use crate::sweep::{Format, Scan, Sweep};
-use crate::{Motion, State};
 
 /// How far from the chosen point a couplet's middle may be.
 pub const REACH_M: f64 = 6_000.0;

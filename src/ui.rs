@@ -36,10 +36,11 @@ use crate::places::Place;
 use crate::rainfall::{Period, Source};
 use crate::rotation::{self, NEAREST_M, REACH_M, Reading};
 use crate::satellite::kind::Kind as Clouds;
+use crate::motion::Motion;
 use crate::theme::Theme;
 use crate::track::{self, arrival_text};
 use crate::units::{self, Distance, Height, Temperature, Units, Wind};
-use crate::{History, Link, Motion, State, gpu, panel};
+use crate::{History, Link, State, gpu, panel};
 
 const TITLE: TextStyle = TextStyle::new(13.5, 600.0);
 const BODY: TextStyle = TextStyle::new(13.0, 450.0);

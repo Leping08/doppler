@@ -426,7 +426,8 @@ impl Feed {
 mod tests {
     use super::*;
     use crate::layers::Layer;
-    use crate::{Camera, Motion, geo};
+    use crate::geo::{self, Camera};
+    use crate::motion::Motion;
     use std::sync::Mutex;
 
     const MINUTE: i64 = 60_000;
