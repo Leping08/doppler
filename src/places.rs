@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::alerts::Warning;
 use crate::geo::{self, Camera, Point};
-use crate::{Link, NOTICE_SECONDS, State, ui};
+use crate::{Link, State, ui};
 
 /// Long enough for "Grandma and Grandpa's house", short enough for a map and a notification.
 pub const NAME_MAX: usize = 30;
@@ -204,7 +204,7 @@ impl State {
             self.open_places();
             self.editing = Some(Editing::Naming { at, name: field("") });
         } else {
-            self.notice = Some(("That\u{2019}s too far off the map to save", self.now + NOTICE_SECONDS));
+            self.say("That\u{2019}s too far off the map to save");
         }
     }
 
@@ -257,7 +257,7 @@ impl State {
         let Some(at) = self.places.get(index).map(Place::at) else { return };
         let site = self.radar_over(at);
         if geo::distance_bearing(site.at, at).0 > geo::RANGE_M {
-            self.notice = Some(("No radar here covers this place", self.now + NOTICE_SECONDS));
+            self.say("No radar here covers this place");
         } else {
             self.follow(site);
         }

@@ -12,7 +12,7 @@ use crate::alerts::{self, Warning};
 use crate::places::Place;
 use crate::track;
 use crate::units::Units;
-use crate::{Link, NOTICE_SECONDS, State};
+use crate::{Link, State};
 
 /// The user-info entry that says which warning a notification is about.
 const WARNING: &str = "warning";
@@ -246,7 +246,7 @@ impl State {
             Remedy::Allow => self.ask_for_alerts(),
             Remedy::OpenSettings => {
                 if rune_notify::open_settings().is_err() {
-                    self.notice = Some(("Open System Settings \u{203a} Notifications \u{203a} Doppler", self.now + NOTICE_SECONDS));
+                    self.say("Open System Settings \u{203a} Notifications \u{203a} Doppler");
                 }
             }
         }
@@ -283,7 +283,7 @@ impl State {
             self.show_newest();
             self.select(&key);
         } else if self.warnings_link == Link::Live {
-            self.notice = Some(("That alert isn\u{2019}t in the latest list. It may have ended", self.now + NOTICE_SECONDS));
+            self.say("That alert isn\u{2019}t in the latest list. It may have ended");
         } else {
             self.clicked = Some(key);
         }

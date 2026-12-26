@@ -13,7 +13,7 @@ use crate::layers::Layers;
 use crate::palette::Product;
 use crate::theme::Appearance;
 use crate::units::Units;
-use crate::{LOWEST_TILT, NOTICE_SECONDS, State, forecast, places, ui};
+use crate::{LOWEST_TILT, State, forecast, places, ui};
 
 const FILE: &str = "settings.json";
 /// Where versions up to 0.2 kept the radar and the look.
@@ -261,7 +261,7 @@ impl State {
         if let Some(Ok(())) = stored {
             (self.kept.unreadable, self.kept.failed) = (false, false);
         } else if !std::mem::replace(&mut self.kept.failed, true) {
-            self.notice = Some(("Couldn\u{2019}t save your settings. Changes will be lost when Doppler quits", self.now + NOTICE_SECONDS));
+            self.say("Couldn\u{2019}t save your settings. Changes will be lost when Doppler quits");
         }
     }
 

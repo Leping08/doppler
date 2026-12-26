@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::{NOTICE_SECONDS, State};
+use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::palette::{Moment, Product};
 use crate::sweep::Sweep;
@@ -177,7 +177,7 @@ impl State {
         }
         if shown != wanted {
             self.put_away = Some(wanted);
-            self.notice = Some(("Airport radars measure only reflectivity and velocity", self.now + NOTICE_SECONDS));
+            self.say("Airport radars measure only reflectivity and velocity");
         }
     }
 

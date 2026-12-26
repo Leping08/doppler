@@ -3,7 +3,7 @@
 
 use crate::geo::{self, Point, SITES, Site};
 use crate::sweep::{BEAM_EARTH_M, Scan, same_tilt};
-use crate::{LOWEST_TILT, NOTICE_SECONDS, State};
+use crate::{LOWEST_TILT, State};
 
 /// Farther out than this, even the lowest beam is over the top of most storms.
 const REACH_M: f64 = 300_000.0;
@@ -79,7 +79,7 @@ impl State {
             Some(site) => self.show_from(site),
             None => {
                 self.nearby = None;
-                self.notice = Some(("No other radar sees the middle of the map well", self.now + NOTICE_SECONDS));
+                self.say("No other radar sees the middle of the map well");
             }
         }
     }

@@ -686,7 +686,7 @@ impl State {
                     self.go_here();
                 }
             }
-            Err(why) => self.notice = Some((why, self.now + NOTICE_SECONDS)),
+            Err(why) => self.say(why),
         }
     }
 
@@ -702,7 +702,7 @@ impl State {
         let Some(here) = self.here else { return };
         let site = self.radar_over(here);
         if geo::distance_bearing(site.at, here).0 > geo::RANGE_M {
-            self.notice = Some(("No radar here covers your location", self.now + NOTICE_SECONDS));
+            self.say("No radar here covers your location");
             return;
         }
         (self.picker, self.selected) = (None, None);
@@ -731,7 +731,7 @@ impl State {
         }
         match file.map(|f| places::store(&f, &self.places, unreadable)) {
             Some(Ok(())) => (self.places_unreadable, self.saved_places) = (false, self.places.clone()),
-            _ => self.notice = Some(("Couldn\u{2019}t save your places. Changes will be lost when Doppler quits", self.now + NOTICE_SECONDS)),
+            _ => self.say("Couldn\u{2019}t save your places. Changes will be lost when Doppler quits"),
         }
     }
 
@@ -772,6 +772,11 @@ impl State {
         }
         // A watch already in force may turn out to cover one of them.
         self.alert_places();
+    }
+
+    /// Puts a line at the top of the map for a few seconds.
+    pub fn say(&mut self, notice: &'static str) {
+        self.notice = Some((notice, self.now + NOTICE_SECONDS));
     }
 
     pub fn notice(&self) -> Option<&'static str> {
