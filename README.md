@@ -142,7 +142,9 @@ left.
 - `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in
   view, with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight
   1 km or 0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km
-  pixels of its own, so those take their detail from channel 3. `satellite/hdf5.rs` reads those files, and
+  pixels of its own, so those take their detail from channel 3. A picture takes from 0.2 to 35 MB, and an hour
+  of them about 110 MB at most: over the whole country an hour is at 2 km, with fewer pictures of the kinds that
+  need more files. `satellite/hdf5.rs` reads those files, and
   `satellite/sunlight.rs` evens out the sun's light from morning to evening and takes the air's haze off true
   color.
 - `satellite/nowcoast.rs` fetches coarser pictures from NOAA nowCOAST when the files can't be had. The clouds'

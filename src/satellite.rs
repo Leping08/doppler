@@ -144,7 +144,8 @@ impl Codes {
         /// The mean of those that are measurements. With none, night wins over nothing.
         fn mean(four: [u16; 4]) -> u16 {
             let (sum, count) = four.iter().filter(|c| **c > DARK).fold((0, 0), |(sum, count), &c| (sum + c as u32, count + 1));
-            if count == 0 { four.into_iter().max().unwrap_or(NO_DATA) } else { ((sum + count / 2) / count) as u16 }
+            let mean = (sum + count / 2).checked_div(count);
+            mean.map_or_else(|| four.into_iter().max().unwrap_or(NO_DATA), |mean| mean as u16)
         }
         fn halve<T: Copy, U>(codes: &[T], cols: usize, rows: usize, one: impl Fn([T; 4]) -> U) -> Vec<U> {
             let (across, down) = ((cols / 2).max(1), (rows / 2).max(1));

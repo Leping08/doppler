@@ -40,7 +40,7 @@ const FINE_M: f64 = 500.0;
 /// The shader has the same.
 const WEST_ENDS: [f64; 2] = [0.058, 0.066];
 
-/// Squares fetched for one picture, at about 65 KB each whatever they measure, and for each of an hour's.
+/// Squares fetched for one picture, at about 75 KB each whatever they measure, and for each of an hour's.
 /// Past this a view gets pixels twice as wide.
 const MOST_SQUARES: usize = 640;
 const MOST_SQUARES_IN_LOOP: usize = 72;
@@ -443,8 +443,8 @@ impl Source {
 /// What a picture is made from. Red, channel 2, or what's as good comes first: the times are its own.
 ///
 /// It comes only at 0.5 km, and at 2 km in the file with every channel. Between them, channel 3's detail at
-/// 1 km goes on the 2 km red. Over cloud that's four times nearer the truth than the 2 km red alone, for a
-/// quarter of the download.
+/// 1 km goes on the 2 km red. Set beside true red over the whole country, that's more than twice as near as the
+/// 2 km red alone, for a quarter of the download.
 pub fn sources(kind: Kind, grain: usize) -> Vec<Source> {
     let red: &[Source] = match grain {
         1 => &[Source::one(2, 1)],
@@ -615,7 +615,7 @@ impl Raw {
             return None;
         }
         let v = self.values[r * self.window.cols + c];
-        (v < VALUES).then(|| v as f32 * self.scale + self.offset)
+        (v < VALUES).then_some(v as f32 * self.scale + self.offset)
     }
 }
 
@@ -771,8 +771,8 @@ fn cold(raw: &Raw, scale: Scale, layer: Layer) -> Sheet {
 /// Red light at a window's own pixels, wherever it comes from.
 enum Red<'a> {
     Plain(&'a Raw),
-    /// Channel 3's detail, and how much redder the ground is than that, at pixels twice as wide.
-    Drawn { detail: &'a Raw, redder: Vec<f32> },
+    /// Channel 3's detail, and the light in red and in channel 3 at pixels twice as wide.
+    Drawn { detail: &'a Raw, light: Vec<Option<[f32; 2]>> },
 }
 
 impl<'a> Red<'a> {
@@ -781,20 +781,20 @@ impl<'a> Red<'a> {
             return Red::Plain(finest);
         }
         let Window { col, row, cols, rows, .. } = finest.window;
-        let redder = (0..rows / 2 * (cols / 2)).map(|i| {
+        let light = (0..rows / 2 * (cols / 2)).map(|i| {
             let (c, r) = (col / 2 + i % (cols / 2), row / 2 + i / (cols / 2));
             let mean = mean(2, |x, y| finest.at(c * 2 + x, r * 2 + y));
-            red.at(c, r).zip(mean).map_or(f32::NAN, |(red, mean)| red - mean)
+            Some([red.at(c, r)?, mean?])
         });
-        Red::Drawn { detail: finest, redder: redder.collect() }
+        Red::Drawn { detail: finest, light: light.collect() }
     }
 
     fn at(&self, col: usize, row: usize) -> Option<f32> {
-        let (detail, redder) = match self {
+        let (detail, light) = match self {
             Red::Plain(raw) => return raw.at(col, row),
-            Red::Drawn { detail, redder } => (detail, redder),
+            Red::Drawn { detail, light } => (detail, light),
         };
-        let light = detail.at(col, row)?;
+        let fine = detail.at(col, row)?;
         let w = detail.window;
         // Blended between the four nearest, by how close each one's middle is.
         let near = |at: usize, count: usize| {
@@ -802,16 +802,22 @@ impl<'a> Red<'a> {
             let other = if odd == 1 { (own + 1).min(count - 1) } else { own.saturating_sub(1) };
             [(own, 0.75), (other, 0.25)]
         };
-        let (mut sum, mut weight) = (0.0, 0.0);
+        let (mut red, mut around, mut weight) = (0.0, 0.0, 0.0);
         for (r, down) in near(row - w.row, w.rows / 2) {
             for (c, across) in near(col - w.col, w.cols / 2) {
-                let v = redder[r * (w.cols / 2) + c];
-                if !v.is_nan() {
-                    (sum, weight) = (sum + v * down * across, weight + down * across);
+                if let Some(v) = light[r * (w.cols / 2) + c] {
+                    let share = down * across;
+                    (red, around, weight) = (red + v[0] * share, around + v[1] * share, weight + share);
                 }
             }
         }
-        (weight > 0.0).then(|| (light + sum / weight).max(0.0))
+        if weight == 0.0 {
+            return None;
+        }
+        let (red, around) = ((red / weight).max(0.0), around / weight);
+        // Leaves are far brighter in channel 3 than in red, so there its light and shade are toned down to suit.
+        let toned = if around > red { red / around } else { 1.0 };
+        Some((red + (fine - around) * toned).max(0.0))
     }
 }
 
@@ -1220,11 +1226,14 @@ mod tests {
     fn the_step_between_keeps_reds_light_and_takes_the_detail() {
         let window = Window { grain: 2, row: 500, col: 2500, ..iowa() };
         let detail = plain(window, |c, r| 1000 + if (c + r) % 2 == 0 { 100 } else { 0 });
-        let coarse = plain(window.at_grain(COARSE), |_, _| 800);
-        let red = Red::of(2, &detail, &coarse);
-        let [bright, dim] = [0, 1].map(|c| red.at(2600 + c, 600).unwrap());
-        assert!((bright - dim - 100.0 * 0.000_25).abs() < 1e-5, "the detail is all there");
-        assert!(((bright + dim) / 2.0 - 800.0 * 0.000_25).abs() < 1e-5, "and the light is red's");
+        for (light, swing) in [(1200, 100.0), (105, 10.0)] {
+            let coarse = plain(window.at_grain(COARSE), |_, _| light);
+            let red = Red::of(2, &detail, &coarse);
+            let [bright, dim] = [0, 1].map(|c| red.at(2600 + c, 600).unwrap() / 0.000_25);
+            assert!((bright - dim - swing).abs() < 0.05, "the detail is there, toned down where red is darker");
+            assert!(((bright + dim) / 2.0 - light as f32).abs() < 0.05, "and the light is red's");
+        }
+        let red = Red::of(2, &detail, &plain(window.at_grain(COARSE), |_, _| 800));
         assert_eq!(red.at(2499, 600), None, "outside the window");
         let holed = plain(window.at_grain(COARSE), |_, _| u16::MAX);
         assert_eq!(Red::of(2, &detail, &holed).at(2600, 600), None, "a gap in red stays one");
