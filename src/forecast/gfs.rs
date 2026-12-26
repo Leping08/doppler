@@ -169,7 +169,8 @@ impl Model for Gfs {
             Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
             Field::Gusts => &[("GUST", GROUND, now, AS_IS)],
-            Field::Pressure => &[("PRMSL", "mean sea level", now, noaa::HECTOPASCALS)],
+            // Not PRMSL, which over high, cold ground makes highs of 1050 that aren't there.
+            Field::Pressure => &[("MSLET", "mean sea level", now, noaa::HECTOPASCALS)],
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
             Field::Rate | Field::Helicity => return Err(format!("GFS has no {}", field.name()).into()),
         };
@@ -219,6 +220,7 @@ mod tests {
 591:424477491:d=2026122606:CPOFP:surface:123 hour fcst:
 596:427747522:d=2026122606:APCP:surface:120-123 hour acc fcst:
 597:428052918:d=2026122606:APCP:surface:0-123 hour acc fcst:
+598:428300000:d=2026122606:MSLET:mean sea level:123 hour fcst:
 601:429803318:d=2026122606:CSNOW:surface:123 hour fcst:
 602:429842996:d=2026122606:CICEP:surface:123 hour fcst:
 603:429843206:d=2026122606:CFRZR:surface:123 hour fcst:
@@ -237,6 +239,7 @@ mod tests {
         }
         assert_eq!(places(Field::Temperature), [416583431], "2 m up, not at 2 mb");
         assert_eq!(places(Field::Precipitation), [428052918], "the whole run's");
+        assert_eq!(places(Field::Pressure), [428300000], "the one that holds up over mountains");
         assert_eq!(places(Field::Radar), [3379174, 429844105, 429803318, 429842996, 429843206], "what falls now, not lately");
         assert!(Gfs.find(LIST, RUN, 120, Field::Radar).is_err(), "another hour");
         assert!(Gfs.find(LIST, RUN, 123, Field::Helicity).is_err());
