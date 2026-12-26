@@ -42,6 +42,8 @@ pub struct Sweep {
     pub wind: Option<Wind>,
     /// When each row was scanned, in Unix milliseconds; 0 before its first radial.
     row_ms: Vec<i64>,
+    /// The rows whose radial is the one beside's.
+    lent: Vec<bool>,
     /// When the newest radial was scanned.
     pub newest_ms: i64,
 }
@@ -54,10 +56,6 @@ pub struct Wind {
     pub gates: f32,
 }
 
-/// How much older a row must be before the radial beside it stands in for it. Radials drift a
-/// little off the half-degree grid, so some rows never get one of their own.
-const STALE_MS: i64 = 20_000;
-
 impl Sweep {
     pub fn new(moment: Moment, format: Format) -> Self {
         Self {
@@ -68,6 +66,7 @@ impl Sweep {
             folds: Vec::new(),
             wind: None,
             row_ms: vec![0; format.rows],
+            lent: vec![false; format.rows],
             newest_ms: 0,
         }
     }
@@ -94,7 +93,7 @@ impl Sweep {
     /// A sweep that comes whole, scanned at `ms`: the azimuth of each radial's middle, and its codes.
     pub fn whole<'a>(moment: Moment, format: Format, elevation_deg: f32, ms: i64, radials: impl Iterator<Item = (f32, &'a [u8])>) -> Self {
         let mut sweep = Self::new(moment, format);
-        radials.for_each(|(azimuth, codes)| sweep.insert(azimuth, elevation_deg, ms, codes));
+        radials.for_each(|(azimuth, codes)| sweep.insert(azimuth, elevation_deg, ms, ms, codes));
         if moment == Moment::Velocity {
             sweep.unfold();
         }
@@ -109,12 +108,21 @@ impl Sweep {
         self.wind = self.fit_wind();
     }
 
-    fn insert(&mut self, azimuth: f32, elevation: f32, ms: i64, codes: &[u8]) {
+    /// Puts in a radial from a pass that began at `start_ms`.
+    fn insert(&mut self, azimuth: f32, elevation: f32, ms: i64, start_ms: i64, codes: &[u8]) {
         let rows = self.format.rows;
         let row = (azimuth.rem_euclid(360.0) / 360.0 * rows as f32) as usize % rows;
-        self.write(row, ms, codes);
+        if ms > self.row_ms[row] || self.lent[row] {
+            self.write(row, ms, codes);
+            self.lent[row] = false;
+        }
+        // Radials drift a little off the half-degree grid, so some rows never get one of their own. The one beside
+        // stands in, but never for one from the same pass, however long that took.
         for beside in [(row + 1) % rows, (row + rows - 1) % rows] {
-            self.write(beside, ms - STALE_MS, codes);
+            if ms > self.row_ms[beside] && (self.lent[beside] || self.row_ms[beside] < start_ms) {
+                self.write(beside, ms, codes);
+                self.lent[beside] = true;
+            }
         }
         if ms > self.newest_ms {
             (self.newest_ms, self.elevation_deg) = (ms, elevation);
@@ -122,13 +130,11 @@ impl Sweep {
     }
 
     fn write(&mut self, row: usize, ms: i64, codes: &[u8]) {
-        if ms > self.row_ms[row] {
-            self.row_ms[row] = ms;
-            // Unfolded again once the chunks at hand are in.
-            self.folds.clear();
-            let at = row * self.format.gates;
-            self.codes[at..at + self.format.gates].copy_from_slice(codes);
-        }
+        self.row_ms[row] = ms;
+        // Unfolded again once the chunks at hand are in.
+        self.folds.clear();
+        let at = row * self.format.gates;
+        self.codes[at..at + self.format.gates].copy_from_slice(codes);
     }
 
     /// Fits a wind to the velocities between 1 and 6 km up. Without echoes on enough sides of the
@@ -198,8 +204,7 @@ impl Sweep {
         (bearing / 360.0 * self.format.rows as f64) as usize % self.format.rows
     }
 
-    /// When a row was scanned, in Unix milliseconds; 0 before its first radial. One that borrowed
-    /// the radial beside it reads a little early.
+    /// When a row was scanned, in Unix milliseconds; 0 before its first radial.
     pub fn row_ms(&self, row: usize) -> i64 {
         self.row_ms[row]
     }
@@ -207,7 +212,7 @@ impl Sweep {
     /// Whether a row belongs to a scan that began at `start_ms`, rather than being left from the
     /// one before.
     pub fn scanned_since(&self, row: usize, start_ms: i64) -> bool {
-        self.row_ms[row] >= start_ms - STALE_MS
+        self.row_ms[row] >= start_ms
     }
 
     fn height_at_slant_m(&self, r: f64) -> f64 {
@@ -361,14 +366,14 @@ impl Builder {
         for (moment, block) in blocks {
             let Some(block) = block.map(|b| b.inner()) else { continue };
             let Some(format) = format(block, header.azimuth_resolution_spacing_degrees(), moment, nyquist) else { continue };
-            let sweep = self.sweep(index, ms, moment, format);
+            let (sweep, start_ms) = self.sweep(index, ms, moment, format);
             let codes = codes(block, &format);
-            sweep.insert(header.azimuth_angle_degrees(), header.elevation_angle_degrees(), ms, &codes);
+            sweep.insert(header.azimuth_angle_degrees(), header.elevation_angle_degrees(), ms, start_ms, &codes);
         }
     }
 
-    /// The sweep a radial belongs to, started if this is its first.
-    fn sweep(&mut self, pass: usize, ms: i64, moment: Moment, format: Format) -> &mut Sweep {
+    /// The sweep a radial belongs to, started if this is its first, and when its pass began.
+    fn sweep(&mut self, pass: usize, ms: i64, moment: Moment, format: Format) -> (&mut Sweep, i64) {
         let (id, tilt) = ((self.volume, pass as u8), self.passes[pass].tilt);
         if !self.changed.contains(&id) {
             self.changed.push(id);
@@ -385,7 +390,7 @@ impl Builder {
         if slot.as_ref().is_none_or(|s| s.format != format) {
             *slot = Some(Arc::new(Sweep::new(moment, format)));
         }
-        Arc::make_mut(slot.as_mut().expect("just filled"))
+        (Arc::make_mut(slot.as_mut().expect("just filled")), scan.start_ms)
     }
 }
 
@@ -445,8 +450,8 @@ mod tests {
     #[test]
     fn newer_radials_win_whatever_order_chunks_arrive_in() {
         let mut s = sweep();
-        s.insert(90.1, 0.5, 200_000, &[150; 4]);
-        s.insert(90.1, 0.5, 100_000, &[50; 4]);
+        s.insert(90.1, 0.5, 200_000, 200_000, &[150; 4]);
+        s.insert(90.1, 0.5, 100_000, 100_000, &[50; 4]);
         let bearing = 90.1;
         assert_eq!(s.sample(2380.0, bearing, true), Some((150.0 - 66.0) / 2.0));
         assert_eq!(s.newest_ms, 200_000);
@@ -455,17 +460,33 @@ mod tests {
     #[test]
     fn a_neighbour_fills_a_gap_but_never_replaces_a_fresh_radial() {
         let mut s = sweep();
-        s.insert(10.2, 0.5, 100_000, &[100; 4]);
+        s.insert(10.2, 0.5, 100_000, 100_000, &[100; 4]);
         assert_eq!(s.sample(2380.0, 10.7, true), Some(17.0), "the empty row beside it borrows the radial");
-        s.insert(10.7, 0.5, 100_040, &[120; 4]);
+        s.insert(10.7, 0.5, 100_040, 100_000, &[120; 4]);
         assert_eq!(s.sample(2380.0, 10.7, true), Some(27.0));
         assert_eq!(s.sample(2380.0, 10.2, true), Some(17.0));
     }
 
     #[test]
+    fn the_end_of_a_slow_pass_leaves_its_first_radial_alone() {
+        let mut s = sweep();
+        // A radar looking for faint echoes takes over a minute to go round, and comes back in a few.
+        let round = |s: &mut Sweep, start_ms: i64, code: u8| {
+            for (azimuth, after_ms, code) in [(10.2, 0, code), (10.7, 100, code + 2), (9.7, 71_000, code + 4)] {
+                s.insert(azimuth, 0.5, start_ms + after_ms, start_ms, &[code; 4]);
+            }
+        };
+        let seen = |s: &Sweep| [10.2, 10.7, 11.2, 9.7, 9.2].map(|bearing| s.sample(2380.0, bearing, true));
+        round(&mut s, 1_000_000, 100);
+        assert_eq!(seen(&s), [17.0, 18.0, 18.0, 19.0, 19.0].map(Some));
+        round(&mut s, 1_075_000, 140);
+        assert_eq!(seen(&s), [37.0, 38.0, 38.0, 39.0, 39.0].map(Some), "the next pass replaces every row, lent ones too");
+    }
+
+    #[test]
     fn codes_below_threshold_and_out_of_range_are_not_echoes() {
         let mut s = sweep();
-        s.insert(0.1, 0.5, 1_000_000, &[0, 1, 2, 3]);
+        s.insert(0.1, 0.5, 1_000_000, 1_000_000, &[0, 1, 2, 3]);
         assert_eq!(s.sample(2125.0, 0.1, true), None);
         assert_eq!(s.sample(2375.0, 0.1, true), None);
         assert_eq!(s.sample(2625.0, 0.1, true), Some(-32.0));
