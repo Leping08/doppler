@@ -713,7 +713,7 @@ mod tests {
 
     fn picture(field: Field, run: Run, hour: u16) -> Arc<Picture> {
         let grid = Grid::lat_lon(2, 2, [30.0, -100.0], [31.0, -99.0], false).unwrap();
-        Arc::new(Picture { field, run, hour, grid, codes: vec![1; 4], bearings: Vec::new() })
+        Arc::new(Picture::new(field, run, hour, grid, vec![1; 4], Vec::new()))
     }
 
     fn forecast(runs: Vec<Listed>) -> Forecast {

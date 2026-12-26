@@ -3,6 +3,7 @@
 use super::field::{DRY_RATE, Field, Kind};
 use super::grib::Message;
 use super::grid::Grid;
+use super::isobars::Isobars;
 use super::{HOUR_MS, Part, Run};
 use crate::geo::Point;
 use crate::net::Result;
@@ -17,6 +18,8 @@ pub struct Picture {
     pub codes: Vec<u16>,
     /// Where the wind blows from, clockwise from true north in 256ths of a turn. Empty for other fields.
     pub bearings: Vec<u8>,
+    /// What goes over pressure, and nothing else.
+    pub isobars: Option<Isobars>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,7 +122,7 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
     };
     let kind = |i: usize| kinds.get(i).and_then(|code| Kind::ALL.get(code.checked_sub(1)? as usize)).copied();
     let codes = values.into_iter().enumerate().map(|(i, value)| field.code(value, kind(i))).collect();
-    Ok(Picture { field, run, hour, grid, codes, bearings })
+    Ok(Picture::new(field, run, hour, grid, codes, bearings))
 }
 
 /// How much water falls each hour and how much of it is snow, from totals up to the hour. If they started before the step
@@ -190,7 +193,8 @@ fn rate(run: Run, hour: u16, pieces: impl Iterator<Item = Result<(Part, Message)
         });
         Field::Rate.code(rate, Some(kind))
     };
-    Ok(Picture { field: Field::Rate, run, hour, grid, codes: water.into_iter().zip(snow).enumerate().map(code).collect(), bearings: Vec::new() })
+    let codes = water.into_iter().zip(snow).enumerate().map(code).collect();
+    Ok(Picture::new(Field::Rate, run, hour, grid, codes, Vec::new()))
 }
 
 /// Where the wind blows from in every cell, turned to true north if it follows the grid.
@@ -212,6 +216,12 @@ fn bearing(degrees: f64) -> u8 {
 }
 
 impl Picture {
+    /// Works out everything that's drawn from it, so call this off the main thread.
+    pub(super) fn new(field: Field, run: Run, hour: u16, grid: Grid, codes: Vec<u16>, bearings: Vec<u8>) -> Self {
+        let isobars = (field == Field::Pressure).then(|| Isobars::find(&grid, &codes));
+        Self { field, run, hour, grid, codes, bearings, isobars }
+    }
+
     /// When it's for, in Unix milliseconds.
     pub fn valid_ms(&self) -> i64 {
         self.run.at(self.hour)
@@ -267,12 +277,13 @@ impl Picture {
             }
             field.code(value, field.has_kinds().then_some(kind))
         });
-        Self { field, run, hour, grid, codes: codes.collect(), bearings }
+        let codes = codes.collect();
+        Self::new(field, run, hour, grid, codes, bearings)
     }
 
     /// The memory it takes.
     pub fn bytes(&self) -> usize {
-        self.codes.len() * 2 + self.bearings.len()
+        self.codes.len() * 2 + self.bearings.len() + self.isobars.as_ref().map_or(0, Isobars::bytes)
     }
 }
 

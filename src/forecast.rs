@@ -23,6 +23,7 @@
 //! - **Credit** goes in [`Model::credit`] if the licence asks for one.
 //! - **What falls** colours simulated radar. A model that says gives each kind as a [`Part::Falling`].
 //!   Where two apply it's a mix. Without any, every echo looks like rain, which a note should mention.
+//! - **Pressure** needs nothing more: its lines, highs and lows are worked out in `isobars.rs`.
 //! - **Look at it** with `--scene forecast-live`, and scenes like it in `ui.rs`, which wait for a model's own files. Set its
 //!   numbers against another decoder's too, such as `eccodes`.
 //! - **Finer files** that come out later than the rest are the same run with [`Run::fine`] set. Say when they're usually out
@@ -43,6 +44,7 @@ mod gfs;
 mod grib;
 pub mod grid;
 mod hrrr;
+pub mod isobars;
 mod nbm;
 mod noaa;
 pub mod picture;

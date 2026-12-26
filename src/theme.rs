@@ -203,6 +203,15 @@ impl Theme {
         self.pick(Color::srgb(0x000000).alpha(0.38), Color::srgb(0x0b1424).alpha(0.16))
     }
 
+    /// A high's mark, and a low's. Their letters say it without the colour.
+    pub fn high(self) -> Color {
+        Color::srgb(self.pick(0xbfd8ff, 0x123c9c))
+    }
+
+    pub fn low(self) -> Color {
+        Color::srgb(self.pick(0xffc4bd, 0xa11212))
+    }
+
     // ---- the map
 
     pub fn water(self) -> Color {

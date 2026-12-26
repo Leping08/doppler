@@ -3,6 +3,7 @@
 use super::*;
 use crate::forecast::field::{COLORS, Field};
 use crate::forecast::grid::Shape;
+use crate::forecast::isobars::{self, MISSING};
 use crate::forecast::picture::Picture;
 
 #[repr(C)]
@@ -18,7 +19,7 @@ struct GridView {
     grid: [f32; 4],
     more: [f32; 4],
     stripes: [f32; 2],
-    isobars: [f32; 2],
+    lines: [f32; 2],
     arrows: [f32; 4],
     ink: [f32; 4],
 }
@@ -30,6 +31,7 @@ const SMOOTH: u32 = 4;
 const MANY: u32 = 8;
 const ARROWS: u32 = 16;
 const ISOBARS: u32 = 32;
+const FREEZING: u32 = 64;
 
 struct Uploaded {
     picture: Arc<Picture>,
@@ -53,7 +55,7 @@ impl Forecasts {
             ty: BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false },
             count: None,
         };
-        let entries = [texture(0, TextureSampleType::Uint), texture(1, TextureSampleType::Float { filterable: false }), texture(2, TextureSampleType::Uint)];
+        let entries = [texture(0, TextureSampleType::Uint), texture(1, TextureSampleType::Float { filterable: false }), texture(2, TextureSampleType::Uint), texture(3, TextureSampleType::Float { filterable: false })];
         Self {
             module: device.create_shader_module(ShaderModuleDescriptor { label: Some("forecast"), source }),
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("forecast"), entries: &entries }),
@@ -91,8 +93,12 @@ impl Forecasts {
             [] => texture(device, queue, TextureFormat::R8Uint, [1, 1], &[0]),
             bearings => texture(device, queue, TextureFormat::R8Uint, size, bearings),
         };
-        let views = [&codes, &colors, &bearings];
-        let entries: [BindGroupEntry<'_>; 3] = std::array::from_fn(|i| BindGroupEntry { binding: i as u32, resource: BindingResource::TextureView(views[i]) });
+        let smoothed = match &picture.isobars {
+            None => texture(device, queue, TextureFormat::R32Float, [1, 1], cast_slice(&[MISSING])),
+            Some(isobars) => texture(device, queue, TextureFormat::R32Float, [isobars.cols, isobars.rows], cast_slice(&isobars.smooth)),
+        };
+        let views = [&codes, &colors, &bearings, &smoothed];
+        let entries: [BindGroupEntry<'_>; 4] = std::array::from_fn(|i| BindGroupEntry { binding: i as u32, resource: BindingResource::TextureView(views[i]) });
         let group = device.create_bind_group(&BindGroupDescriptor { label: Some("forecast"), layout: &self.layout, entries: &entries });
         self.uploaded.push(Uploaded { picture: picture.clone(), group });
     }
@@ -168,11 +174,15 @@ impl Forecasts {
             let spacing = points.log2().ceil().exp2() * base.scale as f64;
             view.arrows = [spacing as f32, along(spacing, center.x), along(spacing, center.y), 0.0];
         }
-        if picture.field == Field::Pressure {
-            const APART: f32 = 4.0;
+        if let Some(isobars) = &picture.isobars {
             flags |= ISOBARS;
+            view.lines = [isobars::finer(scene.camera.zoom).iter().sum(), isobars.every as f32];
+        }
+        if picture.field == Field::Temperature {
+            flags |= FREEZING;
             let (least, most) = picture.field.ends();
-            view.isobars = [(most - least) / APART, least / APART];
+            // Over mountains it's everywhere, so from far out it's fainter.
+            view.lines = [-least / (most - least), if per_pixel > 0.7 { 0.45 } else { 0.8 }];
         }
         view.flags = flags;
         pass.set_pipeline(&self.pipelines[&format]);

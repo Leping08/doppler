@@ -4,6 +4,8 @@
 //! With two models side by side, each half has a header that says whose it is, from which run, and in how much detail. The
 //! bar has what they share.
 
+pub mod marks;
+
 use jiff::{Timestamp, ToSpan, Zoned};
 
 use super::*;

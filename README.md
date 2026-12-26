@@ -84,9 +84,13 @@ left.
 - Two models side by side always show the same field at the same time, and each half names its model, run and cell size.
   The timeline has only the hours both have, until one of them ends. Rain and snow add up from the start of a run, so
   those come from the newest runs that started together. Two models that agree can still both be wrong.
-- `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind and a line
-  every 4 millibars of pressure. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar. Over it,
-  warnings are outlines of those in effect now: no forecast says where there will be warnings.
+- `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
+  line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Smoothing rounds off the
+  cells and never goes past the values around it. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar.
+  Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
+- `forecast/isobars.rs` finds the highs and lows and where to write the lines' values, once for each picture. It works from
+  a smoothed copy, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
+  pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
 - `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
   four times a day. `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
