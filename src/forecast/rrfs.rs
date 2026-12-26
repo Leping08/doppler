@@ -14,6 +14,13 @@ const QUARTERS: &str = "subh.f";
 /// The last of a run's files come about 110 minutes after it starts, or 220 for a long run.
 const READY_MINUTES: [i64; 2] = [115, 230];
 
+/// It has dust in the air too. Smoke is what its lists call dry organic matter, of which it has no other kind.
+const NAMES: noaa::Names = noaa::Names {
+    radar_level: "entire atmosphere (considered as a single layer)",
+    pressure: "MSLET",
+    smoke: "aerosol=Particulate organic matter dry:aerosol_size <2.5e-06",
+};
+
 impl Rrfs {
     /// The runs that go on to 84 hours. The rest stop at 18.
     fn is_long(run: Run) -> bool {
@@ -72,9 +79,9 @@ impl Model for Rrfs {
         noaa::QUARTER_HOURS
     }
 
-    /// Between hours it has no storm energy, and rotation only for the moment itself.
+    /// Between hours it has no storm energy or smoke, and rotation only for the moment itself.
     fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
-        lead.is_whole() || !matches!(field, Field::Cape | Field::Helicity)
+        lead.is_whole() || !matches!(field, Field::Cape | Field::Helicity | Field::Smoke | Field::SmokeOverhead)
     }
 
     fn ready_minutes(&self, run: Run) -> i64 {
@@ -107,7 +114,7 @@ impl Model for Rrfs {
     }
 
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
-        noaa::storm_field(contents, run, lead, field, "entire atmosphere (considered as a single layer)", "MSLET")
+        noaa::storm_field(contents, run, lead, field, &NAMES)
     }
 }
 
@@ -132,6 +139,9 @@ mod tests {
 0:75936184:d=2026122612:HGT:500 mb:18 hour fcst:
 74:77404881:d=2026122612:TMP:2 m above ground:18 hour fcst:
 76:80536264:d=2026122612:DPT:2 m above ground:18 hour fcst:
+83:90050031:d=2026122612:MASSDEN:8 m above ground:18 hour fcst:aerosol=Particulate organic matter dry:aerosol_size <2.5e-06:
+84:90550513:d=2026122612:MASSDEN:8 m above ground:18 hour fcst:aerosol=Dust dry:aerosol_size <2.5e-06:
+85:90822277:d=2026122612:MASSDEN:8 m above ground:17-18 hour ave fcst:aerosol=Total aerosol:aerosol_size <2.5e-06
 88:93326407:d=2026122612:UGRD:10 m above ground:18 hour fcst:
 89:95245315:d=2026122612:VGRD:10 m above ground:18 hour fcst:
 97:101861126:d=2026122612:APCP:surface:17-18 hour acc fcst:
@@ -142,6 +152,8 @@ mod tests {
 117:105618506:d=2026122612:CRAIN:surface:18 hour fcst:
 0:127618506:d=2026122612:HGT:500 mb:18 hour fcst:
 140:128888400:d=2026122612:CAPE:surface:18 hour fcst:
+144:130920206:d=2026122612:COLMD:entire atmosphere (considered as a single layer):18 hour fcst:aerosol=Particulate organic matter dry:aerosol_size <2.5e-06:
+145:131416846:d=2026122612:COLMD:entire atmosphere (considered as a single layer):18 hour fcst:aerosol=Dust dry:aerosol_size <2.5e-06:
 ";
 
     #[test]
@@ -152,6 +164,9 @@ mod tests {
         }
         assert_eq!(Rrfs.find(LIST, RUN, Lead::hours(18), Field::Precipitation).unwrap().pieces[0].from, 101965799, "the total, not the past hour's");
         assert!(Rrfs.find(LIST, RUN, Lead::hours(17), Field::Radar).is_err());
+        let smoke = [Field::Smoke, Field::SmokeOverhead].map(|field| Rrfs.find(LIST, RUN, Lead::hours(18), field).unwrap().pieces[0].from);
+        assert_eq!(smoke, [90050031, 130920206], "not the dust");
+        assert!(Rrfs.find(&LIST.replace("Particulate organic matter dry", "Dust dry"), RUN, Lead::hours(18), Field::Smoke).is_err());
     }
 
     #[test]
@@ -161,7 +176,7 @@ mod tests {
         for field in [Field::Precipitation, Field::Snowfall] {
             assert!(Rrfs.has(RUN, Lead::minutes(315), field) && find(field).unwrap().earlier.is_none());
         }
-        for field in [Field::Cape, Field::Helicity] {
+        for field in [Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead] {
             assert!(!Rrfs.has(RUN, Lead::minutes(315), field) && Rrfs.has(RUN, Lead::hours(5), field) && find(field).is_err());
         }
     }

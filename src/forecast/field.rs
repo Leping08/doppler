@@ -32,6 +32,10 @@ pub enum Field {
     Cape,
     /// How hard storms' updrafts turn 2 to 5 km up, in m²/s²: the most since the hour before.
     Helicity,
+    /// Smoke in the air people breathe, 8 m up, in micrograms per cubic metre. Only its fine particles, and only from fires.
+    Smoke,
+    /// All the smoke from the ground to the top of the sky, in milligrams over each square metre.
+    SmokeOverhead,
 }
 
 /// What reaches the ground.
@@ -76,7 +80,7 @@ const STEPS: f32 = (VALUE_BITS - 1) as f32;
 pub const COLORS: usize = 4096;
 
 impl Field {
-    pub const ALL: [Field; 11] = [
+    pub const ALL: [Field; 13] = [
         Field::Radar,
         Field::Rate,
         Field::Precipitation,
@@ -88,6 +92,8 @@ impl Field {
         Field::Pressure,
         Field::Cape,
         Field::Helicity,
+        Field::Smoke,
+        Field::SmokeOverhead,
     ];
 
     pub fn name(self) -> &'static str {
@@ -103,6 +109,8 @@ impl Field {
             Field::Pressure => "Pressure",
             Field::Cape => "Storm energy",
             Field::Helicity => "Storm rotation",
+            Field::Smoke => "Smoke",
+            Field::SmokeOverhead => "Smoke overhead",
         }
     }
 
@@ -116,6 +124,8 @@ impl Field {
             Field::Gusts => "Gusts",
             Field::Cape => "Energy",
             Field::Helicity => "Rotation",
+            Field::Smoke => "Smoke",
+            Field::SmokeOverhead => "Sky smoke",
             other => other.name(),
         }
     }
@@ -134,6 +144,8 @@ impl Field {
             Field::Pressure => "At sea level",
             Field::Cape => "Fuel for storms",
             Field::Helicity => "In storms\u{2019} updrafts",
+            Field::Smoke => "In the air near the ground",
+            Field::SmokeOverhead => "From here to the top of the sky",
         }
     }
 
@@ -158,6 +170,9 @@ impl Field {
             Field::Pressure => (850.0, 1100.0, None),
             Field::Cape => (0.0, 10_000.0, None),
             Field::Helicity => (0.0, 1500.0, None),
+            // Beside a large fire there can be a thousand times what's unhealthy.
+            Field::Smoke => (0.0, 20_000.0, Some(5.0)),
+            Field::SmokeOverhead => (0.0, 20_000.0, Some(10.0)),
         };
         Scale { least, most, knee }
     }
@@ -307,6 +322,31 @@ impl Field {
                 (250.0, [150, 34, 112, 255]),
                 (400.0, [242, 206, 242, 255]),
             ],
+            // Tan to brown to plum, never as dark as the dark map, and then ash for smoke past all of EPA's steps. None of its greens, yellows and reds,
+            // which would pass for radar here.
+            Field::Smoke => &[
+                (LITTLE_SMOKE, [196, 178, 156, 0]),
+                (4.0, [196, 178, 156, 120]),
+                (9.0, [194, 170, 142, 205]),
+                (20.0, [178, 144, 112, 235]),
+                (35.0, [156, 116, 86, 240]),
+                (55.0, [132, 90, 66, 245]),
+                (125.0, [106, 60, 52, 250]),
+                (225.0, [86, 40, 58, 255]),
+                (500.0, [118, 78, 112, 255]),
+                (1500.0, [194, 172, 194, 255]),
+            ],
+            // Greys with a little violet, so that it's never taken for what's at the ground.
+            Field::SmokeOverhead => &[
+                (LITTLE_OVERHEAD, [170, 164, 184, 0]),
+                (15.0, [170, 164, 184, 120]),
+                (40.0, [152, 143, 172, 210]),
+                (100.0, [124, 112, 150, 240]),
+                (250.0, [102, 86, 134, 250]),
+                (500.0, [82, 64, 118, 255]),
+                (1500.0, [60, 44, 98, 255]),
+                (5000.0, [150, 128, 180, 255]),
+            ],
         }
     }
 
@@ -343,6 +383,8 @@ impl Field {
             Field::Pressure => (970.0, 1050.0),
             Field::Cape => (0.0, 6000.0),
             Field::Helicity => (0.0, 300.0),
+            Field::Smoke => (0.0, 500.0),
+            Field::SmokeOverhead => (0.0, 2000.0),
         })
     }
 
@@ -372,6 +414,13 @@ impl Field {
             let per = if units.is_metric() { 1.0 } else { MM_PER_INCH };
             return marks.iter().map(|mark| ((mark * per) as f32, mark.to_string())).collect();
         }
+        let whole = |marks: &[f32]| marks.iter().map(|mark| (*mark, mark.to_string())).collect();
+        match self {
+            // Where EPA's steps begin, to the nearest one.
+            Field::Smoke => return whole(&[9.0, 35.0, 55.0, 125.0, 225.0]),
+            Field::SmokeOverhead => return whole(&[10.0, 50.0, 200.0, 500.0, 1000.0]),
+            _ => {}
+        }
         let Some((lo, hi)) = self.legend() else { return Vec::new() };
         let shown = |value: f32| match self {
             Field::Temperature | Field::DewPoint => units.temperature_number(value as f64),
@@ -399,6 +448,8 @@ impl Field {
             Field::Pressure => format!("{value:.0} mb"),
             Field::Cape => format!("{} J/kg", crate::units::thousands((value / 10.0).round() as i64 * 10)),
             Field::Helicity => format!("{value:.0} m\u{b2}/s\u{b2}"),
+            Field::Smoke => format!("{} \u{b5}g/m\u{b3}", smoke_number(value)),
+            Field::SmokeOverhead => format!("{} mg/m\u{b2}", smoke_number(value)),
         }
     }
 }
@@ -424,6 +475,33 @@ const MIX_ECHO: &[Stop] = &[
     (48.0, [120, 26, 106, 255]),
     (60.0, [78, 14, 72, 255]),
 ];
+
+/// Less smoke than this isn't worth a word, near the ground and overhead. The models have a trace of it nearly everywhere.
+pub const LITTLE_SMOKE: f32 = 1.0;
+pub const LITTLE_OVERHEAD: f32 = 5.0;
+
+/// To a tenth while that says something.
+fn smoke_number(value: f64) -> String {
+    if value < 9.95 { format!("{value:.1}") } else { crate::units::thousands(value.round() as i64) }
+}
+
+/// Where each of EPA's categories for fine particles begins, in micrograms per cubic metre, and its name: Table 2 in 40 CFR part
+/// 58, appendix G, as it has been since May 2024. They're for an average over 24 hours, and for particles of every kind.
+const EPA_STEPS: [(f64, &str); 6] = [
+    (0.0, "Good"),
+    (9.1, "Moderate"),
+    (35.5, "Unhealthy for sensitive groups"),
+    (55.5, "Unhealthy"),
+    (125.5, "Very unhealthy"),
+    (225.5, "Hazardous"),
+];
+
+/// What EPA would call a 24-hour average of this much. It drops all but the first decimal before looking it up.
+pub fn epa_category(micrograms: f32) -> &'static str {
+    // A hair more, since a tenth has no exact form.
+    let tenths = (micrograms as f64 * 10.0 + 1e-4).floor() / 10.0;
+    EPA_STEPS[EPA_STEPS.partition_point(|step| step.0 <= tenths).saturating_sub(1)].1
+}
 
 /// Less than this many millimetres an hour is dry. ECMWF's totals are rounded to steps of up to half a millimetre, so
 /// what fell in six hours can't be told more finely.
@@ -518,6 +596,9 @@ mod tests {
             (Field::Pressure, 1013.2, 0.02),
             (Field::Cape, 2500.0, 1.0),
             (Field::Helicity, 75.0, 0.1),
+            (Field::Smoke, 9.0, 0.01),
+            (Field::Smoke, 5219.0, 4.0),
+            (Field::SmokeOverhead, 120.0, 0.1),
         ];
         for (field, value, close) in known {
             for kind in [None, Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix)] {
@@ -539,7 +620,7 @@ mod tests {
 
     #[test]
     fn what_a_model_leaves_out_and_calm_dry_weather_let_the_map_through() {
-        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0)] {
+        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0), (Field::Smoke, 0.5), (Field::SmokeOverhead, 3.0)] {
             for kind in [None, Some(Kind::Snow), Some(Kind::Mix)] {
                 assert_eq!(field.color(value, kind)[3], 0, "{field:?}");
             }
@@ -571,6 +652,57 @@ mod tests {
     }
 
     #[test]
+    fn smoke_never_passes_for_radar_or_rain() {
+        let apart = |a: [u8; 4], b: [u8; 4]| a[..3].iter().zip(&b[..3]).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>();
+        for field in [Field::Smoke, Field::SmokeOverhead] {
+            for step in 0..200 {
+                let value = field.on_legend(step as f32 / 100.0);
+                let smoke = field.color(value, None);
+                if smoke[3] < 100 {
+                    continue;
+                }
+                let echoes = (18..75).map(|dbz| Product::Reflectivity.color(dbz as f32));
+                let kinds = [Kind::Snow, Kind::Mix];
+                let others = kinds.iter().flat_map(|kind| (18..45).map(|dbz| Field::Radar.color(dbz as f32, Some(*kind))));
+                let (nearest, color) = echoes.chain(others).map(|echo| (apart(smoke, echo), echo)).min().unwrap();
+                assert!(nearest > 40, "{field:?} {value}: {smoke:?} is {nearest} from {color:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_step_of_smoke_looks_unlike_the_next_whatever_colours_the_eye_can_tell_apart() {
+        // The middle of each of EPA's categories, and then ten times past the last.
+        let steps = [4.5, 22.0, 45.0, 90.0, 175.0, 400.0, 4000.0];
+        for (eye, cones) in EYES.iter().enumerate() {
+            for pair in steps.windows(2) {
+                let apart = look_apart(Field::Smoke, pair[0], pair[1], cones);
+                assert!(apart > 0.06 || pair[0] < 9.0, "{pair:?} for eye {eye}: {apart:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn smoke_is_called_what_epa_calls_a_day_of_it() {
+        let known = [
+            (0.0, "Good"),
+            (9.09, "Good"),
+            (9.1, "Moderate"),
+            (35.49, "Moderate"),
+            (35.5, "Unhealthy for sensitive groups"),
+            (55.5, "Unhealthy"),
+            (125.4, "Unhealthy"),
+            (125.5, "Very unhealthy"),
+            (225.5, "Hazardous"),
+            (20_000.0, "Hazardous"),
+        ];
+        for (micrograms, name) in known {
+            assert_eq!(epa_category(micrograms), name, "{micrograms}");
+        }
+        assert_eq!([3.21, 42.4, 5219.0].map(|value| Field::Smoke.format(value, Units::default())), ["3.2 \u{b5}g/m\u{b3}", "42 \u{b5}g/m\u{b3}", "5,219 \u{b5}g/m\u{b3}"]);
+    }
+
+    #[test]
     fn the_table_holds_the_scales_colours() {
         let table = Field::Radar.table();
         assert_eq!(table.len(), COLORS * 4);
@@ -587,14 +719,24 @@ mod tests {
         [0.210_454 * l + 0.793_618 * m - 0.004_072 * s, 1.977_998 * l - 2.428_592 * m + 0.450_594 * s, 0.025_904 * l + 0.782_772 * m - 0.808_676 * s]
     }
 
+    // As everyone else sees them, then without green cones and without red ones, by Machado's figures.
+    const EYES: [[[f64; 3]; 3]; 3] = [
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[0.367_322, 0.860_646, -0.227_968], [0.280_085, 0.672_501, 0.047_413], [-0.011_820, 0.042_940, 0.968_881]],
+        [[0.152_286, 1.052_583, -0.204_868], [0.114_503, 0.786_281, 0.099_216], [-0.003_882, -0.048_116, 1.051_998]],
+    ];
+
+    /// How far apart two values' colours look to one of [`EYES`]. About 0.02 can just be told apart.
+    fn look_apart(field: Field, a: f32, b: f32, cones: &[[f64; 3]; 3]) -> f64 {
+        let [a, b] = [a, b].map(|value| {
+            let linear = [0, 1, 2].map(|i| (field.color(value, None)[i] as f64 / 255.0).powf(2.2));
+            looks(cones.map(|row| (0..3).map(|i| row[i] * linear[i]).sum::<f64>().max(0.0)))
+        });
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+    }
+
     #[test]
     fn small_changes_show_whatever_colours_the_eye_can_tell_apart() {
-        // As everyone else sees them, then without green cones and without red ones, by Machado's figures.
-        const EYES: [[[f64; 3]; 3]; 3] = [
-            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            [[0.367_322, 0.860_646, -0.227_968], [0.280_085, 0.672_501, 0.047_413], [-0.011_820, 0.042_940, 0.968_881]],
-            [[0.152_286, 1.052_583, -0.204_868], [0.114_503, 0.786_281, 0.099_216], [-0.003_882, -0.048_116, 1.051_998]],
-        ];
         // Each field's everyday values, and a change that should show: 2.5 degrees Fahrenheit, 2 hPa, or 3 mph.
         let fields = [
             (Field::Temperature, -30.0, 42.0, 1.39),
@@ -605,16 +747,9 @@ mod tests {
         ];
         for (field, from, to, change) in fields {
             for (eye, cones) in EYES.iter().enumerate() {
-                let seen = |value: f32| {
-                    let linear = [0, 1, 2].map(|i| (field.color(value, None)[i] as f64 / 255.0).powf(2.2));
-                    looks(cones.map(|row| (0..3).map(|i| row[i] * linear[i]).sum::<f64>().max(0.0)))
-                };
                 let count = ((to - from) / change * 4.0) as usize;
-                let steps: Vec<f64> = (0..count).map(|i| from + i as f32 * change / 4.0).map(|value| {
-                    let (a, b) = (seen(value), seen(value + change));
-                    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
-                }).collect();
-                // About 0.02 can just be told apart. Where lightness turns round, some eyes have less to go by.
+                let steps: Vec<f64> = (0..count).map(|i| from + i as f32 * change / 4.0).map(|value| look_apart(field, value, value + change, cones)).collect();
+                // Where lightness turns round, some eyes have less to go by.
                 let plain = steps.iter().filter(|step| **step >= 0.02).count() as f64 / count as f64;
                 let least = steps.iter().copied().fold(f64::MAX, f64::min);
                 assert!(plain > 0.9 && (eye > 0 || least > 0.008), "{field:?} for eye {eye}: {plain:.2} of steps show, the least by {least:.3}");

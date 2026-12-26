@@ -15,6 +15,8 @@ pub const AS_IS: Part = Part::Value(|value| value);
 pub const CELSIUS: Part = Part::Value(|kelvin| kelvin - 273.15);
 pub const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
 pub const MILLIMETRES: Part = Part::Value(|metres| metres * 1000.0);
+const MICROGRAMS: Part = Part::Value(|kilograms| kilograms * 1e9);
+const MILLIGRAMS: Part = Part::Value(|kilograms| kilograms * 1e6);
 
 /// A field's name, level and time as a list has them, and what it's for.
 pub type Wanted<'a> = (&'a str, &'a str, Time<'a>, Part);
@@ -32,38 +34,54 @@ pub fn falling(at: Time<'_>) -> [Wanted<'_>; 4] {
 /// What the two models that work out single storms have, HRRR and RRFS.
 pub const STORM_FIELDS: &[Field] = {
     use Field::*;
-    &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity]
+    &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity, Smoke, SmokeOverhead]
 };
+
+/// How one of the two names what the other names differently.
+pub struct Names {
+    pub radar_level: &'static str,
+    pub pressure: &'static str,
+    /// What sets smoke apart from other things in the air, if there are any.
+    pub smoke: &'static str,
+}
 
 /// How far ahead the two have files for every 15 minutes, in hours.
 pub const QUARTER_HOURS: u16 = 18;
 
-/// Finds one of [`STORM_FIELDS`]. The two differ only in how they name the radar's level and the pressure.
-pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, radar_level: &str, pressure: &str) -> Result<Found> {
+/// Finds one of [`STORM_FIELDS`].
+pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, names: &Names) -> Result<Found> {
     let now = Time::At(lead);
     let (total, past_hour) = (Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, Time::Over { from: Lead::hours(lead.in_hours().saturating_sub(1)), to: lead, what: "max" });
     let wanted = match field {
         // Simulated radar shows where rain and snow are in more detail.
         Field::Rate => return Err("this model has simulated radar instead".into()),
-        Field::Radar => &[&[("REFC", radar_level, now, AS_IS)][..], &falling(now)].concat(),
+        Field::Radar => &[&[("REFC", names.radar_level, now, AS_IS)][..], &falling(now)].concat(),
         Field::Precipitation => &[("APCP", GROUND, total, AS_IS)][..],
         Field::Snowfall => &[("ASNOW", GROUND, total, MILLIMETRES)],
         Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
         Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
         Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
         Field::Gusts => &[("GUST", GROUND, now, AS_IS)],
-        Field::Pressure => &[(pressure, "mean sea level", now, HECTOPASCALS)],
+        Field::Pressure => &[(names.pressure, "mean sea level", now, HECTOPASCALS)],
         Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
         Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, AS_IS)],
+        Field::Smoke => &[("MASSDEN", "8 m above ground", now, MICROGRAMS)],
+        Field::SmokeOverhead => &[("COLMD", "entire atmosphere (considered as a single layer)", now, MILLIGRAMS)],
     };
-    Ok(Found { pieces: pieces(contents, run, wanted)?, earlier: None })
+    let of = if matches!(field, Field::Smoke | Field::SmokeOverhead) { names.smoke } else { "" };
+    Ok(Found { pieces: pieces_of(contents, run, wanted, of)?, earlier: None })
 }
 
 /// Where each of these lies, from a list of contents.
 pub fn pieces(contents: &str, run: Run, wanted: &[Wanted<'_>]) -> Result<Vec<Piece>> {
+    pieces_of(contents, run, wanted, "")
+}
+
+/// The same for lines that end in these words, which say what the values are of.
+fn pieces_of(contents: &str, run: Run, wanted: &[Wanted<'_>], of: &str) -> Result<Vec<Piece>> {
     let lines = lines(contents, run)?;
     let find = |(name, level, time, part): &Wanted<'_>| {
-        let line = lines.iter().find(|line| line.is(name, level, *time)).ok_or_else(|| format!("no {name} for {time:?}"))?;
+        let line = lines.iter().find(|line| line.is(name, level, *time, of)).ok_or_else(|| format!("no {name} for {time:?}"))?;
         Ok(line.piece(*part))
     };
     wanted.iter().map(find).collect()
@@ -78,8 +96,9 @@ pub struct Line<'a> {
     name: &'a str,
     level: &'a str,
     time: Time<'a>,
-    /// It's a chance, a spread or one of a range of outcomes, rather than the forecast itself.
-    is_odds: bool,
+    /// What more there is to say of it, such as which aerosol it's for. Or it's a chance, a spread or one of a range of outcomes,
+    /// rather than the forecast itself.
+    more: &'a str,
 }
 
 /// When a line's values are for.
@@ -93,8 +112,8 @@ pub enum Time<'a> {
 }
 
 impl Line<'_> {
-    fn is(&self, name: &str, level: &str, time: Time<'_>) -> bool {
-        !self.is_odds && (self.name, self.level, self.time) == (name, level, time)
+    fn is(&self, name: &str, level: &str, time: Time<'_>, more: &str) -> bool {
+        (self.name, self.level, self.time, self.more) == (name, level, time, more)
     }
 
     fn piece(&self, part: Part) -> Piece {
@@ -111,7 +130,7 @@ fn lines(contents: &str, run: Run) -> Result<Vec<Line<'_>>> {
     let date = run.stamp("d=%Y%m%d%H");
     let mut lines: Vec<Line<'_>> = Vec::new();
     for text in contents.lines() {
-        let mut parts = text.split(':');
+        let mut parts = text.splitn(7, ':');
         let mut next = || parts.next().ok_or(DAMAGED);
         let (_, from, when, name, level, time) = (next()?, next()?.parse::<u64>()?, next()?, next()?, next()?, next()?);
         if when != date {
@@ -125,8 +144,8 @@ fn lines(contents: &str, run: Run) -> Result<Vec<Line<'_>>> {
         for before in lines.iter_mut().rev().take_while(|line| line.to.is_none() && line.from != from) {
             before.to = Some(from);
         }
-        let is_odds = parts.any(|more| !more.is_empty());
-        lines.push(Line { from, to: None, nth, name, level, time: read_time(time), is_odds });
+        let more = parts.next().unwrap_or_default().trim_matches(':');
+        lines.push(Line { from, to: None, nth, name, level, time: read_time(time), more });
     }
     if lines.is_empty() || lines.iter().any(|line| line.to.is_some_and(|to| to - line.from > MOST_BYTES)) { Err(DAMAGED.into()) } else { Ok(lines) }
 }

@@ -1191,7 +1191,7 @@ mod tests {
         let mut f = forecast(vec![quarters(0, 2, 4)]);
         assert_eq!(minutes(&f), [15, 30, 45, 60, 75, 90, 105, 120, 180, 240]);
         f.at = Some(NOON + 75 * 60_000);
-        for field in [Field::Cape, Field::Helicity, Field::Pressure, Field::Snowfall] {
+        for field in [Field::Cape, Field::Helicity, Field::Pressure, Field::Snowfall, Field::Smoke] {
             f.chosen = field;
             assert_eq!(minutes(&f), [60, 120, 180, 240], "{field:?}");
             assert_eq!(hour_shown(&f, NOON), 1);

@@ -172,7 +172,7 @@ impl Model for Gfs {
             // Not PRMSL, which over high, cold ground makes highs of 1050 that aren't there.
             Field::Pressure => &[("MSLET", "mean sea level", now, noaa::HECTOPASCALS)],
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
-            Field::Rate | Field::Helicity => return Err(format!("GFS has no {}", field.name()).into()),
+            Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead => return Err(format!("GFS has no {}", field.name()).into()),
         };
         Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
     }

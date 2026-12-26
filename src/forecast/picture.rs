@@ -290,6 +290,14 @@ impl Picture {
                     2600.0 * (-(ahead / 4.0).powi(2)).exp() * humid
                 }
                 Field::Helicity => front * 180.0,
+                Field::Smoke | Field::SmokeOverhead => {
+                    // Off to the east from one fire, spreading and thinning, in a little haze.
+                    let (along, high) = (x + 6.0, if field == Field::SmokeOverhead { 1.6 } else { 1.0 });
+                    let across = y + 2.0 - (along * 0.5).sin() * 0.8;
+                    let wide = (0.12 + along.max(0.0) * 0.16) * high;
+                    let plume = if along > 0.0 { (-(across / wide).powi(2)).exp() * (-along / (5.0 * high)).exp() / wide } else { 0.0 };
+                    plume * 160.0 + 9.0 * (-(x / 9.0).powi(2) - (y / 6.0).powi(2)).exp()
+                }
             };
             if field == Field::Wind {
                 // Round the low, against the clock and a little inward.

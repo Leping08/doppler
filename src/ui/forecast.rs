@@ -9,7 +9,7 @@ pub mod marks;
 use jiff::{Timestamp, ToSpan, Zoned};
 
 use super::*;
-use crate::forecast::field::{Field, Kind as Falls, SNOW_BANDS};
+use crate::forecast::field::{Field, Kind as Falls, LITTLE_OVERHEAD, LITTLE_SMOKE, SNOW_BANDS, epa_category};
 use crate::forecast::picture::{Picture, Reading};
 use crate::forecast::view::{Source, Status, Step, along_steps};
 use crate::forecast::{Credit, HOUR_MS, Lead, MODELS, Model, Run};
@@ -409,13 +409,15 @@ fn instead(s: &State) -> Option<String> {
     Some(format!("{} has no {name}", MODELS[model].name()))
 }
 
-/// When a half's total began or which hours its rate averages, whether it lacks the quarter hours that other fields have, and what
+/// When a half's total began or which hours its rate averages, how bad its smoke is, whether it lacks the quarter hours that other fields have, and what
 /// sets its model apart.
 fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
     let field = s.forecast.field();
     let from = s.forecast.step(now.timestamp().as_millisecond()).and_then(|step| s.forecast.source_in(side, &step));
     let since = from.and_then(|from| match field {
         Field::Rate => Some(averaged(s, side, from, now)),
+        Field::Smoke => Some(smoke_words(s, side)),
+        Field::SmokeOverhead => Some("The air at the ground can still be clear".to_owned()),
         _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.ms, now).strftime("%a"), hour_of(&at(from.run.ms, now)))),
         _ => None,
     });
@@ -423,6 +425,15 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
     let is_hourly = from.is_some_and(|from| model.quarters() > 0 && !model.has(from.run, Lead::minutes(15), field));
     let hourly = is_hourly.then(|| "Hourly only".to_owned());
     since.into_iter().chain(hourly).chain(model.note(field).map(str::to_owned)).collect()
+}
+
+/// What EPA would say of the smoke at the pointer, or what the legend's marks are. Its steps are for a day's average of all fine
+/// particles, and this is one moment's smoke, so neither may pass for an air quality reading.
+fn smoke_words(s: &State, side: Side) -> String {
+    match pointed(s, side).flatten().and_then(|reading| says(Field::Smoke, &reading)) {
+        Some(value) => format!("EPA calls 24 hours at this level {}. This is one moment, and smoke alone", epa_category(value).to_lowercase()),
+        None => "Marked where EPA\u{2019}s air quality steps begin. Those are for 24 hours, and this is one moment".to_owned(),
+    }
 }
 
 /// The hours that a rate is the average of, which grow longer further ahead: "Average from 1 PM to 7 PM".
@@ -438,6 +449,8 @@ fn says(field: Field, reading: &Reading) -> Option<f32> {
         Field::Rate => reading.value >= crate::forecast::field::DRY_RATE,
         Field::Precipitation => band(reading.value).is_some(),
         Field::Snowfall => snow_band(reading.value).is_some(),
+        Field::Smoke => reading.value >= LITTLE_SMOKE,
+        Field::SmokeOverhead => reading.value >= LITTLE_OVERHEAD,
         _ => true,
     };
     seen.then_some(reading.value)
@@ -450,6 +463,7 @@ fn value_words(field: Field, reading: &Reading, units: Units) -> String {
         (None, _) => match field {
             Field::Radar => "No echo",
             Field::Snowfall => "No new snow",
+            Field::Smoke | Field::SmokeOverhead => "Little or no smoke",
             _ => "Dry",
         }
         .to_owned(),
@@ -660,6 +674,12 @@ fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
     s.show_example_forecast(model, run, leads, pictures);
     (s.warnings.link, s.warnings.heard_ms) = (Link::Live, Some(now_ms()));
     s.pointer = Some([700.0, 390.0]);
+}
+
+/// Smoke from a made-up fire on the plains, with the pointer in the thick of it.
+pub fn scene_smoke(s: &mut State, field: Field) {
+    scene(s, field);
+    s.pointer = Some([590.0, 450.0]);
 }
 
 pub fn scene_warned(s: &mut State) {
@@ -884,9 +904,23 @@ mod tests {
         assert_eq!(value_words(Field::Radar, &read(42.0, Some(Falls::Snow), None), units), "42 dBZ");
         assert_eq!(value_words(Field::Precipitation, &read(0.0, None, None), units), "Dry");
         assert_eq!(value_words(Field::Snowfall, &read(1.0, None, None), units), "No new snow");
+        assert_eq!(value_words(Field::Smoke, &read(0.4, None, None), units), "Little or no smoke");
+        assert_eq!(value_words(Field::SmokeOverhead, &read(120.0, None, None), units), "120 mg/m\u{b2}");
         assert!(value_words(Field::Wind, &read(10.0, None, Some(315.0)), units).starts_with("NW "));
         assert_eq!(whereabouts(geo::Point::from_lat_lon(-10.0, 100.0)), "10.0\u{b0} S, 100.0\u{b0} E");
         assert!(whereabouts(geo::Point::from_lat_lon(27.95, -82.46)).starts_with("Near "));
+    }
+
+    #[test]
+    fn smoke_is_never_said_to_be_an_air_quality_reading() {
+        let mut s = State::new();
+        scene_smoke(&mut s, Field::Smoke);
+        let said = |s: &State| smoke_words(s, Side::Left);
+        let there = pointed(&s, Side::Left).flatten().unwrap().value;
+        assert!(there > 35.5, "{there}");
+        assert!(said(&s).starts_with(&format!("EPA calls 24 hours at this level {}", epa_category(there).to_lowercase())) && said(&s).contains("one moment"));
+        s.pointer = None;
+        assert!(said(&s).contains("24 hours") && said(&s).contains("one moment"));
     }
 
     #[test]
@@ -915,6 +949,7 @@ mod tests {
         };
         assert_eq!(said("hrrr", Field::Wind), "");
         assert_eq!(said("hrrr", Field::Pressure), "Hourly only");
+        assert!(said("hrrr", Field::Smoke).ends_with("Hourly only") && said("rrfs", Field::Smoke).ends_with("Hourly only"));
         assert_eq!(said("rrfs", Field::Pressure), "");
         assert_eq!(said("rrfs", Field::Helicity), "Hourly only. The strongest in the hour before");
         assert!(!said("gfs", Field::Temperature).contains("Hourly"), "nothing of the GFS's comes more often");

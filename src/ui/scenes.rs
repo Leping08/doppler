@@ -157,6 +157,8 @@ pub const SCENES: &[Scene] = &[
         forecast::scene(s, Field::Snowfall);
         s.layers_open = true;
     }),
+    ("forecast-smoke", |s| forecast::scene_smoke(s, Field::Smoke)),
+    ("forecast-smoke-overhead", |s| forecast::scene_smoke(s, Field::SmokeOverhead)),
     ("forecast-warned", forecast::scene_warned),
     ("forecast-late", forecast::scene_late),
     ("forecast-world", forecast::scene_world),
@@ -176,6 +178,8 @@ pub const SCENES: &[Scene] = &[
     ("forecast-live-rain", |s| forecast::scene_live(s, "hrrr", Field::Precipitation, 16)),
     ("forecast-live-snow", |s| forecast::scene_live(s, "hrrr", Field::Snowfall, 16)),
     ("forecast-live-energy", |s| forecast::scene_live(s, "hrrr", Field::Cape, 7)),
+    ("forecast-live-smoke", |s| forecast::scene_live(s, "hrrr", Field::Smoke, 7)),
+    ("forecast-live-smoke-rrfs", |s| forecast::scene_live(s, "rrfs", Field::Smoke, 7)),
     ("forecast-live-euro", |s| forecast::scene_live(s, "ifs", Field::Rate, 60)),
     ("forecast-live-gfs", |s| forecast::scene_live(s, "gfs", Field::Radar, 60)),
     ("forecast-live-rrfs", |s| forecast::scene_live(s, "rrfs", Field::Radar, 7)),

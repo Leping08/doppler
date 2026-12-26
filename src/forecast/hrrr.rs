@@ -14,6 +14,9 @@ const QUARTERS: &str = "subhf";
 /// The first and last of a run's files come about 50 and 75 minutes after it starts, or 105 for a long run.
 const READY_MINUTES: [i64; 2] = [80, 115];
 
+/// Smoke is all it has in the air, so its lists say no more of it.
+const NAMES: noaa::Names = noaa::Names { radar_level: "entire atmosphere", pressure: "MSLMA", smoke: "" };
+
 impl Hrrr {
     /// The runs that go on to 48 hours. The rest stop at 18.
     fn is_long(run: Run) -> bool {
@@ -71,9 +74,9 @@ impl Model for Hrrr {
         noaa::QUARTER_HOURS
     }
 
-    /// Between hours it has no pressure, storm energy or snowfall, and rotation only for the moment itself.
+    /// Between hours it has no pressure, storm energy, snowfall or smoke, and rotation only for the moment itself.
     fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
-        lead.is_whole() || !matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity)
+        lead.is_whole() || !matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity | Field::Smoke | Field::SmokeOverhead)
     }
 
     fn ready_minutes(&self, run: Run) -> i64 {
@@ -112,7 +115,7 @@ impl Model for Hrrr {
             let fell = [("APCP", noaa::GROUND, noaa::Time::Over { from: before, to: lead, what: "acc" }, noaa::AS_IS)];
             return Ok(Found { pieces: noaa::pieces(contents, run, &fell)?, earlier: (before > Lead::hours(0)).then_some(Earlier::Rest(before)) });
         }
-        noaa::storm_field(contents, run, lead, field, "entire atmosphere", "MSLMA")
+        noaa::storm_field(contents, run, lead, field, &NAMES)
     }
 }
 
@@ -133,6 +136,7 @@ mod tests {
 45:31000000:d=2026122615:MXUPHL:5000-2000 m above ground:5-6 hour max fcst:
 71:52000000:d=2026122615:TMP:2 m above ground:6 hour fcst:
 74:54000000:d=2026122615:DPT:2 m above ground:6 hour fcst:
+76:55000000:d=2026122615:MASSDEN:8 m above ground:6 hour fcst:
 77:56000000:d=2026122615:UGRD:10 m above ground:6 hour fcst:
 78:58000000:d=2026122615:VGRD:10 m above ground:6 hour fcst:
 84:61000000:d=2026122615:APCP:surface:0-6 hour acc fcst:
@@ -143,6 +147,8 @@ mod tests {
 95:65608855:d=2026122615:CFRZR:surface:6 hour fcst:
 96:65612149:d=2026122615:CRAIN:surface:6 hour fcst:
 107:73000000:d=2026122615:CAPE:surface:6 hour fcst:
+111:81501224:d=2026122615:AOTK:entire atmosphere (considered as a single layer):6 hour fcst:
+112:81901891:d=2026122615:COLMD:entire atmosphere (considered as a single layer):6 hour fcst:
 ";
 
     #[test]
@@ -155,7 +161,8 @@ mod tests {
         assert_eq!(places(Field::Radar)[0], (0, Some(555688)));
         assert_eq!(places(Field::Radar)[1..3], [(65612149, Some(73000000)), (65580037, Some(65605511))]);
         assert_eq!(places(Field::Precipitation), [(61000000, Some(63000000))], "the total, not the past hour's");
-        assert_eq!(places(Field::Cape), [(73000000, None)]);
+        assert_eq!((places(Field::Smoke), places(Field::SmokeOverhead)), (vec![(55000000, Some(56000000))], vec![(81901891, None)]));
+        assert_eq!(places(Field::Cape), [(73000000, Some(81501224))]);
         assert!(Hrrr.find(SIX, RUN, Lead::hours(7), Field::Radar).is_err(), "another hour");
         assert!(Hrrr.find(SIX, Run::new(RUN.ms - HOUR_MS), Lead::hours(6), Field::Radar).is_err(), "another run");
     }
@@ -184,7 +191,7 @@ mod tests {
     fn quarters_have_most_fields_and_rain_goes_on_from_the_hour() {
         let find = |minutes, field| Hrrr.find(QUARTERS_LIST, RUN, Lead::minutes(minutes), field);
         let (has, lacks): (Vec<Field>, Vec<Field>) = Hrrr.fields().iter().partition(|field| Hrrr.has(RUN, Lead::minutes(315), **field));
-        assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity]);
+        assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead]);
         assert!(has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field)));
         assert_eq!(find(315, Field::Wind).unwrap().pieces[0].from, 15789498, "at the moment, not lately");
         assert_eq!(find(330, Field::Radar).unwrap_err().to_string().split(" for").next(), Some("no CRAIN"));

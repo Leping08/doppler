@@ -149,13 +149,15 @@ impl<'a> Section<'a> {
 /// The time a field is for, or the period.
 fn period(section: Section<'_>, reference_ms: i64) -> Result<(i64, i64)> {
     // Ensembles' templates have a few more octets before their period's end.
-    let end = match section.u16(7)? {
-        0 | 1 => None,
-        8 => Some(34),
-        11 => Some(37),
+    // Those for smoke and dust first say which, and how fine, in two dozen octets.
+    let (end, more) = match section.u16(7)? {
+        0 | 1 => (None, 0),
+        8 => (Some(34), 0),
+        11 => (Some(37), 0),
+        48 => (None, 24),
         other => return Err(format!("can't read GRIB2 product template 4.{other}").into()),
     };
-    let unit = match section.u8(17)? {
+    let unit = match section.u8(17 + more)? {
         0 => 60_000,
         1 => HOUR_MS,
         2 => 24 * HOUR_MS,
@@ -165,7 +167,7 @@ fn period(section: Section<'_>, reference_ms: i64) -> Result<(i64, i64)> {
         13 => 1000,
         other => return Err(format!("can't read GRIB2 time unit {other}").into()),
     };
-    let from = reference_ms + section.i32(18)? * unit;
+    let from = reference_ms + section.i32(18 + more)? * unit;
     let to = end.map_or(Ok(from), |at| section.time(at))?;
     if to < from { Err("a GRIB2 period ends before it begins".into()) } else { Ok((from, to)) }
 }

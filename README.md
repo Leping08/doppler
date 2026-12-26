@@ -30,7 +30,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
-| K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy and rotation |
+| K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Space | Play or pause the past hour, or a forecast |
@@ -97,11 +97,16 @@ left.
   pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
 - `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
-  four times a day. The first 18 hours come every 15 minutes, except snowfall, pressure, storm energy and rotation, which
-  the bar marks "Hourly only". `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
+  four times a day. The first 18 hours come every 15 minutes, except snowfall, pressure, storm energy, rotation and
+  smoke, which the bar marks "Hourly only". `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
 - `forecast/rrfs.rs` is NOAA's RRFS, which took over from NAM in November 2026: the lower 48 states in 3 km cells, out to
   18 hours every three hours and to 84 hours four times a day. The first 18 hours come every 15 minutes, except storm
-  energy and rotation.
+  energy, rotation and smoke.
+- Smoke comes from the HRRR and RRFS, which start it from the fires satellites see and carry it on the wind. Near the ground
+  it's fine particles in micrograms per cubic metre, 8 m up. The marks on its colours are where EPA's air quality steps
+  begin, but those are for a 24-hour average of every kind of fine particle, and this is smoke alone at one moment, so the
+  bar never calls it an air quality reading. Smoke overhead is all of it up to the top of the sky, which dims the sun even
+  where the air below is clear.
 - `forecast/nbm.rs` is the National Blend of Models, which weighs many models by how well they've done lately: the lower 48
   states in 2.5 km cells, out to 11 days four times a day. It has no simulated radar, and its rain and snow totals come
   every six hours.
