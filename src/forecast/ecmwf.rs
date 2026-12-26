@@ -2,6 +2,8 @@
 //!
 //! Each run has a folder with one GRIB2 file for each hour it forecasts, about 100 MB of the whole
 //! world. An index beside each file says where every field starts, so that one can be fetched alone.
+//! About two hours later IFS has another folder with the same in cells of a tenth of a degree rather
+//! than a quarter, where what's at the ground has files of its own.
 //! The two models give the same names to their fields, but not always the same units.
 
 use serde::Deserialize;
@@ -36,7 +38,13 @@ impl Ecmwf {
 
     /// Every file of a run starts with this.
     fn prefix(self, run: Run) -> String {
-        format!("{}/{}/0p25/oper/{}-", run.stamp("%Y%m%d/%Hz"), self.folder(), run.stamp("%Y%m%d%H0000"))
+        let grid = if run.fine { "0p1" } else { "0p25" };
+        format!("{}/{}/{grid}/oper/{}-", run.stamp("%Y%m%d/%Hz"), self.folder(), run.stamp("%Y%m%d%H0000"))
+    }
+
+    /// What comes after the hour, up to the dot.
+    fn suffix(run: Run) -> &'static str {
+        if run.fine { "h-oper-fc-sfc" } else { "h-oper-fc" }
     }
 
     /// The hour before one of a run's, or its start.
@@ -77,9 +85,14 @@ impl Model for Ecmwf {
         "The whole world"
     }
 
-    /// A quarter of a degree: 28 km from north to south, and about 21 from east to west across the United States.
     fn cell_km(&self) -> f64 {
-        25.0
+        self.run_km(Run { ms: 0, fine: *self == Ecmwf::Ifs })
+    }
+
+    /// A tenth of a degree is 11 km from north to south, and about 8.5 from east to west across the United States. A quarter
+    /// is 28 and 21.
+    fn run_km(&self, run: Run) -> f64 {
+        if run.fine { 10.0 } else { 25.0 }
     }
 
     fn credit(&self) -> Option<Credit> {
@@ -134,6 +147,11 @@ impl Model for Ecmwf {
         }
     }
 
+    /// 9 hours 41 minutes after its long runs start, and 8 hours 31 after the others.
+    fn fine_minutes(&self, run: Run) -> Option<i64> {
+        (*self == Ecmwf::Ifs).then(|| if Self::is_long(run) { 585 } else { 515 })
+    }
+
     /// Amazon's often asks callers to slow down, so it's second.
     fn hosts(&self) -> &'static [&'static str] {
         &["https://storage.googleapis.com/ecmwf-open-data", "https://ecmwf-forecasts.s3.amazonaws.com"]
@@ -144,15 +162,15 @@ impl Model for Ecmwf {
     }
 
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&self.prefix(run))?.strip_suffix("h-oper-fc.index")?.parse().ok()
+        key.strip_prefix(&self.prefix(run))?.strip_suffix(".index")?.strip_suffix(Self::suffix(run))?.parse().ok()
     }
 
     fn file(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour}h-oper-fc.grib2", self.prefix(run))
+        format!("{}{hour}{}.grib2", self.prefix(run), Self::suffix(run))
     }
 
     fn contents(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour}h-oper-fc.index", self.prefix(run))
+        format!("{}{hour}{}.index", self.prefix(run), Self::suffix(run))
     }
 
     fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
@@ -232,7 +250,7 @@ mod tests {
     use super::*;
 
     fn run(time: &str) -> Run {
-        Run { ms: time.parse::<jiff::Timestamp>().unwrap().as_millisecond() }
+        Run::new(time.parse::<jiff::Timestamp>().unwrap().as_millisecond())
     }
 
     #[test]
@@ -257,6 +275,10 @@ mod tests {
         assert_eq!(Ecmwf::Aifs.listed(run, &contents), Some(6));
         assert_eq!(Ecmwf::Aifs.listed(run, &contents.replace("index", "grib2")), None);
         assert_eq!(Ecmwf::Ifs.listed(run, &contents), None);
+        let fine = Ecmwf::Ifs.contents(run.finer(), 24, Field::Wind);
+        assert_eq!(fine, "20261226/06z/ifs/0p1/oper/20261226060000-24h-oper-fc-sfc.index");
+        assert_eq!((Ecmwf::Ifs.listed(run.finer(), &fine), Ecmwf::Ifs.listed(run, &fine)), (Some(24), None));
+        assert_eq!(Ecmwf::Ifs.listed(run.finer(), &fine.replace("-sfc", "-pl")), None, "what's above the ground");
     }
 
     /// Lines of an index, each 1000 bytes long.
@@ -306,8 +328,8 @@ mod tests {
         assert!(find(&good.replace("\"_offset\": 1000", "\"_offset\": 18446744073709551615"), 6).is_err());
     }
 
-    /// Every field of the newest whole run, from the index to the finished picture. `$OUT` names a folder for the values
-    /// and kinds, to compare with another decoder.
+    /// Every field of the newest whole run, in each size of cell, from the index to the finished picture. `$OUT` names a
+    /// folder for the values and kinds, to compare with another decoder.
     #[test]
     #[ignore = "asks ECMWF"]
     fn ecmwf_answers() {
@@ -319,7 +341,7 @@ mod tests {
             tries.into_iter().find_map(Result::ok).expect("an answer from one of the hosts")
         };
         let now = jiff::Timestamp::now().as_millisecond();
-        for model in [Ecmwf::Ifs, Ecmwf::Aifs] {
+        for (model, fine) in [(Ecmwf::Ifs, false), (Ecmwf::Ifs, true), (Ecmwf::Aifs, false)] {
             let whole = |run: &Run| {
                 let listing = get(model, &model.listing(*run));
                 let hours: std::collections::BTreeSet<u16> = crate::feed::tags(&listing, "Key").filter_map(|key| model.listed(*run, key)).collect();
@@ -328,7 +350,7 @@ mod tests {
             const SIX_HOURS: i64 = 6 * crate::forecast::HOUR_MS;
             // One that goes all the way, since steps and names change on the way.
             let far = |run: &Run| model.hours(*run).last() == Some(&360);
-            let run = (0..6).map(|back| Run { ms: (now / SIX_HOURS - back) * SIX_HOURS }).filter(far).find(whole).expect("a whole run");
+            let run = (0..6).map(|back| Run { ms: (now / SIX_HOURS - back) * SIX_HOURS, fine }).filter(far).find(whole).expect("a whole run");
             for hour in [6, 96, 144, 150, 360] {
                 std::thread::scope(|scope| {
                     for field in model.fields() {
@@ -350,11 +372,12 @@ mod tests {
                             }
                             let picture = picture::assemble(*field, run, hour, pieces).unwrap();
                             let miami = picture.at(Point::from_lat_lon(25.76, -80.19)).unwrap();
-                            println!("{} {} +{hour} {field:?}: {miami:?} in Miami", model.id(), run.stamp("%Y%m%d%H"));
+                            let name = format!("{}{}-{}-{hour}-{field:?}", model.id(), if fine { "_fine" } else { "" }, run.stamp("%Y%m%d%H"));
+                            println!("{name}: {miami:?} in Miami");
                             if let Ok(out) = std::env::var("OUT") {
                                 let read = |code: &u16| field.read(*code).map_or([f32::NAN, 0.0], |(value, kind)| [value, kind.map_or(0.0, |kind| kind as u8 as f32 + 1.0)]);
                                 let bytes: Vec<u8> = picture.codes.iter().flat_map(read).flat_map(f32::to_le_bytes).collect();
-                                std::fs::write(format!("{out}/{}-{}-{hour}-{field:?}.f32", model.id(), run.stamp("%Y%m%d%H")), bytes).unwrap();
+                                std::fs::write(format!("{out}/{name}.f32"), bytes).unwrap();
                             }
                         });
                     }

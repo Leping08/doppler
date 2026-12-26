@@ -89,7 +89,7 @@ mod tests {
     use crate::forecast::HOUR_MS;
 
     /// 2026-12-26 15:00 UTC.
-    const RUN: Run = Run { ms: 1_798_297_200_000 };
+    const RUN: Run = Run::new(1_798_297_200_000);
 
     /// Lines from the lists for 6 and 24 hours after it, and what follows each.
     const SIX: &str = "\
@@ -124,7 +124,7 @@ mod tests {
         assert_eq!(places(Field::Precipitation), [(61000000, Some(63000000))], "the total, not the past hour's");
         assert_eq!(places(Field::Cape), [(73000000, None)]);
         assert!(Hrrr.find(SIX, RUN, 7, Field::Radar).is_err(), "another hour");
-        assert!(Hrrr.find(SIX, Run { ms: RUN.ms - HOUR_MS }, 6, Field::Radar).is_err(), "another run");
+        assert!(Hrrr.find(SIX, Run::new(RUN.ms - HOUR_MS), 6, Field::Radar).is_err(), "another run");
     }
 
     #[test]
@@ -139,7 +139,7 @@ mod tests {
         let key = |hour, ending| format!("hrrr.20261226/conus/hrrr.t15z.wrfsfcf{hour:02}.{ending}");
         assert_eq!(Hrrr.listed(RUN, &key(18, "grib2.idx")), Some(18));
         assert_eq!(Hrrr.listed(RUN, &key(18, "grib2")), None, "its list isn't out yet");
-        assert_eq!(Hrrr.listed(Run { ms: RUN.ms + HOUR_MS }, &key(18, "grib2.idx")), None);
-        assert_eq!((Hrrr.hours(RUN).len(), Hrrr.hours(Run { ms: RUN.ms - 3 * HOUR_MS }).len()), (18, 48));
+        assert_eq!(Hrrr.listed(Run::new(RUN.ms + HOUR_MS), &key(18, "grib2.idx")), None);
+        assert_eq!((Hrrr.hours(RUN).len(), Hrrr.hours(Run::new(RUN.ms - 3 * HOUR_MS)).len()), (18, 48));
     }
 }

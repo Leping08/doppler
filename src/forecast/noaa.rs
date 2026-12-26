@@ -152,7 +152,7 @@ fn read_time(text: &str) -> Time<'_> {
 mod tests {
     use super::*;
 
-    const RUN: Run = Run { ms: 1_798_297_200_000 };
+    const RUN: Run = Run::new(1_798_297_200_000);
 
     #[test]
     fn times_are_read_in_hours_and_days() {
@@ -194,7 +194,7 @@ mod tests {
     fn a_bad_list_is_refused() {
         let good = "1:0:d=2026122615:REFC:entire atmosphere:6 hour fcst:\n2:500:d=2026122615:CAPE:surface:6 hour fcst:\n";
         assert!(lines(good, RUN).is_ok());
-        assert!(lines(good, Run { ms: RUN.ms + 1 + super::super::HOUR_MS }).is_err(), "another run");
+        assert!(lines(good, Run::new(RUN.ms + 1 + super::super::HOUR_MS)).is_err(), "another run");
         assert!(lines(&good[..good.len() - 9], RUN).is_err(), "cut off");
         assert!(lines(&good.replace(":500:", ":99999999999:"), RUN).is_err(), "too long to be a field");
         assert!(lines(&good.replace(":0:", ":501:"), RUN).is_err(), "out of order");
@@ -232,7 +232,7 @@ mod tests {
                 model.hours(*run).iter().all(|hour| out.contains(hour)) && hours.iter().all(|hour| model.hours(*run).contains(hour))
             };
             let now = jiff::Timestamp::now().as_millisecond().div_euclid(crate::forecast::HOUR_MS);
-            let runs = (0..30).map(|back| Run { ms: (now - back) * crate::forecast::HOUR_MS }).filter(|run| model.runs().contains(&run.hour()));
+            let runs = (0..30).map(|back| Run::new((now - back) * crate::forecast::HOUR_MS)).filter(|run| model.runs().contains(&run.hour()));
             let run = { runs }.find(whole).expect("a whole run");
             let jobs: Vec<(u16, Field)> = hours.iter().flat_map(|hour| model.fields().iter().map(|field| (*hour, *field))).filter(|(hour, field)| model.has(*hour, *field)).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);

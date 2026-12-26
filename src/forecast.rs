@@ -25,6 +25,9 @@
 //!   Where two apply it's a mix. Without any, every echo looks like rain, which a note should mention.
 //! - **Look at it** with `--scene forecast-live`, and scenes like it in `ui.rs`, which wait for a model's own files. Set its
 //!   numbers against another decoder's too, such as `eccodes`.
+//! - **Finer files** that come out later than the rest are the same run with [`Run::fine`] set. Say when they're usually out
+//!   in [`Model::fine_minutes`], and give their addresses and cell size for such a run. The feed looks for both and shows the
+//!   finer once it's there. Everything in one picture comes from one of the two, a total or a rate included.
 //! - **NOAA's files** share a list of contents and a kind of bucket: see `noaa.rs`.
 //! - **GRIB2** is read by `grib.rs`, which refuses what it doesn't know. A new projection goes in `grid.rs` and in the
 //!   shader. Check every new grid and packing against eccodes: `cargo test forecast_dump -- --ignored` writes out what
@@ -54,14 +57,26 @@ pub const HOUR_MS: i64 = 3600 * 1000;
 /// Every model, in the order they're offered.
 pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
 
-/// One run of a model, known by when it starts.
+/// One run of a model, known by when it starts and which of its files are meant. Later ones come after earlier ones, and finer
+/// after coarser, so the greatest is the best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Run {
     /// In Unix milliseconds, on the hour.
     pub ms: i64,
+    /// From the model's finer files, if it has any. See [`Model::fine_minutes`].
+    pub fine: bool,
 }
 
 impl Run {
+    /// The run that starts then, from the files every model has.
+    pub const fn new(ms: i64) -> Self {
+        Self { ms, fine: false }
+    }
+
+    pub fn finer(self) -> Self {
+        Self { fine: true, ..self }
+    }
+
     /// The hour of the day it starts, in UTC.
     pub fn hour(self) -> u8 {
         (self.ms.div_euclid(HOUR_MS)).rem_euclid(24) as u8
@@ -91,8 +106,13 @@ pub trait Model: Sync {
     /// Where it covers, such as "Lower 48 states".
     fn covers(&self) -> &'static str;
 
-    /// From one cell to the next, in kilometres.
+    /// From one cell to the next, in kilometres, in the finest files it has.
     fn cell_km(&self) -> f64;
+
+    /// The same for one run's files.
+    fn run_km(&self, _: Run) -> f64 {
+        self.cell_km()
+    }
 
     /// The words its licence needs on show.
     fn credit(&self) -> Option<Credit> {
@@ -115,7 +135,7 @@ pub trait Model: Sync {
 
     /// The last hour its longest runs forecast.
     fn furthest(&self) -> u16 {
-        self.runs().iter().filter_map(|hour| self.hours(Run { ms: *hour as i64 * HOUR_MS }).last().copied()).max().unwrap_or_default()
+        self.runs().iter().filter_map(|hour| self.hours(Run::new(*hour as i64 * HOUR_MS)).last().copied()).max().unwrap_or_default()
     }
 
     /// Whether it has a field at one of its hours. Some come less often than others.
@@ -125,6 +145,11 @@ pub trait Model: Sync {
 
     /// How long after a run's start all of it is usually out, in minutes. A run is late well after that.
     fn ready_minutes(&self, run: Run) -> i64;
+
+    /// How long after a run's start its finer files are usually out, in minutes, if there are any.
+    fn fine_minutes(&self, _: Run) -> Option<i64> {
+        None
+    }
 
     /// Where its files are. Each has all of them, and is tried in turn. None ends in a slash.
     fn hosts(&self) -> &'static [&'static str];
@@ -230,9 +255,15 @@ mod tests {
             assert!(order == model.fields() && !order.is_empty(), "{id} lists its fields out of order");
             assert!(model.runs().is_sorted() && model.runs().iter().all(|hour| *hour < 24));
             for hour in model.runs() {
-                let run = Run { ms: 1_798_243_200_000 + *hour as i64 * HOUR_MS };
+                let run = Run::new(1_798_243_200_000 + *hour as i64 * HOUR_MS);
                 assert_eq!(run.hour(), *hour);
                 let hours = model.hours(run);
+                assert!(model.run_km(run) >= model.cell_km());
+                if let Some(minutes) = model.fine_minutes(run) {
+                    assert!(minutes > model.ready_minutes(run) && model.run_km(run.finer()) == model.cell_km());
+                    assert!(model.file(run, hours[0], order[0]) != model.file(run.finer(), hours[0], order[0]) && model.listing(run) != model.listing(run.finer()));
+                    assert_eq!(model.hours(run.finer()), hours);
+                }
                 assert!(hours.first().is_some_and(|first| *first > 0) && hours.is_sorted_by(|a, b| a < b), "{id} has hours out of order");
             }
             assert!(model.hosts().iter().all(|host| host.starts_with("https://") && !host.ends_with('/')));

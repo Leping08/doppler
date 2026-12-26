@@ -97,10 +97,10 @@ left.
   every six hours.
 - `forecast/gfs.rs` is NOAA's GFS: the whole world in quarter-degree cells, out to 16 days four times a day. It gives no
   snowfall, so that's worked out from its rain and snow, at ten inches from each inch of water.
-- `forecast/ecmwf.rs` is ECMWF's two models, over the whole world in cells of about 25 km. The Euro (IFS) goes 15 days
-  out twice a day and 6 days out twice more, and Euro AI (AIFS) 15 days out four times a day. Neither has simulated
-  radar, so they show how fast rain and snow fall, averaged since the step before. `forecast/aec.rs` unpacks their
-  fields.
+- `forecast/ecmwf.rs` is ECMWF's two models, over the whole world. The Euro (IFS) goes 15 days out twice a day and 6 days
+  out twice more, in cells of about 10 km. Those files come about two hours after its 25 km ones, which a new run shows
+  until then. Euro AI (AIFS) goes 15 days out four times a day, only in 25 km cells. Neither has simulated radar, so they
+  show how fast rain and snow fall, averaged since the step before. `forecast/aec.rs` unpacks their fields.
 - `sweep.rs` assembles each pass at each tilt into one byte per gate, and a second for the moments a radar sends in
   two. No value is rounded.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.

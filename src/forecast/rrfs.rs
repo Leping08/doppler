@@ -91,7 +91,7 @@ mod tests {
     use crate::forecast::HOUR_MS;
 
     /// 2026-12-26 12:00 UTC.
-    const RUN: Run = Run { ms: 1_798_286_400_000 };
+    const RUN: Run = Run::new(1_798_286_400_000);
 
     /// Lines from the list for 18 hours after it.
     const LIST: &str = "\
@@ -135,6 +135,6 @@ mod tests {
         assert_eq!(Rrfs.listed(RUN, &key("conus")), Some(84));
         assert_eq!(Rrfs.listed(RUN, &key("ak")), None, "Alaska's");
         assert_eq!(Rrfs.listed(RUN, "rrfs.20261226/12/rrfs.t12z.2dfld.3km.subh.f006.conus.grib2.idx"), None);
-        assert_eq!((Rrfs.hours(RUN).len(), Rrfs.hours(Run { ms: RUN.ms + 3 * HOUR_MS }).len()), (84, 18));
+        assert_eq!((Rrfs.hours(RUN).len(), Rrfs.hours(Run::new(RUN.ms + 3 * HOUR_MS)).len()), (84, 18));
     }
 }

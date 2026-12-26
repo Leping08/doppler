@@ -116,7 +116,7 @@ mod tests {
     use super::*;
 
     /// 2026-12-26 06:00 UTC.
-    const RUN: Run = Run { ms: 1_798_264_800_000 };
+    const RUN: Run = Run::new(1_798_264_800_000);
 
     /// Lines from the list for 123 hours after it.
     const LIST: &str = "\

@@ -117,7 +117,7 @@ mod tests {
     use super::*;
 
     /// 2026-12-26 12:00 UTC.
-    const RUN: Run = Run { ms: 1_798_286_400_000 };
+    const RUN: Run = Run::new(1_798_286_400_000);
 
     /// Lines from the list for 36 hours after it, where chances and spreads go by the same names.
     const LIST: &str = "\

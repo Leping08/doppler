@@ -14,7 +14,7 @@ use rune::AppHandle;
 
 use super::field::Field;
 use super::grib::{self, Message};
-use super::picture::{Picture, assemble};
+use super::picture::{Picture, assemble_each};
 use super::{Earlier, Found, HOUR_MS, MODELS, Model, Part, Piece, Run};
 use crate::State;
 use crate::feed::tags;
@@ -90,7 +90,10 @@ struct Shared {
     plan: Mutex<Plan>,
     changed: Condvar,
     contents: Contents,
+    downloads: Downloads,
     totals: [Mutex<Totals>; MODELS.len()],
+    /// Held while a picture is put together: unpacked, a few at once would take hundreds of megabytes.
+    unpacking: Mutex<()>,
 }
 
 impl Shared {
@@ -160,6 +163,9 @@ pub struct Feed {
 
 impl Feed {
     pub fn follow(&self, models: Vec<usize>) {
+        if models.is_empty() {
+            self.shared.downloads.clear();
+        }
         self.asks.send(Ask::Follow(models)).ok();
     }
 
@@ -265,31 +271,42 @@ fn started(model: &dyn Model, now_ms: i64) -> impl Iterator<Item = Run> {
     const DAY_MS: i64 = 24 * HOUR_MS;
     let today = now_ms.div_euclid(DAY_MS);
     let starts = model.runs();
-    (0..).flat_map(move |back| starts.iter().rev().map(move |hour| Run { ms: (today - back) * DAY_MS + *hour as i64 * HOUR_MS })).filter(move |run| run.ms <= now_ms)
+    (0..).flat_map(move |back| starts.iter().rev().map(move |hour| Run::new((today - back) * DAY_MS + *hour as i64 * HOUR_MS))).filter(move |run| run.ms <= now_ms)
 }
 
 /// Whether the run after this one should have been out for a while.
 pub fn is_late(model: &dyn Model, newest: Run, now_ms: i64) -> bool {
     const LEEWAY_MINUTES: i64 = 60;
-    let next = started(model, now_ms).take_while(|run| *run > newest).last();
+    let next = started(model, now_ms).take_while(|run| run.ms > newest.ms).last();
     next.is_some_and(|run| (now_ms - run.ms) / 60_000 > model.ready_minutes(run) + LEEWAY_MINUTES)
 }
 
+/// Whether nothing of a run's files is out yet.
+fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
+    /// Finer files come out together, and rarely this much sooner than usual.
+    const EARLY_MINUTES: i64 = 60;
+    let soonest = if run.fine { model.fine_minutes(run).map(|minutes| minutes - EARLY_MINUTES) } else { Some(model.ready_minutes(run) / 3) };
+    soonest.is_none_or(|soonest| (now_ms - run.ms) / 60_000 < soonest)
+}
+
 /// Finds the runs worth showing: the newest, those that cover hours it doesn't yet, and always one more to fall back on.
-/// `known` holds those found before, and `also` more that are wanted if they're there. Says how long until it's worth looking
-/// again.
+/// Where a run has finer files, those come before its others, which fill in until they're all out.
+/// `known` holds those found before, and `also` starts of more that are wanted if they're there. Says how long until it's worth
+/// looking again.
 fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<u16>>, mut tell: impl FnMut(&[Listed])) -> Result<Duration> {
     const FURTHEST: usize = 16;
     const MOST_ASKED: usize = 8;
     let first_time = known.is_empty();
     let (mut found, mut asked, mut waiting): (Vec<Listed>, usize, bool) = (Vec::new(), 0, false);
-    let near = started(model, now_ms).enumerate().take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also <= run));
-    for run in near.filter(|(i, run)| *i < FURTHEST || also.contains(run)).map(|(_, run)| run) {
+    let near = started(model, now_ms).enumerate().take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also.ms <= run.ms));
+    let is_sought = |run: &Run| also.iter().any(|also| also.ms == run.ms);
+    let near = near.filter(|(i, run)| *i < FURTHEST || is_sought(run)).flat_map(|(_, run)| [run.finer(), run]);
+    for run in near.filter(|run| !is_too_soon(model, *run, now_ms)) {
         let hours = model.hours(run);
         let covered = |hour: &u16| found.iter().any(|l| l.hours.iter().any(|h| l.run.at(*h) == run.at(*hour)));
         let ahead = hours.iter().filter(|hour| run.at(**hour) > now_ms);
-        // Nothing of a run is out this soon.
-        if (now_ms - run.ms) / 60_000 < model.ready_minutes(run) / 3 || if found.len() < 2 || also.contains(&run) { ahead.count() == 0 } else { ahead.filter(|hour| !covered(hour)).count() == 0 } {
+        let is_fallback = found.iter().any(|l| l.run.ms == run.ms) || found.chunk_by(|a, b| a.run.ms == b.run.ms).count() < 2;
+        if if is_fallback || is_sought(&run) { ahead.count() == 0 } else { ahead.filter(|hour| !covered(hour)).count() == 0 } {
             continue;
         }
         let whole = known.iter().find(|l| l.run == run && l.hours.len() == hours.len());
@@ -336,8 +353,8 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
         let turns: Vec<usize> = following.iter().chain(following.get(1).and(following.first())).copied().collect();
         for id in turns {
             let model = MODELS[id];
-            let started: Vec<Run> = following.iter().filter(|other| **other != id).flat_map(|other| &known[*other]).map(|listed| listed.run).filter(|run| model.runs().contains(&run.hour())).collect();
-            let more = started.iter().any(|run| !sought[id].contains(run) && !known[id].iter().any(|listed| listed.run == *run));
+            let started: Vec<Run> = following.iter().filter(|other| **other != id).flat_map(|other| &known[*other]).map(|listed| Run::new(listed.run.ms)).filter(|run| model.runs().contains(&run.hour())).collect();
+            let more = started.iter().any(|run| !sought[id].contains(run) && !known[id].iter().any(|listed| listed.run.ms == run.ms));
             // One that can't be reached is still left alone for a while.
             if due[id].is_some_and(|at| at > Instant::now()) && (!more || failures[id] > 0) {
                 continue;
@@ -472,15 +489,23 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
             },
             read: &|hour, pieces| {
                 let url = address(host, &model.file(run, hour, field));
-                read(pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
+                shared.downloads.read(&url, pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
             },
         };
-        let Some(pieces) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
-        assemble(field, run, hour, pieces).map(Some)
+        let picture = || {
+            let Some(pieces) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
+            let _turn = shared.unpacking.lock().unwrap_or_else(|e| e.into_inner());
+            if !wanted() {
+                return Ok(None);
+            }
+            assemble_each(field, run, hour, pieces.into_iter().map(|(part, data)| Ok((part, data.read()?)))).map(Some)
+        };
+        // The next try reads damaged ones again.
+        picture().inspect_err(|_| shared.downloads.clear())
     })
 }
 
-type Read = Vec<(Part, Message)>;
+type Read = Vec<(Part, Data)>;
 /// Gets pieces of an hour's file.
 type Reader<'a> = dyn Fn(u16, &[Piece]) -> Result<Option<Read>> + 'a;
 
@@ -517,7 +542,7 @@ impl Files<'_> {
     fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: u16, totals: &mut Totals) -> Result<Option<Read>> {
         // The hours after it, fetched first, may have needed it.
         if let Some(sum) = totals.get(frame) {
-            return Ok(Some(vec![(Part::Value(|value| value), sum)]));
+            return Ok(Some(vec![(Part::Value(|value| value), Data::Ready(sum))]));
         }
         let (mut parts, mut next, mut sum) = (vec![(frame.hour, last)], Some(before), None);
         while let Some(hour) = next {
@@ -535,8 +560,8 @@ impl Files<'_> {
         for (hour, pieces) in parts.into_iter().rev() {
             let Some(read) = (self.read)(hour, &pieces)? else { return Ok(None) };
             let mut share = None;
-            for piece in read {
-                match piece {
+            for (part, data) in read {
+                match (part, data.read()?) {
                     (Part::Share(convert), mut message) if share.is_none() => {
                         message.values.iter_mut().for_each(|value| *value = convert(*value));
                         share = Some(message);
@@ -551,7 +576,7 @@ impl Files<'_> {
                 totals.keep(Frame { hour, ..*frame }, sum.clone());
             }
         }
-        Ok(sum.map(|sum| vec![(Part::Value(|value| value), sum)]))
+        Ok(sum.map(|sum| vec![(Part::Value(|value| value), Data::Ready(sum))]))
     }
 }
 
@@ -594,30 +619,96 @@ impl Totals {
     }
 }
 
-/// Fetches pieces of a file, those close together in one request, and decodes them. They come in the order asked for, whatever
-/// order the file has them in.
-fn read(pieces: &[Piece], mut get: impl FnMut(u64, Option<u64>) -> Result<Option<Vec<u8>>>) -> Result<Option<Read>> {
-    let mut all: Vec<Option<(Part, Message)>> = pieces.iter().map(|_| None).collect();
-    for span in spans(pieces) {
-        let Some(bytes) = get(span.from, span.to)? else { return Ok(None) };
-        let inside = |(_, piece): &(usize, &Piece)| piece.from >= span.from && span.to.is_none_or(|to| piece.from < to);
-        let mut messages: Vec<(u64, Vec<Option<Message>>)> = Vec::new();
-        for (i, piece) in pieces.iter().enumerate().filter(inside) {
-            let at = match messages.iter().position(|m| m.0 == piece.from) {
-                Some(at) => at,
-                None => {
-                    let start = (piece.from - span.from) as usize;
-                    let end = piece.to.map_or(bytes.len(), |to| (to - span.from) as usize);
-                    let message = bytes.get(start..end).ok_or("a field that was cut off")?;
-                    messages.push((piece.from, grib::read(message)?.into_iter().map(Some).collect()));
-                    messages.len() - 1
-                }
-            };
-            let message = messages[at].1.get_mut(piece.nth).and_then(Option::take).ok_or("a field that isn't in its message")?;
-            all[i] = Some((piece.part, message));
+/// A field as it came, or one that was worked out here.
+#[derive(Clone)]
+enum Data {
+    /// A message, and which of its fields it is. It takes a tenth of the room it does once it's read.
+    Packed(Arc<[u8]>, usize),
+    Ready(Message),
+}
+
+impl Data {
+    fn read(self) -> Result<Message> {
+        match self {
+            Data::Packed(message, nth) => grib::read(&message)?.into_iter().nth(nth).ok_or_else(|| "a field that isn't in its message".into()),
+            Data::Ready(message) => Ok(message),
         }
     }
-    Ok(Some(all.into_iter().flatten().collect()))
+}
+
+/// The messages of a file that are here, each with where it starts.
+type Messages = Vec<(u64, Arc<[u8]>)>;
+
+/// Files' messages as they came, the last used at the end. A rate needs the same totals as the hour before it, and a forecast
+/// played again needs everything again.
+#[derive(Default)]
+struct Downloads(Mutex<Vec<Download>>);
+
+struct Download {
+    url: String,
+    /// How much of it is here.
+    bytes: usize,
+    /// Locked while more is on its way, so that nobody else asks for the same.
+    messages: Arc<Mutex<Messages>>,
+}
+
+impl Downloads {
+    const MOST_BYTES: usize = 64 << 20;
+
+    fn held(&self) -> MutexGuard<'_, Vec<Download>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Pieces of a file, from here where they can be. `None` if `get` gave that.
+    fn read(&self, url: &str, pieces: &[Piece], get: impl FnMut(u64, Option<u64>) -> Result<Option<Vec<u8>>>) -> Result<Option<Read>> {
+        let messages = {
+            let mut held = self.held();
+            let download = match held.iter().position(|download| download.url == url) {
+                Some(at) => held.remove(at),
+                None => Download { url: url.to_owned(), bytes: 0, messages: Arc::default() },
+            };
+            let messages = download.messages.clone();
+            held.push(download);
+            messages
+        };
+        let mut messages = messages.lock().unwrap_or_else(|e| e.into_inner());
+        let read = read(pieces, &mut messages, get);
+        let mut held = self.held();
+        if let Some(download) = held.iter_mut().find(|download| download.url == url) {
+            download.bytes = messages.iter().map(|message| message.1.len()).sum();
+        }
+        while held.len() > 1 && held.iter().map(|download| download.bytes).sum::<usize>() > Self::MOST_BYTES {
+            held.remove(0);
+        }
+        read
+    }
+
+    fn clear(&self) {
+        self.held().clear();
+    }
+}
+
+/// Fetches those pieces of a file that aren't here yet, with those close together in one request. They come in the order asked
+/// for, whatever order the file has them in.
+fn read(pieces: &[Piece], messages: &mut Messages, mut get: impl FnMut(u64, Option<u64>) -> Result<Option<Vec<u8>>>) -> Result<Option<Read>> {
+    let missing: Vec<Piece> = pieces.iter().filter(|piece| !messages.iter().any(|held| held.0 == piece.from)).copied().collect();
+    for span in spans(&missing) {
+        let Some(bytes) = get(span.from, span.to)? else { return Ok(None) };
+        for piece in missing.iter().filter(|piece| piece.from >= span.from && span.to.is_none_or(|to| piece.from < to)) {
+            // Two fields may share a message.
+            if messages.iter().any(|held| held.0 == piece.from) {
+                continue;
+            }
+            let end = piece.to.map_or(bytes.len(), |to| (to - span.from) as usize);
+            let message = bytes.get((piece.from - span.from) as usize..end).ok_or("a field that was cut off")?;
+            messages.push((piece.from, message.into()));
+        }
+    }
+    let packed = |piece: &Piece| {
+        let message = messages.iter().find(|held| held.0 == piece.from).ok_or("a field that isn't in its file")?;
+        Ok((piece.part, Data::Packed(message.1.clone(), piece.nth)))
+    };
+    pieces.iter().map(packed).collect::<Result<_>>().map(Some)
 }
 
 struct Span {
@@ -646,11 +737,12 @@ mod tests {
     use super::*;
     use crate::forecast::field::Kind;
     use crate::forecast::grid::Grid;
+    use crate::forecast::picture::assemble;
 
     const DAY: i64 = 20_800 * 24 * HOUR_MS;
 
     fn run(hour: i64) -> Run {
-        Run { ms: DAY + hour * HOUR_MS }
+        Run::new(DAY + hour * HOUR_MS)
     }
 
     fn model(id: &str) -> usize {
@@ -717,10 +809,11 @@ mod tests {
     fn a_half_published_euro_never_passes_for_a_whole_one() {
         let (euro, now) = (MODELS[model("ifs")], run(19).ms);
         let mut told = Vec::new();
-        // The run of 12Z is out to 30 hours, that of 06Z ends after six days, and that of 00Z goes on to fifteen.
+        // The run of 12Z is out to 30 hours, that of 06Z ends after six days, and that of 00Z goes on to fifteen. The finer
+        // files of both are out too, and their others are there in case one of those is damaged.
         let list = |r: Run| Ok(euro.hours(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
         let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
-        assert_eq!(told.iter().map(|l| (l.run, *l.hours.last().unwrap())).collect::<Vec<_>>(), [(run(12), 30), (run(6), 144), (run(0), 360)]);
+        assert_eq!(told.iter().map(|l| (l.run, *l.hours.last().unwrap())).collect::<Vec<_>>(), [(run(12), 30), (run(6).finer(), 144), (run(6), 144), (run(0).finer(), 360), (run(0), 360)]);
         assert_eq!(pause, LOOK, "the rest is on its way");
         assert!(!is_late(euro, run(12), now));
     }
@@ -737,6 +830,30 @@ mod tests {
         let with = listed(&[run(6), run(-40)]);
         assert!(with.contains(&run(6)) && !with.contains(&run(-40)), "one that's over is no use");
         assert!(with.is_sorted_by(|a, b| a > b));
+    }
+
+    #[test]
+    fn finer_files_come_first_and_coarser_ones_fill_in_until_they_are_out() {
+        let euro = MODELS[model("ifs")];
+        let look_at = |minutes: i64, fine: usize| {
+            let (mut told, mut asked, now) = (Vec::new(), Vec::new(), run(12).ms + minutes * 60_000);
+            let list = |r: Run| {
+                asked.push(r);
+                Ok(euro.hours(r).into_iter().take(if r == run(12).finer() { fine } else if r > run(12) { 0 } else { 99 }).collect())
+            };
+            let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
+            (told.iter().map(|l| (l.run, l.hours.len())).collect::<Vec<_>>(), pause, asked)
+        };
+        let (runs, _, asked) = look_at(470, 0);
+        assert_eq!(runs, [(run(12), 84), (run(6).finer(), 48), (run(6), 48)], "a newer run is worth more than a finer one");
+        assert!(!asked.contains(&run(12).finer()), "it's too soon to ask");
+        let (runs, _, asked) = look_at(560, 0);
+        assert!(runs[0] == (run(12), 84) && asked.contains(&run(12).finer()));
+        let (runs, pause, _) = look_at(576, 5);
+        assert_eq!((&runs[..2], pause), (&[(run(12).finer(), 5), (run(12), 84)][..], LOOK), "the rest is on its way");
+        let (runs, _, asked) = look_at(600, 99);
+        assert_eq!(runs[0], (run(12).finer(), 84));
+        assert_eq!(asked, [run(18), run(12).finer(), run(12), run(6).finer(), run(6)], "nothing more than it needs");
     }
 
     #[test]
@@ -820,10 +937,9 @@ mod tests {
     #[test]
     fn a_cut_off_or_damaged_answer_is_an_error_not_a_picture() {
         let pieces = [piece(0, 100, AS_IS)];
-        assert!(read(&pieces, |_, _| Ok(Some(vec![0; 60]))).is_err());
-        assert!(read(&pieces, |_, _| Ok(Some(vec![0; 100]))).is_err());
-        assert!(read(&pieces, |_, _| Ok(Some(b"GRIB".to_vec()))).is_err());
-        assert!(read(&pieces, |_, _| Ok(None)).unwrap().is_none(), "nobody wants it any more");
+        let unpacked = |answer: Vec<u8>| unpack(read(&pieces, &mut Vec::new(), |_, _| Ok(Some(answer.clone())))?.unwrap());
+        assert!(unpacked(vec![0; 60]).is_err() && unpacked(vec![0; 100]).is_err() && unpacked(b"GRIB".to_vec()).is_err());
+        assert!(read(&pieces, &mut Vec::new(), |_, _| Ok(None)).unwrap().is_none(), "nobody wants it any more");
     }
 
     #[test]
@@ -833,8 +949,39 @@ mod tests {
         let share = Part::Share(|share| share);
         // GFS keeps whether it snowed after the total it's a share of.
         let pieces = [piece(far, far + long, share), piece(0, long, AS_IS)];
-        let all = read(&pieces, |_, _| Ok(Some(MESSAGE.to_vec()))).unwrap().unwrap();
+        let all = unpack(read(&pieces, &mut Vec::new(), |_, _| Ok(Some(MESSAGE.to_vec()))).unwrap().unwrap()).unwrap();
         assert_eq!(all.iter().map(|piece| piece.0).collect::<Vec<_>>(), [share, AS_IS]);
+    }
+
+    fn unpack(read: Read) -> Result<Vec<(Part, Message)>> {
+        read.into_iter().map(|(part, data)| Ok((part, data.read()?))).collect()
+    }
+
+    #[test]
+    fn what_is_here_is_not_asked_for_again() {
+        let (downloads, asked) = (Downloads::default(), RefCell::new(Vec::new()));
+        let get = |url: &'static str, pieces: &[Piece]| {
+            let answer = |from: u64, to: Option<u64>| {
+                asked.borrow_mut().push((url, from));
+                Ok(Some(vec![from as u8; (to.unwrap() - from) as usize]))
+            };
+            let read = downloads.read(url, pieces, answer).unwrap().unwrap();
+            read.into_iter().map(|(_, data)| if let Data::Packed(bytes, _) = data { (bytes[0], bytes.len()) } else { panic!("nothing was worked out") }).collect::<Vec<_>>()
+        };
+        let far = 20 << 20;
+        // The hour after it needs the first of these again, and another.
+        assert_eq!(get("a", &[piece(1, 5, AS_IS)]), [(1, 4)]);
+        assert_eq!(get("a", &[piece(far, far + 7, AS_IS), piece(1, 5, AS_IS)]), [(0, 7), (1, 4)]);
+        assert_eq!(*asked.borrow(), [("a", 1), ("a", far)]);
+        for url in ["b", "c", "a", "d", "e"] {
+            get(url, &[piece(1, far, AS_IS)]);
+        }
+        assert!(downloads.held().iter().map(|download| download.bytes).sum::<usize>() <= Downloads::MOST_BYTES);
+        assert_eq!(downloads.held().iter().map(|download| download.url.as_str()).collect::<Vec<_>>(), ["c", "a", "d", "e"], "the one unused for longest goes");
+        asked.borrow_mut().clear();
+        downloads.clear();
+        get("a", &[piece(1, 5, AS_IS)]);
+        assert_eq!(asked.borrow().len(), 1);
     }
 
     fn message(from: u16, to: u16, value: f32) -> Message {
@@ -843,35 +990,35 @@ mod tests {
     }
 
     /// Files each with what fell in the six hours before, an inch for every hour of the day it ends on.
-    fn gathered(hour: u16, totals: &Mutex<Totals>, share: bool, read: &RefCell<Vec<u16>>) -> Result<Option<Read>> {
+    fn gathered(hour: u16, totals: &Mutex<Totals>, share: bool, read: &RefCell<Vec<u16>>) -> Vec<(Part, Message)> {
         let files = Files {
             find: &|hour| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (hour > 6).then_some(Earlier::Rest(hour - 6)) })),
             read: &|hour, _| {
                 read.borrow_mut().push(hour);
                 let half = share.then(|| (Part::Share(|percent| percent / 100.0), message(hour - 6, hour, 50.0)));
-                Ok(Some(half.into_iter().chain([(AS_IS, message(hour - 6, hour, hour as f32))]).collect()))
+                Ok(Some(half.into_iter().chain([(AS_IS, message(hour - 6, hour, hour as f32))]).map(|(part, message)| (part, Data::Ready(message))).collect()))
             },
         };
-        files.gather(&frame(Field::Precipitation, hour), totals)
+        unpack(files.gather(&frame(Field::Precipitation, hour), totals).unwrap().unwrap()).unwrap()
     }
 
     #[test]
     fn a_total_in_parts_is_added_up_once_and_carried_on_from_there() {
         let (totals, read) = (Mutex::default(), RefCell::default());
-        let all = gathered(24, &totals, false, &read).unwrap().unwrap();
+        let all = gathered(24, &totals, false, &read);
         let picture = assemble(Field::Precipitation, run(12), 24, all).unwrap();
         assert!((picture.at(crate::geo::Point::from_lat_lon(30.5, -99.5)).unwrap().value - 60.0).abs() < 0.1, "6, 12, 18 and 24");
         assert_eq!(*read.borrow(), [6, 12, 18, 24]);
         read.borrow_mut().clear();
-        let next = gathered(30, &totals, false, &read).unwrap().unwrap();
+        let next = gathered(30, &totals, false, &read);
         assert_eq!((next[0].1.values[0], next[0].1.from_ms, next.len()), (90.0, run(12).ms, 1));
         assert_eq!(*read.borrow(), [30], "the rest is already added up");
         for hour in [36, 42, 48] {
-            gathered(hour, &totals, false, &read).unwrap();
+            gathered(hour, &totals, false, &read);
         }
         assert_eq!(totals.lock().unwrap().0.len(), 4, "it doesn't hold on to every one");
 
-        let halves = gathered(24, &Mutex::default(), true, &read).unwrap().unwrap();
+        let halves = gathered(24, &Mutex::default(), true, &read);
         assert_eq!(halves[0].1.values[0], 30.0, "only the share of each that counts");
     }
 
@@ -894,7 +1041,7 @@ mod tests {
             find: &|_| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS), piece(1, 2, falling)], earlier: Some(Earlier::Before(3)) })),
             read: &|hour, pieces| {
                 read.borrow_mut().push((hour, pieces.len()));
-                Ok(Some(pieces.iter().map(|p| (p.part, message(0, hour, 0.0))).collect()))
+                Ok(Some(pieces.iter().map(|p| (p.part, Data::Ready(message(0, hour, 0.0)))).collect()))
             },
         };
         assert_eq!(files.gather(&frame(Field::Rate, 6), &Mutex::default()).unwrap().unwrap().len(), 3);

@@ -10,7 +10,7 @@ use super::*;
 use crate::forecast::field::{Field, Kind as Falls, SNOW_BANDS};
 use crate::forecast::picture::{Picture, Reading};
 use crate::forecast::view::{Source, Status, Step, along_steps};
-use crate::forecast::{Credit, HOUR_MS, MODELS, Model};
+use crate::forecast::{Credit, HOUR_MS, MODELS, Model, Run};
 use crate::rainfall::{BANDS, MM_PER_INCH};
 use crate::recovery::now_ms;
 
@@ -133,10 +133,14 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
     (format!("{} forecast \u{b7} {words}", s.forecast.model().name()), bad)
 }
 
-/// Which run a half's hour on show comes from and how old that is, and whether that's older than it should be.
+/// The run that a half's hour on show comes from.
+fn run_in(s: &State, side: Side, now: &Zoned) -> Option<Run> {
+    Some(s.forecast.source_in(side, &s.forecast.step(now.timestamp().as_millisecond())?)?.run)
+}
+
+/// Which run that is and how old, and whether that's older than it should be.
 fn source(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
-    let now_ms = now.timestamp().as_millisecond();
-    let run = s.forecast.source_in(side, &s.forecast.step(now_ms)?)?.run;
+    let (now_ms, run) = (now.timestamp().as_millisecond(), run_in(s, side, now)?);
     let words = run_words(run.ms, now);
     Some(match s.forecast.link_in(side) {
         Link::Offline => (format!("{words} \u{b7} not updating"), true),
@@ -146,11 +150,31 @@ fn source(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
 
 const OLD_RUN: &str = "Newer runs are late or can\u{2019}t be reached";
 
+/// How far apart the points of a half's forecast are.
+fn detail(s: &State, side: Side, now: &Zoned) -> String {
+    let model = model_in(s, side);
+    km(run_in(s, side, now).map_or(model.cell_km(), |run| model.run_km(run)))
+}
+
+/// "10 km", or "2.5 km".
+fn km(km: f64) -> String {
+    format!("{} km", (km * 10.0).round() / 10.0)
+}
+
+/// What the run and the distance between its points mean, and whether finer ones are still to come.
+fn about_run(s: &State, side: Side, now: &Zoned) -> String {
+    let model = model_in(s, side);
+    let finer = run_in(s, side, now).filter(|run| !run.fine).and_then(|run| model.fine_minutes(run)).map(|minutes| {
+        format!(". Those {} apart come out about {} hours after the start", km(model.cell_km()), (minutes + 30) / 60)
+    });
+    format!("When this forecast was started, and how far apart its points are: {}{}", detail(s, side, now), finer.unwrap_or_default())
+}
+
 /// What a model is, for its button.
 fn about_model(model: &dyn Model) -> String {
     let furthest = model.furthest();
     let far = if furthest > 72 { format!("{} days", furthest / 24) } else { format!("{furthest} hours") };
-    format!("{}. {}, {:.0} km, up to {far} ahead", model.full_name(), model.covers(), model.cell_km())
+    format!("{}. {}, {}, up to {far} ahead", model.full_name(), model.covers(), km(model.cell_km()))
 }
 
 // ---- the strip
@@ -201,13 +225,14 @@ fn strip(s: &State, now: &Zoned) -> El {
 fn timeline(s: &State, now: &Zoned) -> El {
     const PLAY_W: f32 = 28.0;
     // Side by side, each half says which run it's from.
-    let run_w: f32 = if s.forecast.is_split() { 0.0 } else { 168.0 };
+    let run_w: f32 = if s.forecast.is_split() { 0.0 } else { 204.0 };
     const GAP: f32 = 10.0;
     let t = s.theme;
     let steps = s.forecast.steps(now.timestamp().as_millisecond());
     let mut run = row().key("run").w(run_w).justify_end().pr(6.0);
     if let Some((words, old)) = source(s, Side::Left, now).filter(|_| !s.forecast.is_split()) {
-        let help = if old { OLD_RUN } else { "When this forecast was started" };
+        let words = format!("{words} \u{b7} {}", detail(s, Side::Left, now));
+        let help = if old { OLD_RUN.to_owned() } else { about_run(s, Side::Left, now) };
         run = run.child(text(words).font(SMALL).color(if old { t.amber() } else { t.soft() }).truncate()).help(help);
     }
     let track = WIDE - PLAY_W - run_w - 2.0 * GAP;
@@ -477,13 +502,14 @@ fn whereabouts(at: geo::Point) -> String {
 /// the time on show, that comes first. The half in focus is ringed, and a press moves the focus.
 pub fn header(s: &State, side: Side) -> El {
     let (t, model, focused, now) = (s.theme, model_in(s, side), s.forecast.focus() == side, Zoned::now());
+    let cells = format!("{} cells", detail(s, side, &now));
     let small = |words: String, color: Color| text(words).font(SMALL).color(color).w_full();
     let title = row()
         .w_full()
         .items_center()
         .child(text(model.name()).font(STRONG).color(if focused { t.ink() } else { t.soft() }))
         .child(spacer())
-        .child(text(cells(model)).font(SMALL).color(t.soft()));
+        .child(text(cells.clone()).font(SMALL).color(t.soft()));
     let mut words = col()
         .key("header")
         .role("radio")
@@ -498,7 +524,7 @@ pub fn header(s: &State, side: Side) -> El {
         .focusable(true)
         .on_press(move |s: &mut State| s.focus_half(side))
         .child(title);
-    let mut spoken = vec![name(s, side), cells(model)];
+    let mut spoken = vec![name(s, side), cells];
     if let Some((run, old)) = source(s, side, &now) {
         words = words.child(small(run.clone(), if old { t.amber() } else { t.soft() }).truncate());
         spoken.push(run);
@@ -528,10 +554,6 @@ pub fn shade(s: &State, side: Side) -> El {
 /// What a half is called aloud.
 pub fn name(s: &State, side: Side) -> String {
     format!("{} half, {} forecast", side.pick("Left", "Right"), model_in(s, side).name())
-}
-
-fn cells(model: &dyn Model) -> String {
-    format!("{} km cells", model.cell_km())
 }
 
 /// Why a half shows no forecast, and whether that's more than a wait.
@@ -621,8 +643,8 @@ pub fn scene(s: &mut State, field: Field) {
 
 /// From a model's run that started so many hours ago.
 fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
-    let run = crate::forecast::Run { ms: (now_ms() / HOUR_MS - hours_ago) * HOUR_MS };
-    let hours = MODELS[model].hours(crate::forecast::Run { ms: 0 });
+    let run = Run::new((now_ms() / HOUR_MS - hours_ago) * HOUR_MS);
+    let hours = MODELS[model].hours(Run::new(0));
     let shown = hours.iter().copied().find(|hour| *hour as i64 >= hours_ago + 7).unwrap_or(9);
     let later = hours.iter().copied().filter(|hour| *hour > shown).take(3);
     let pictures = std::iter::once(shown).chain(later).map(|hour| Picture::example(field, run, hour)).collect();
@@ -776,7 +798,7 @@ mod tests {
         assert_eq!(Side::BOTH.map(|side| name(&s, side)), ["Left half, HRRR forecast", "Right half, GFS forecast"]);
         assert_eq!(Side::BOTH.map(|side| missing(&s, side, &now)), [None, None]);
         assert!(Side::BOTH.iter().all(|side| source(&s, *side, &now).unwrap().0.contains(" run \u{b7} ")));
-        assert_eq!(MODELS.iter().map(|model| cells(*model)).collect::<Vec<_>>()[2..4], ["2.5 km cells", "25 km cells"]);
+        assert_eq!(Side::BOTH.map(|side| detail(&s, side, &now)), ["3 km", "25 km"]);
         scene_beside_ended(&mut s);
         let (words, bad) = missing(&s, Side::Left, &now).unwrap();
         assert!(bad && words.starts_with("No forecast for ") && words.contains(". It ends "), "{words}");
@@ -799,9 +821,23 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_says_how_far_apart_the_points_on_show_are() {
+        let now = Zoned::now();
+        let run = Run::new(now_ms().div_euclid(HOUR_MS) * HOUR_MS);
+        let mut s = State::new();
+        for (run, cells, more) in [(run, "25 km", true), (run.finer(), "10 km", false)] {
+            s.show_example_forecast(model("ifs"), run, vec![6], Vec::new());
+            let about = about_run(&s, Side::Left, &now);
+            assert_eq!(detail(&s, Side::Left, &now), cells);
+            assert!(about.contains(cells) && about.contains("Those 10 km apart come out") == more, "{about}");
+        }
+        assert_eq!([2.5, 3.0, 28.0].map(km), ["2.5 km", "3 km", "28 km"]);
+    }
+
+    #[test]
     fn a_rate_says_which_hours_it_is_the_average_of() {
         let now: Zoned = NEW_YORK.parse().unwrap();
-        let run = crate::forecast::Run { ms: ms("2026-12-26T12:00:00Z") };
+        let run = Run::new(ms("2026-12-26T12:00:00Z"));
         let mut s = State::new();
         let mut said = |id, hour| {
             s.show_example_forecast(model(id), run, vec![hour], Vec::new());
