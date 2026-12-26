@@ -21,8 +21,6 @@ pub fn is_passing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
     }
 }
 
-/// Requests under way that nothing may hold up.
-static PRESSING: AtomicUsize = AtomicUsize::new(0);
 /// The server was reached, and has nothing there.
 pub fn is_missing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     matches!(error.downcast_ref(), Some(ureq::Error::StatusCode(404 | 410)))
@@ -38,6 +36,9 @@ pub struct Answer {
     /// It mustn't be kept at all.
     pub private: bool,
 }
+
+/// Requests under way that nothing may hold up.
+static PRESSING: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone)]
 pub struct Client {

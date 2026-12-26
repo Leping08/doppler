@@ -149,9 +149,7 @@ impl Machine {
     pub fn new() -> Self {
         Self { watch: Watch::new(), network: NetworkStatus::UNKNOWN, visible: true, hidden_ms: None, resting: false }
     }
-}
 
-impl Machine {
     /// The system says there is a network.
     pub fn online(&self) -> bool {
         self.network.online
