@@ -1,0 +1,506 @@
+//! Fetches the pictures a view needs: from the satellites' own files, or nowCOAST while those can't be had.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use rune::AppHandle;
+
+use super::goes::{self, Bird, Entry, Squares, StormBox, Window};
+use super::nowcoast::{self, Feed};
+use super::{EARLIER_MS, LATER_MS, MOST, Origin, Picture, Plan, fits};
+use crate::State;
+use crate::feed::parallel;
+use crate::net::Result;
+use crate::recovery::{Connection, Woke, now_ms};
+
+const POLL: Duration = Duration::from_secs(60);
+const WORKERS: usize = 3;
+/// Pictures in a row that can't be had before waiting a while.
+const MOST_BAD: usize = 3;
+const MOST_LISTING_BYTES: u64 = 1 << 20;
+/// How long nowCOAST stands in before the satellites' files are tried again.
+const STAND_IN: Duration = Duration::from_secs(5 * 60);
+/// Both satellites scan the lower 48 states at once, and their files come seconds apart. One whose
+/// newest is older than this has stopped, and isn't waited for.
+const TOGETHER_MS: i64 = 4 * 60_000;
+const STOPPED_MS: i64 = 12 * 60_000;
+/// How often to ask where the satellites' boxes are. They stay put for hours.
+const BOXES_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// What the feed should fetch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Want {
+    pub plan: Plan,
+    /// The scans that need clouds, oldest first. With none, the newest picture will do.
+    pub times: Vec<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Ask {
+    Show(Want),
+    /// Keep the pictures, but fetch no more.
+    Paused,
+    #[default]
+    Off,
+    /// Time or the network was lost: try now, on new connections.
+    Again,
+}
+
+pub enum Update {
+    /// Every picture held, and what was asked for if that's all there is of it.
+    Pictures(Vec<Arc<Picture>>, Option<Want>),
+    /// Where the satellites' boxes are.
+    Boxes(Vec<StormBox>),
+    Offline,
+}
+
+pub fn start(app: &AppHandle<State>) {
+    let (tx, rx) = mpsc::channel();
+    let told = Arc::new(AtomicU64::new(0));
+    let heard = app.clone();
+    let publish = move |update| heard.update(move |s, _| s.hear_satellite(update));
+    let showing = Arc::new(AtomicI64::new(i64::MAX));
+    let shared = (told.clone(), showing.clone());
+    std::thread::Builder::new().name("satellite".into()).spawn(move || run(&rx, shared, publish)).expect("spawn the satellite thread");
+    app.update(move |s, _| {
+        tx.send(s.satellite.asked.clone()).ok();
+        (s.satellite.feed, s.satellite.told, s.satellite.showing) = (Some(tx), told, showing);
+    });
+}
+
+/// What the feed's thread keeps between requests.
+struct Shelf {
+    connection: Connection,
+    told: Arc<AtomicU64>,
+    showing: Arc<AtomicI64>,
+    /// An hour's files, by where they were listed, when that was, and whether the hour was over.
+    files: HashMap<String, (Instant, bool, Vec<Entry>)>,
+    /// The times nowCOAST has of each of its pictures, and when it said so.
+    listed: HashMap<Feed, (Instant, Vec<i64>)>,
+    squares: Squares,
+    /// When it last looked for the satellites' boxes.
+    looked: Option<Instant>,
+    /// In the order they came.
+    held: Vec<Arc<Picture>>,
+    /// Pictures that couldn't be had. They're tried again with the next listing.
+    bad: Vec<(Origin, i64)>,
+    /// When the satellites' files last couldn't be had.
+    lost: Option<Instant>,
+}
+
+/// The pictures that could be fetched.
+enum Listed {
+    /// The largest window first.
+    Files(Vec<Part>),
+    /// Each of nowCOAST's that go together.
+    NowCoast(Vec<Vec<i64>>),
+}
+
+/// A window, and the files of each of its sources. If it starts rough, those of its coarse sources too.
+struct Part {
+    window: Window,
+    files: Vec<Vec<Entry>>,
+    rough: Vec<Vec<Entry>>,
+}
+
+impl Part {
+    /// The files from the scan at a time, one for each source, if they've all come.
+    fn scan(&self, ms: i64, rough: bool) -> Option<Vec<&Entry>> {
+        let first = nearest(self.window, self.files.first()?, ms)?;
+        if rough { &self.rough } else { &self.files }.iter().map(|files| goes::alongside(files, first)).collect()
+    }
+
+    fn whole(&self, ms: i64) -> bool {
+        self.scan(ms, false).is_some() && self.scan(ms, true).is_some()
+    }
+}
+
+fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), publish: impl Fn(Update)) {
+    let mut shelf = Shelf { connection: Connection::patient(), told, showing, files: HashMap::new(), listed: HashMap::new(), squares: Squares::default(), looked: None, held: Vec::new(), bad: Vec::new(), lost: None };
+    let mut ask = Ask::Off;
+    loop {
+        let mut pause = POLL;
+        if let Ask::Show(want) = &ask {
+            match shelf.fetch(want) {
+                Ok(done) => {
+                    shelf.connection.worked();
+                    publish(Update::Pictures(shelf.held.clone(), done.then(|| want.clone())));
+                    if !done {
+                        pause = Duration::ZERO;
+                    } else if let Some(boxes) = shelf.look_for_boxes(want) {
+                        publish(Update::Boxes(boxes));
+                    }
+                }
+                // The box may have moved on. The satellite's usual pictures are still there.
+                Err(error) if want.plan.is_of_a_storm() => {
+                    eprintln!("satellite box: {error}");
+                    shelf.looked = Some(Instant::now());
+                    publish(Update::Boxes(Vec::new()));
+                }
+                Err(error) => {
+                    eprintln!("satellite: {error}");
+                    publish(Update::Offline);
+                    pause = shelf.connection.failed();
+                }
+            }
+        }
+        match shelf.connection.wait(asks, pause) {
+            Woke::Asked(asked) => {
+                for next in asked {
+                    if next == Ask::Again {
+                        shelf.connection.reconnect();
+                        shelf.look_again();
+                    } else {
+                        ask = next;
+                    }
+                }
+            }
+            Woke::Slept => shelf.look_again(),
+            Woke::Due => {}
+            Woke::Quit => return,
+        }
+        if ask == Ask::Off {
+            shelf.held.clear();
+            shelf.squares.clear();
+            shelf.looked = None;
+        }
+    }
+}
+
+impl Shelf {
+    /// Lists everything that may have changed afresh, and tries the satellites' files first.
+    fn look_again(&mut self) {
+        self.lost = None;
+        self.listed.clear();
+        self.files.retain(|_, listed| listed.1);
+    }
+
+    /// Finds where the satellites' boxes are now, if it's time to and one picture is on show.
+    fn look_for_boxes(&mut self, want: &Want) -> Option<Vec<StormBox>> {
+        if want.times.len() > 1 || self.looked.is_some_and(|at| at.elapsed() < BOXES_EVERY) {
+            return None;
+        }
+        self.looked = Some(Instant::now());
+        let birds: Vec<Bird> = Bird::ALL.into_iter().filter(|b| want.plan.windows.iter().any(|w| w.bird == *b)).collect();
+        // Without them there are still the usual pictures.
+        Some(goes::storm_boxes(&self.connection.client, &birds, now_ms()).unwrap_or_else(|error| {
+            eprintln!("satellite boxes: {error}");
+            Vec::new()
+        }))
+    }
+
+    /// Fetches the next few pictures wanted, and says whether that's all of them. Until it is, those
+    /// of the ground last on show stay to stand in.
+    fn fetch(&mut self, want: &Want) -> Result<bool> {
+        let resting = self.lost.is_some_and(|at| at.elapsed() < STAND_IN);
+        if !want.plan.windows.is_empty() && !(resting && want.plan.frame.is_some()) {
+            match self.fetch_from(Origin::Files, want) {
+                Ok(done) => {
+                    self.lost = None;
+                    return Ok(done);
+                }
+                Err(error) if want.plan.frame.is_none() || want.plan.is_of_a_storm() => return Err(error),
+                Err(error) => {
+                    eprintln!("satellite files: {error}");
+                    self.lost = Some(Instant::now());
+                }
+            }
+        }
+        let done = self.fetch_from(Origin::NowCoast, want);
+        if done.is_err() {
+            self.lost = None;
+        }
+        done
+    }
+
+    fn fetch_from(&mut self, origin: Origin, want: &Want) -> Result<bool> {
+        let told = self.told.load(Ordering::Relaxed);
+        let listed = self.list(origin, want)?;
+        // Where one can't be had, the next nearest does.
+        let good: Vec<i64> = listed.times().into_iter().filter(|&ms| !self.bad.contains(&(origin, ms))).collect();
+        let most = if origin == Origin::Files { want.plan.most() } else { MOST };
+        let needed = needed(&want.times, &good, most);
+        if needed.is_empty() && origin == Origin::Files && want.plan.frame.is_some() {
+            return Err("none from around this time".into());
+        }
+        tidy(&mut self.held, &want.plan, &needed);
+        let has = |ms: i64, rough: bool| self.held.iter().any(|p| p.ms == ms && p.origin == origin && p.plan == want.plan && (rough || !p.rough));
+        let missing: Vec<i64> = needed.iter().copied().filter(|&ms| !has(ms, false)).collect();
+        // Every picture shows coarse before any is sharpened, unless there's one to stand in.
+        let stands_in = |p: &Arc<Picture>, ms: i64| {
+            let near = p.plan.kind == want.plan.kind && p.origin == origin && (p.ms - ms).abs() < 60_000;
+            near && want.plan.windows.iter().all(|w| p.plan.windows.iter().any(|h| h.covers(*w)))
+        };
+        let rough: Vec<i64> = match origin == Origin::Files && want.plan.starts_rough(needed.len()) {
+            true => missing.iter().copied().filter(|&ms| !has(ms, true) && !self.held.iter().any(|p| stands_in(p, ms))).collect(),
+            false => Vec::new(),
+        };
+        let (mut todo, rough) = if rough.is_empty() { (missing, false) } else { (rough, true) };
+        let showing = self.showing.load(Ordering::Relaxed);
+        todo.sort_by_key(|ms| ms.abs_diff(showing));
+        // The first goes alone, so that it shows at once. The files' squares come a few at a time.
+        let alone = origin == Origin::Files || todo.len() == needed.len();
+        let batch = &todo[..todo.len().min(if alone { 1 } else { WORKERS })];
+        let wanted = || self.told.load(Ordering::Relaxed) == told;
+        let pictures = match &batch {
+            [ms] => vec![self.picture(&listed, &want.plan, *ms, rough, &wanted)],
+            _ => parallel(batch, |&ms| self.picture(&listed, &want.plan, ms, rough, &wanted)),
+        };
+        let mut lost = None;
+        for (&ms, picture) in batch.iter().zip(pictures) {
+            match picture {
+                Ok(Some(picture)) => {
+                    // In place of the rough one.
+                    self.held.retain(|p| (p.ms, p.origin, &p.plan) != (ms, origin, &want.plan));
+                    self.held.push(Arc::new(picture));
+                }
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    eprintln!("satellite picture: {error}");
+                    self.bad.push((origin, ms));
+                    lost = Some(error);
+                }
+            }
+        }
+        let none = !self.held.iter().any(|p| p.plan == want.plan && p.origin == origin);
+        let bad = self.bad.iter().filter(|b| b.0 == origin).count();
+        if let Some(error) = lost {
+            if want.plan.is_of_a_storm() {
+                return Err(error);
+            }
+            // Is the network still there?
+            self.files.retain(|_, listed| listed.1);
+            self.listed.clear();
+            let bads = std::mem::take(&mut self.bad);
+            self.list(origin, want)?;
+            self.bad = bads;
+            return if none && bad >= MOST_BAD { Err(error) } else { Ok(false) };
+        }
+        if none && bad > 0 {
+            return Err("no picture from around this time could be had".into());
+        }
+        let done = !rough && batch.len() == todo.len();
+        if done {
+            self.held.retain(|p| p.plan == want.plan && p.origin == origin);
+        }
+        Ok(done)
+    }
+
+    fn list(&mut self, origin: Origin, want: &Want) -> Result<Listed> {
+        let kind = want.plan.kind;
+        if origin == Origin::NowCoast {
+            let mut all = Vec::new();
+            for &feed in nowcoast::feeds(kind) {
+                if self.listed.get(&feed).is_none_or(|(at, _)| at.elapsed() >= POLL) {
+                    let times = nowcoast::list(&self.connection.client, feed)?;
+                    self.listed.insert(feed, (Instant::now(), times));
+                    self.bad.retain(|b| b.0 != origin);
+                }
+                all.push(self.listed[&feed].1.clone());
+            }
+            return Ok(Listed::NowCoast(all));
+        }
+        let now = now_ms();
+        let first = want.times.first().map_or(now, |&ms| ms.min(now)) - EARLIER_MS;
+        let last = want.times.last().map_or(now, |&ms| (ms + LATER_MS).min(now));
+        let mut windows = want.plan.windows.clone();
+        windows.sort_by_key(|w| std::cmp::Reverse(w.cols * w.rows));
+        let rough = want.plan.starts_rough(want.times.len());
+        let mut parts = Vec::new();
+        for window in windows {
+            let urls = |grain: usize| goes::sources(kind, grain).into_iter().map(|source| hours(first, last).map(|hour| Ok((hour, goes::listing(window, source, hour)?))).collect()).collect::<Result<Vec<Vec<_>>>>();
+            parts.push((window, urls(window.grain)?, if rough { urls(goes::COARSE)? } else { Vec::new() }));
+        }
+        self.refresh(parts.iter().flat_map(|(_, files, rough)| files.iter().chain(rough)).flatten())?;
+        let read = |sources: Vec<Vec<(i64, String)>>| sources.iter().map(|urls| urls.iter().filter_map(|(_, url)| self.files.get(url)).flat_map(|f| f.2.iter().cloned()).collect()).collect();
+        Ok(Listed::Files(parts.into_iter().map(|(window, files, rough)| Part { window, files: read(files), rough: read(rough) }).collect()))
+    }
+
+    /// Lists the files of some hours again, where there may be new ones.
+    fn refresh<'a>(&mut self, hours: impl Iterator<Item = &'a (i64, String)>) -> Result<()> {
+        /// An hour's last file may take this long to come.
+        const LATE_MS: i64 = 20 * 60_000;
+        const MOST_KEPT: usize = 128;
+        const AT_ONCE: usize = 6;
+        let stale: BTreeSet<&(i64, String)> = hours.filter(|(_, url)| self.files.get(url).is_none_or(|(at, over, _)| !over && at.elapsed() >= POLL)).collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        if self.files.len() + stale.len() > MOST_KEPT {
+            self.files.retain(|_, listed| !listed.1);
+        }
+        let stale: Vec<_> = stale.into_iter().collect();
+        for some in stale.chunks(AT_ONCE) {
+            let lists = parallel(some, |(_, url)| goes::entries(&String::from_utf8(self.connection.client.answer(url, MOST_LISTING_BYTES)?.1)?));
+            for ((hour, url), list) in some.iter().zip(lists) {
+                self.files.insert(url.clone(), (Instant::now(), now_ms() > hour + HOUR_MS + LATE_MS, list?));
+            }
+        }
+        self.bad.retain(|b| b.0 != Origin::Files);
+        Ok(())
+    }
+
+    fn picture(&self, listed: &Listed, plan: &Plan, ms: i64, rough: bool, wanted: &(impl Fn() -> bool + Sync)) -> Result<Option<Picture>> {
+        let mut sheets = Vec::new();
+        let origin = match listed {
+            Listed::NowCoast(times) => {
+                let frame = plan.frame.ok_or("nowCOAST doesn't cover this")?;
+                for (&feed, times) in nowcoast::feeds(plan.kind).iter().zip(times) {
+                    // Those that go together are taken a few minutes apart at most.
+                    let near = times.iter().copied().min_by_key(|t| (t - ms).abs()).filter(|t| (t - ms).abs() <= LATER_MS).ok_or("a part of the picture is missing")?;
+                    sheets.push(nowcoast::fetch(&self.connection.client, frame, feed, near, sheets.is_empty())?);
+                }
+                Origin::NowCoast
+            }
+            Listed::Files(parts) => {
+                for window in &plan.windows {
+                    let Some(scan) = parts.iter().find(|p| p.window == *window).and_then(|p| p.scan(ms, rough)) else { continue };
+                    let window = if rough { window.at_grain(goes::COARSE) } else { *window };
+                    let Some(more) = goes::fetch(&self.connection.client, &scan, window, plan.kind, &self.squares, wanted)? else { return Ok(None) };
+                    sheets.extend(more);
+                }
+                Origin::Files
+            }
+        };
+        Ok(Some(Picture { ms, plan: plan.clone(), origin, rough, sheets }))
+    }
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// When each hour began that files from one time to another may be listed under.
+fn hours(first_ms: i64, last_ms: i64) -> impl Iterator<Item = i64> {
+    const MOST_HOURS: i64 = 4;
+    let last = last_ms.div_euclid(HOUR_MS);
+    (first_ms.div_euclid(HOUR_MS).max(last - MOST_HOURS + 1)..=last).map(|hour| hour * HOUR_MS)
+}
+
+/// A window's file from the scan at a time.
+fn nearest(window: Window, files: &[Entry], ms: i64) -> Option<&Entry> {
+    files.iter().min_by_key(|e| (e.ms(window) - ms).abs()).filter(|e| (e.ms(window) - ms).abs() < TOGETHER_MS)
+}
+
+impl Listed {
+    /// When the pictures were taken, oldest first. One that another satellite's part is still to come
+    /// for isn't there yet.
+    fn times(&self) -> Vec<i64> {
+        match self {
+            Listed::NowCoast(times) => {
+                let Some((first, others)) = times.split_first() else { return Vec::new() };
+                let near = |ms: i64| others.iter().all(|times| times.iter().any(|t| (t - ms).abs() <= LATER_MS));
+                first.iter().copied().filter(|&ms| near(ms)).collect()
+            }
+            Listed::Files(parts) => {
+                let Some((part, others)) = parts.split_first() else { return Vec::new() };
+                let stopped = |p: &Part, ms: i64| p.files[0].last().is_none_or(|newest| newest.ms(p.window) < ms - STOPPED_MS);
+                let whole = |ms: &i64| part.whole(*ms) && others.iter().all(|p| p.whole(*ms) || stopped(p, *ms));
+                part.files[0].iter().map(|e| e.ms(part.window)).filter(whole).collect()
+            }
+        }
+    }
+}
+
+/// Lets go of pictures that aren't needed once there are more than an hour's, and of any made for
+/// another view but the last before this, so that a view that keeps moving can't pile them up.
+fn tidy(held: &mut Vec<Arc<Picture>>, plan: &Plan, needed: &[i64]) {
+    let last = held.iter().rev().map(|p| &p.plan).find(|p| *p != plan).cloned();
+    held.retain(|p| p.plan == *plan || Some(&p.plan) == last.as_ref());
+    let mut spare = held.iter().filter(|p| p.plan == *plan).count().saturating_sub(MOST);
+    held.retain(|p| {
+        let drop = spare > 0 && p.plan == *plan && !needed.contains(&p.ms);
+        spare -= drop as usize;
+        !drop
+    });
+}
+
+/// The listed pictures that some scans need, newest first. If that's more than `most`, only the first of
+/// every 10 minutes counts, or of every 15 or 20, and the newest. They go by the clock, so that the next scan
+/// needs no others.
+fn needed(scans: &[i64], listed: &[i64], most: usize) -> Vec<i64> {
+    const STEP_MS: i64 = 5 * 60_000;
+    let from = |listed: &[i64]| {
+        let nearest = |ms: &i64| listed.iter().copied().filter(|&p| fits(p, *ms)).min_by_key(|p| (p - ms).abs());
+        let mut needed: Vec<i64> = if scans.is_empty() { listed.last().copied().into_iter().collect() } else { scans.iter().filter_map(nearest).collect() };
+        needed.sort_unstable_by(|a, b| b.cmp(a));
+        needed.dedup();
+        needed.truncate(MOST);
+        needed
+    };
+    let mut needed = from(listed);
+    for steps in 2..=4 {
+        if needed.len() <= most {
+            break;
+        }
+        let part = |ms: i64| ms.div_euclid(steps * STEP_MS);
+        let first = |i: usize| i + 1 == listed.len() || i == 0 || part(listed[i]) != part(listed[i - 1]);
+        needed = from(&(0..listed.len()).filter(|&i| first(i)).map(|i| listed[i]).collect::<Vec<_>>());
+    }
+    needed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::satellite::goes::Sector;
+    use crate::satellite::tests::{MINUTE, filled, over, plan};
+
+    #[test]
+    fn a_loop_needs_each_picture_once_and_none_for_scans_without_one() {
+        let listed = [0, 5, 10, 15, 20].map(|m| m * MINUTE);
+        assert_eq!(needed(&[4, 6, 11, 28, 90].map(|m| m * MINUTE), &listed, MOST), [20, 10, 5].map(|m| m * MINUTE));
+        assert_eq!(needed(&[], &listed, MOST), [20 * MINUTE], "with no scan the newest will do");
+        assert!(needed(&[MINUTE], &[], MOST).is_empty());
+        let (many, scans): (Vec<i64>, Vec<i64>) = ((0..500).collect(), (0..500).collect());
+        assert_eq!(needed(&scans, &many, MOST).len(), MOST);
+        // An hour that's too much is thinned out, and the next scan asks for only one more.
+        let hour = |from: i64| (from..from + 13).map(|i| i * 5 * MINUTE).collect::<Vec<_>>();
+        let all: Vec<i64> = (0..30).map(|i| i * 5 * MINUTE).collect();
+        let [few, next] = [2, 3].map(|from| needed(&hour(from), &all[..from as usize + 13], 8));
+        assert!(few.len() <= 8 && few[0] == 14 * 5 * MINUTE && next.iter().filter(|ms| !few.contains(ms)).count() == 1, "{few:?} {next:?}");
+        assert!(hour(2).iter().all(|&ms| few.iter().any(|&p| fits(p, ms))), "every scan still has one");
+        assert!(needed(&hour(2), &all, 5).len() <= 5);
+    }
+
+    #[test]
+    fn only_the_view_before_this_one_is_kept_while_another_loads() {
+        let plans = [-97.0, -90.0, -84.0].map(|lon| plan(over(35.3, lon, 16.0)));
+        let mut held: Vec<_> = plans.iter().flat_map(|p| (0..3).map(|m| filled(m, p, 9))).collect();
+        let next = plan(over(40.0, -80.0, 16.0));
+        tidy(&mut held, &next, &[]);
+        assert!(held.len() == 3 && held.iter().all(|p| p.plan == plans[2]));
+        let mut held: Vec<_> = (0..40).map(|m| Arc::new(Picture { ms: m * MINUTE, plan: next.clone(), origin: Origin::Files, rough: false, sheets: Vec::new() })).collect();
+        tidy(&mut held, &next, &[0, MINUTE]);
+        assert!(held.len() == MOST && held[1].ms == MINUTE, "what's needed stays, however old");
+    }
+
+    #[test]
+    fn a_picture_waits_for_both_satellites_unless_one_has_stopped() {
+        let window = |bird| Window { bird, sector: Sector::States, grain: goes::COARSE, col: 0, row: 0, cols: 250, rows: 250 };
+        let files = |minutes: &[i64]| minutes.iter().map(|m| Entry { key: String::new(), start_ms: m * MINUTE, end_ms: m * MINUTE }).collect::<Vec<_>>();
+        let times = |west: &[i64]| {
+            let part = |bird, minutes: &[i64]| Part { window: window(bird), files: vec![files(minutes)], rough: Vec::new() };
+            let listed = Listed::Files(vec![part(Bird::East, &[0, 5, 10, 15, 20]), part(Bird::West, west)]);
+            listed.times().iter().map(|ms| ms / MINUTE).collect::<Vec<_>>()
+        };
+        assert_eq!(times(&[0, 5, 10, 15, 20]), [0, 5, 10, 15, 20]);
+        assert_eq!(times(&[0, 5, 10, 15]), [0, 5, 10, 15], "the west's newest is on its way");
+        assert_eq!(times(&[0, 5]), [0, 5, 20], "the west has stopped");
+        assert_eq!(times(&[]), [0, 5, 10, 15, 20]);
+        let picked = nearest(window(Bird::West), &files(&[0, 5]), 6 * MINUTE).unwrap().start_ms;
+        assert_eq!(picked, 5 * MINUTE);
+        assert!(nearest(window(Bird::West), &files(&[0, 5]), 12 * MINUTE).is_none(), "halves of a picture are from the same scan");
+    }
+
+    #[test]
+    fn a_picture_waits_for_every_channel_it_is_made_from() {
+        let window = Window { bird: Bird::East, sector: Sector::States, grain: 1, col: 0, row: 0, cols: 250, rows: 250 };
+        let files = |minutes: &[i64]| minutes.iter().map(|m| Entry { key: String::new(), start_ms: m * MINUTE, end_ms: m * MINUTE }).collect::<Vec<_>>();
+        let times = |red: &[i64], blue: &[i64]| Listed::Files(vec![Part { window, files: vec![files(red), files(blue)], rough: Vec::new() }]).times().len();
+        assert_eq!(times(&[0, 5, 10], &[0, 5, 10]), 3);
+        assert_eq!(times(&[0, 5, 10], &[0, 5]), 2, "the newest blue is on its way");
+        assert_eq!(times(&[0, 5, 10], &[]), 0);
+    }
+}

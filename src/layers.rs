@@ -53,7 +53,7 @@ impl Layer {
     pub fn start(self, app: &AppHandle<State>) {
         match self {
             Layer::Cells => cells::start(app),
-            Layer::Satellite => satellite::start(app),
+            Layer::Satellite => satellite::feed::start(app),
             Layer::Stations => stations::start(app),
             Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
         }

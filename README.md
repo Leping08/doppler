@@ -154,6 +154,7 @@ left.
   colours of infrared on its cold cloud. True color mixes channels 1, 2 and 3. There's no green among them, so
   that's worked out, and the colours are held back so that none passes for radar. Where the sun is too low,
   storm tops and true color turn to infrared and say so, and visible is striped.
+- `satellite/feed.rs` decides which pictures a view still needs, fetches them, and lets old ones go.
 - `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in
   view, with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight
   1 km or 0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km
