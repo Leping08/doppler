@@ -557,14 +557,15 @@ impl Totals {
     }
 }
 
-/// Fetches pieces of a file, those close together in one request, and decodes them.
+/// Fetches pieces of a file, those close together in one request, and decodes them. They come in the order asked for, whatever
+/// order the file has them in.
 fn read(pieces: &[Piece], mut get: impl FnMut(u64, Option<u64>) -> Result<Option<Vec<u8>>>) -> Result<Option<Read>> {
-    let mut all = Vec::with_capacity(pieces.len());
+    let mut all: Vec<Option<(Part, Message)>> = pieces.iter().map(|_| None).collect();
     for span in spans(pieces) {
         let Some(bytes) = get(span.from, span.to)? else { return Ok(None) };
-        let inside = |piece: &&Piece| piece.from >= span.from && span.to.is_none_or(|to| piece.from < to);
+        let inside = |(_, piece): &(usize, &Piece)| piece.from >= span.from && span.to.is_none_or(|to| piece.from < to);
         let mut messages: Vec<(u64, Vec<Option<Message>>)> = Vec::new();
-        for piece in pieces.iter().filter(inside) {
+        for (i, piece) in pieces.iter().enumerate().filter(inside) {
             let at = match messages.iter().position(|m| m.0 == piece.from) {
                 Some(at) => at,
                 None => {
@@ -576,10 +577,10 @@ fn read(pieces: &[Piece], mut get: impl FnMut(u64, Option<u64>) -> Result<Option
                 }
             };
             let message = messages[at].1.get_mut(piece.nth).and_then(Option::take).ok_or("a field that isn't in its message")?;
-            all.push((piece.part, message));
+            all[i] = Some((piece.part, message));
         }
     }
-    Ok(Some(all))
+    Ok(Some(all.into_iter().flatten().collect()))
 }
 
 struct Span {
@@ -770,6 +771,17 @@ mod tests {
         assert!(read(&pieces, |_, _| Ok(None)).unwrap().is_none(), "nobody wants it any more");
     }
 
+    #[test]
+    fn pieces_come_in_the_order_asked_for_not_the_files() {
+        const MESSAGE: &[u8] = include_bytes!("../../assets/example-forecast.grib2");
+        let (long, far) = (MESSAGE.len() as u64, 200 << 10);
+        let share = Part::Share(|share| share);
+        // GFS keeps whether it snowed after the total it's a share of.
+        let pieces = [piece(far, far + long, share), piece(0, long, AS_IS)];
+        let all = read(&pieces, |_, _| Ok(Some(MESSAGE.to_vec()))).unwrap().unwrap();
+        assert_eq!(all.iter().map(|piece| piece.0).collect::<Vec<_>>(), [share, AS_IS]);
+    }
+
     fn message(from: u16, to: u16, value: f32) -> Message {
         let grid = Grid::lat_lon(2, 2, [30.0, -100.0], [31.0, -99.0], false).unwrap();
         Message { grid, reference_ms: run(12).ms, from_ms: run(12).at(from), to_ms: run(12).at(to), winds_follow_grid: false, values: vec![value; 4] }
@@ -832,5 +844,32 @@ mod tests {
         };
         assert_eq!(files.gather(&frame(Field::Rate, 6), &Mutex::default()).unwrap().unwrap().len(), 3);
         assert_eq!(*read.borrow(), [(6, 2), (3, 1)]);
+    }
+
+    /// Fetches totals as the app does, a few hours in a row so that each is carried on from the last, and writes them out to set
+    /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`.
+    #[test]
+    #[ignore = "asks the models' servers"]
+    fn feed_answers() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
+        let (id, field) = (model(&var("MODEL")), serde_json::from_value::<Field>(var("FIELD").into()).unwrap());
+        let hours: Vec<u16> = var("HOURS").split(',').map(|hour| hour.parse().unwrap()).collect();
+        let (client, shared, model) = (Client::patient(), Shared::default(), MODELS[id]);
+        let out = |run: &Run| {
+            let list = from_hosts(id, |host| pages(&address(host, &model.listing(*run)), |url| client.text(url))).unwrap();
+            let out: Vec<u16> = list.iter().flat_map(|xml| tags(xml, "Key")).filter_map(|key| model.listed(*run, key)).collect();
+            hours.iter().all(|hour| out.contains(hour))
+        };
+        let run = started(model, now_ms()).take(12).find(out).expect("a run with these hours");
+        for hour in hours {
+            let frame = Frame { model: id, field, run, hour };
+            shared.plan().wanted = vec![frame];
+            let start = Instant::now();
+            let picture = fetch(&client, &shared, &frame).unwrap().unwrap();
+            println!("{} {field:?} +{hour} in {:.1?}", model.id(), start.elapsed());
+            let value = |code: &u16| [field.read(*code).map_or(f32::NAN, |read| read.0), 0.0];
+            let bytes: Vec<u8> = picture.codes.iter().flat_map(value).flat_map(f32::to_le_bytes).collect();
+            std::fs::write(format!("{}/{}-{}-{hour}-{field:?}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H")), bytes).unwrap();
+        }
     }
 }
