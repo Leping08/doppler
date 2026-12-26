@@ -23,7 +23,6 @@ const SHORT: &str = "the packed data ends early";
 const DAMAGED: &str = "the packed data is damaged";
 
 /// Unpacks `count` whole numbers of `bits` bits each. The rest are as the file's section 5 gives them.
-#[allow(dead_code, reason = "the GRIB2 reader calls this once it lands")]
 pub fn unpack(data: &[u8], bits: u8, flags: u8, block: u8, interval: u16, count: usize) -> Result<Vec<u32>> {
     if count > MOST {
         return Err("too many numbers to unpack".into());

@@ -161,6 +161,16 @@ impl Units {
     pub fn rain(self, mm: f64) -> String {
         rain(mm, self.distance == Distance::Kilometres)
     }
+
+    /// A forecast depth of snow, such as "0.4 in" or "14 in". Kilometres bring centimetres.
+    pub fn snow(self, mm: f64) -> String {
+        let (depth, unit) = if self.distance == Distance::Kilometres { (mm / 10.0, "cm") } else { (mm / 25.4, "in") };
+        match depth {
+            ..0.095 => format!("Less than 0.1 {unit}"),
+            ..9.95 => format!("{depth:.1} {unit}"),
+            _ => format!("{depth:.0} {unit}"),
+        }
+    }
 }
 
 /// No finer than an estimate deserves, and never "0" for the least of rain.
@@ -196,6 +206,12 @@ mod tests {
         assert_eq!(written, ["Less than 0.01 in", "0.01 in", "0.25 in", "1.0 in", "1.0 in", "2.4 in", "10 in", "33 in"]);
         let millimetres: Vec<String> = [0.1, 0.2, 6.35, 25.4, 837.5].map(|mm| METRIC.rain(mm)).into();
         assert_eq!(millimetres, ["Less than 0.2 mm", "0.2 mm", "6.3 mm", "25 mm", "838 mm"]);
+    }
+
+    #[test]
+    fn snow_is_in_inches_or_centimetres() {
+        assert_eq!([1.0, 10.16, 254.0].map(|mm| Units::default().snow(mm)), ["Less than 0.1 in", "0.4 in", "10 in"]);
+        assert_eq!([0.5, 10.16, 254.0].map(|mm| METRIC.snow(mm)), ["Less than 0.1 cm", "1.0 cm", "25 cm"]);
     }
 
     const METRIC: Units =

@@ -72,9 +72,14 @@ left.
   comes about every six minutes, and the lowest about every minute with storms near the airport. Not every
   airport's radar is always on the air.
 - `level3.rs` opens those files, and the storm cells'.
+- `forecast.rs` says what every weather model has to provide, with a guide to adding one at the top. Nothing shows
+  them yet. `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
+  their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
+  parts together.
+- `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
+  four times a day. `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
 - `forecast/ecmwf.rs` knows which runs of ECMWF's two models, IFS and its AI model AIFS, may be out, which
-  hours each covers, and where each field lies in its files. `forecast/aec.rs` unpacks the fields. Nothing
-  shows them yet.
+  hours each covers, and where each field lies in its files. `forecast/aec.rs` unpacks the fields.
 - `sweep.rs` assembles each pass at each tilt into one byte per gate.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so

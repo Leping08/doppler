@@ -1,0 +1,399 @@
+//! What a forecast can show. Every model's fields are in the same units and colours, so that one can be set
+//! against another.
+
+use serde::{Deserialize, Serialize};
+
+use crate::palette::Product;
+use crate::rainfall::{BANDS, MM_PER_INCH};
+use crate::units::Units;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Field {
+    /// What a radar would see, in dBZ: the strongest echo at any height.
+    #[default]
+    Radar,
+    /// All that falls from the start of the run, in millimetres of water. Snow counts as the water in it.
+    Precipitation,
+    /// How deep the snow that falls from the start of the run would lie, in millimetres.
+    Snowfall,
+    /// In degrees Celsius, 2 m up, as are dew points.
+    Temperature,
+    DewPoint,
+    /// In m/s, 10 m up, with the bearing it blows from.
+    Wind,
+    /// In m/s.
+    Gusts,
+    /// In hPa, as it would be at sea level.
+    Pressure,
+    /// The energy a storm could draw on, in J/kg, for air rising from the ground.
+    Cape,
+    /// How hard storms' updrafts turn 2 to 5 km up, in m²/s²: the most since the hour before.
+    Helicity,
+}
+
+/// What reaches the ground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Rain,
+    Snow,
+    /// Ice pellets or freezing rain, or more than one kind at once.
+    Mix,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Rain, Kind::Snow, Kind::Mix];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Rain => "Rain",
+            Kind::Snow => "Snow",
+            Kind::Mix => "Ice or mix",
+        }
+    }
+}
+
+/// A value and its sRGB colour, with straight alpha.
+type Stop = (f32, [u8; 4]);
+
+/// How a field's values are kept: 0 is no data, and the rest are even steps from one value to another, or of
+/// their logarithm. The top two bits hold the [`Kind`], if the model gives one.
+#[derive(Clone, Copy)]
+struct Scale {
+    least: f32,
+    most: f32,
+    /// Amounts below this take even steps, and those above it steps of an even ratio.
+    knee: Option<f32>,
+}
+
+const KIND_SHIFT: u32 = 14;
+const VALUE_BITS: u16 = (1 << KIND_SHIFT) - 1;
+/// Steps between the least value and the most.
+const STEPS: f32 = (VALUE_BITS - 1) as f32;
+/// Colours in a row of [`Field::table`]. There's a row for no kind, then one for each.
+pub const COLORS: usize = 1024;
+
+impl Field {
+    pub const ALL: [Field; 10] = [
+        Field::Radar,
+        Field::Precipitation,
+        Field::Snowfall,
+        Field::Temperature,
+        Field::DewPoint,
+        Field::Wind,
+        Field::Gusts,
+        Field::Pressure,
+        Field::Cape,
+        Field::Helicity,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Field::Radar => "Simulated radar",
+            Field::Precipitation => "Precipitation",
+            Field::Snowfall => "Snowfall",
+            Field::Temperature => "Temperature",
+            Field::DewPoint => "Dew point",
+            Field::Wind => "Wind",
+            Field::Gusts => "Wind gusts",
+            Field::Pressure => "Pressure",
+            Field::Cape => "Storm energy",
+            Field::Helicity => "Storm rotation",
+        }
+    }
+
+    /// Adds up from the start of the run, rather than being true at one time.
+    pub fn is_total(self) -> bool {
+        matches!(self, Field::Precipitation | Field::Snowfall)
+    }
+
+    fn scale(self) -> Scale {
+        let (least, most, knee) = match self {
+            Field::Radar => (-10.0, 85.0, None),
+            Field::Precipitation => (0.0, 6553.5, Some(3.0)),
+            Field::Snowfall => (0.0, 20_000.0, Some(10.0)),
+            Field::Temperature | Field::DewPoint => (-90.0, 65.0, None),
+            Field::Wind | Field::Gusts => (0.0, 120.0, None),
+            Field::Pressure => (850.0, 1100.0, None),
+            Field::Cape => (0.0, 10_000.0, None),
+            Field::Helicity => (0.0, 1500.0, None),
+        };
+        Scale { least, most, knee }
+    }
+
+    /// NaN is no data. Anything past the ends of the scale is at them.
+    pub fn code(self, value: f32, kind: Option<Kind>) -> u16 {
+        if value.is_nan() {
+            return 0;
+        }
+        let Scale { least, most, knee } = self.scale();
+        let value = value.clamp(least, most);
+        let along = match knee {
+            Some(knee) => (value / knee).ln_1p() / (most / knee).ln_1p(),
+            None => (value - least) / (most - least),
+        };
+        let kind = kind.map_or(0, |kind| kind as u16 + 1);
+        kind << KIND_SHIFT | (1 + (along * STEPS).round() as u16)
+    }
+
+    pub fn read(self, code: u16) -> Option<(f32, Option<Kind>)> {
+        let along = (code & VALUE_BITS).checked_sub(1)? as f32 / STEPS;
+        let kind = (code >> KIND_SHIFT).checked_sub(1).map(|kind| Kind::ALL[kind as usize]);
+        Some((self.value(along), kind))
+    }
+
+    /// The value some way along the scale, from 0 to 1.
+    fn value(self, along: f32) -> f32 {
+        let Scale { least, most, knee } = self.scale();
+        match knee {
+            Some(knee) => (along * (most / knee).ln_1p()).exp_m1() * knee,
+            None => least + along * (most - least),
+        }
+    }
+
+    // ---- colours
+
+    /// The same in dark and light, as the radar's are.
+    fn stops(self) -> &'static [Stop] {
+        match self {
+            // The radar's own, rain's depths and snow's are elsewhere.
+            Field::Radar | Field::Precipitation | Field::Snowfall => &[],
+            // Freezing falls where blue meets green.
+            Field::Temperature => &[
+                (-45.0, [236, 214, 246, 225]),
+                (-34.0, [178, 128, 214, 225]),
+                (-23.0, [104, 78, 184, 225]),
+                (-12.0, [54, 96, 200, 225]),
+                (-4.0, [70, 156, 226, 225]),
+                (-0.2, [168, 216, 240, 225]),
+                (0.2, [96, 178, 152, 225]),
+                (8.0, [82, 164, 92, 225]),
+                (16.0, [178, 200, 84, 225]),
+                (22.0, [244, 214, 92, 225]),
+                (28.0, [240, 156, 60, 225]),
+                (34.0, [218, 78, 48, 225]),
+                (40.0, [150, 28, 52, 225]),
+                (47.0, [92, 18, 66, 225]),
+            ],
+            // Brown is dry, and green to violet is humid.
+            Field::DewPoint => &[
+                (-30.0, [78, 56, 44, 225]),
+                (-12.0, [136, 104, 76, 225]),
+                (0.0, [192, 170, 138, 225]),
+                (8.0, [214, 214, 184, 225]),
+                (12.0, [148, 196, 140, 225]),
+                (16.0, [74, 158, 92, 225]),
+                (20.0, [30, 126, 110, 225]),
+                (24.0, [38, 92, 168, 225]),
+                (28.0, [118, 66, 176, 225]),
+            ],
+            Field::Wind | Field::Gusts => &[
+                (0.0, [92, 108, 132, 40]),
+                (3.0, [96, 126, 164, 110]),
+                (7.0, [76, 140, 204, 205]),
+                (11.0, [54, 168, 172, 225]),
+                (15.0, [104, 188, 98, 225]),
+                (20.0, [240, 208, 84, 225]),
+                (26.0, [238, 138, 54, 225]),
+                (33.0, [208, 50, 54, 225]),
+                (45.0, [178, 52, 150, 225]),
+                (60.0, [246, 214, 246, 225]),
+            ],
+            Field::Pressure => &[
+                (960.0, [92, 48, 150, 190]),
+                (985.0, [78, 92, 190, 170]),
+                (1000.0, [86, 148, 206, 140]),
+                (1013.0, [150, 172, 180, 90]),
+                (1025.0, [222, 172, 104, 140]),
+                (1040.0, [206, 110, 66, 170]),
+                (1055.0, [150, 48, 48, 190]),
+            ],
+            Field::Cape => &[
+                (100.0, [96, 150, 170, 0]),
+                (250.0, [96, 160, 170, 120]),
+                (1000.0, [122, 186, 108, 215]),
+                (2000.0, [244, 210, 84, 225]),
+                (3000.0, [238, 136, 52, 225]),
+                (4000.0, [208, 50, 54, 225]),
+                (5500.0, [184, 56, 158, 225]),
+                (7500.0, [244, 206, 244, 225]),
+            ],
+            Field::Helicity => &[
+                (10.0, [92, 120, 160, 0]),
+                (25.0, [88, 130, 184, 200]),
+                (50.0, [64, 168, 170, 235]),
+                (75.0, [244, 212, 88, 240]),
+                (100.0, [238, 138, 52, 245]),
+                (150.0, [208, 46, 54, 250]),
+                (250.0, [150, 34, 112, 255]),
+                (400.0, [242, 206, 242, 255]),
+            ],
+        }
+    }
+
+    /// The colour of a value. Only simulated radar's depends on what falls.
+    pub fn color(self, value: f32, kind: Option<Kind>) -> [u8; 4] {
+        match (self, kind) {
+            (Field::Radar, Some(Kind::Snow)) => blend(SNOW_ECHO, value),
+            (Field::Radar, Some(Kind::Mix)) => blend(MIX_ECHO, value),
+            (Field::Radar, _) => Product::Reflectivity.color(value),
+            (Field::Precipitation, _) => band(&BANDS, value),
+            (Field::Snowfall, _) => band(&SNOW_BANDS, value),
+            _ => blend(self.stops(), value),
+        }
+    }
+
+    /// Colours at even steps along the scale: a row for no kind, then one for each.
+    pub fn table(self) -> Vec<[u8; 4]> {
+        let kinds = [None, Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix)];
+        kinds.iter().flat_map(|kind| (0..COLORS).map(move |i| self.color(self.value(i as f32 / (COLORS - 1) as f32), *kind))).collect()
+    }
+
+    /// The values at the ends of the legend. Depths have bands instead.
+    pub fn legend(self) -> Option<(f32, f32)> {
+        Some(match self {
+            Field::Radar => (5.0, 75.0),
+            Field::Precipitation | Field::Snowfall => return None,
+            Field::Temperature => (-35.0, 45.0),
+            Field::DewPoint => (-25.0, 28.0),
+            Field::Wind | Field::Gusts => (0.0, 50.0),
+            Field::Pressure => (970.0, 1050.0),
+            Field::Cape => (0.0, 6000.0),
+            Field::Helicity => (0.0, 300.0),
+        })
+    }
+
+    /// A value as the user reads it.
+    pub fn format(self, value: f32, units: Units) -> String {
+        let value = value as f64;
+        match self {
+            Field::Radar => format!("{value:.0} dBZ"),
+            Field::Precipitation => units.rain(value),
+            Field::Snowfall => units.snow(value),
+            Field::Temperature | Field::DewPoint => units.temperature(value),
+            Field::Wind | Field::Gusts => units.wind(value),
+            Field::Pressure => format!("{value:.0} mb"),
+            Field::Cape => format!("{} J/kg", crate::units::thousands((value / 10.0).round() as i64 * 10)),
+            Field::Helicity => format!("{value:.0} m\u{b2}/s\u{b2}"),
+        }
+    }
+}
+
+/// Snow in blues and mixes in pinks, neither of which the radar's colours for rain have below hail's.
+const SNOW_ECHO: &[Stop] = &[
+    (4.0, [150, 176, 214, 0]),
+    (10.0, [156, 184, 222, 110]),
+    (16.0, [132, 176, 232, 215]),
+    (22.0, [92, 144, 226, 250]),
+    (28.0, [58, 104, 208, 255]),
+    (34.0, [48, 68, 172, 255]),
+    (42.0, [40, 38, 124, 255]),
+    (55.0, [28, 22, 78, 255]),
+];
+const MIX_ECHO: &[Stop] = &[
+    (4.0, [226, 170, 206, 0]),
+    (10.0, [228, 176, 210, 110]),
+    (16.0, [234, 158, 204, 215]),
+    (22.0, [232, 122, 188, 250]),
+    (30.0, [212, 76, 164, 255]),
+    (38.0, [170, 44, 138, 255]),
+    (48.0, [120, 26, 106, 255]),
+    (60.0, [78, 14, 72, 255]),
+];
+
+/// Bands from each depth of snow, in inches, to the next.
+pub const SNOW_BANDS: [(f64, [u8; 4]); 11] = [
+    (0.1, [150, 176, 208, 120]),
+    (1.0, [160, 196, 234, 215]),
+    (2.0, [104, 158, 224, 245]),
+    (4.0, [58, 112, 204, 255]),
+    (6.0, [46, 72, 168, 255]),
+    (8.0, [86, 58, 168, 255]),
+    (12.0, [142, 62, 178, 255]),
+    (18.0, [198, 72, 168, 255]),
+    (24.0, [236, 112, 152, 255]),
+    (36.0, [248, 172, 160, 255]),
+    (48.0, [252, 232, 214, 255]),
+];
+
+fn blend(stops: &[Stop], value: f32) -> [u8; 4] {
+    let next = stops.partition_point(|s| s.0 <= value);
+    let (Some(&(lo, a)), Some(&(hi, b))) = (stops.get(next.wrapping_sub(1)), stops.get(next)) else {
+        return stops[next.min(stops.len() - 1)].1;
+    };
+    let t = (value - lo) / (hi - lo);
+    std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
+}
+
+fn band(bands: &[(f64, [u8; 4])], mm: f32) -> [u8; 4] {
+    match bands.partition_point(|b| b.0 * MM_PER_INCH <= mm as f64) {
+        0 => [0; 4],
+        n => bands[n - 1].1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_survive_their_codes() {
+        // Finer than anyone reads them, and for depths within a thousandth.
+        let known = [
+            (Field::Radar, 47.3, 0.01),
+            (Field::Precipitation, 0.254, 0.002),
+            (Field::Precipitation, 812.0, 0.6),
+            (Field::Snowfall, 25.4, 0.05),
+            (Field::Temperature, -40.0, 0.01),
+            (Field::Wind, 7.2, 0.01),
+            (Field::Pressure, 1013.2, 0.02),
+            (Field::Cape, 2500.0, 1.0),
+            (Field::Helicity, 75.0, 0.1),
+        ];
+        for (field, value, close) in known {
+            for kind in [None, Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix)] {
+                let (back, same) = field.read(field.code(value, kind)).unwrap();
+                assert!((back - value).abs() <= close && same == kind, "{field:?} {value} came back as {back} {same:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn no_data_is_not_a_value() {
+        for field in Field::ALL {
+            assert_eq!(field.read(field.code(f32::NAN, Some(Kind::Snow))), None);
+            let Scale { least, most, .. } = field.scale();
+            let ends = [f32::NEG_INFINITY, f32::INFINITY].map(|v| field.read(field.code(v, Some(Kind::Mix))).unwrap().0);
+            assert!((ends[0] - least).abs() < 1e-3 && (ends[1] / most - 1.0).abs() < 1e-3, "{field:?} runs from {ends:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_model_leaves_out_and_calm_dry_weather_let_the_map_through() {
+        for (field, value) in [(Field::Radar, -10.0), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0)] {
+            for kind in [None, Some(Kind::Snow), Some(Kind::Mix)] {
+                assert_eq!(field.color(value, kind)[3], 0, "{field:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rain_looks_as_the_radar_shows_it_and_snow_and_ice_do_not() {
+        for dbz in [15.0, 25.0, 35.0, 45.0] {
+            let rain = Field::Radar.color(dbz, Some(Kind::Rain));
+            assert_eq!(rain, Product::Reflectivity.color(dbz));
+            let apart = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(b) as u32).sum::<u32>();
+            let (snow, mix) = (Field::Radar.color(dbz, Some(Kind::Snow)), Field::Radar.color(dbz, Some(Kind::Mix)));
+            assert!(apart(rain, snow) > 60 && apart(rain, mix) > 60 && apart(snow, mix) > 60, "{dbz} dBZ: {rain:?} {snow:?} {mix:?}");
+        }
+    }
+
+    #[test]
+    fn the_table_holds_the_scales_colours() {
+        let table = Field::Radar.table();
+        assert_eq!(table.len(), COLORS * 4);
+        let i = ((45.0f32 + 10.0) / 95.0 * (COLORS - 1) as f32).round() as usize;
+        let close = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3);
+        assert!(close(table[i], Field::Radar.color(45.0, None)) && close(table[2 * COLORS + i], Field::Radar.color(45.0, Some(Kind::Snow))));
+    }
+}

@@ -1,0 +1,665 @@
+//! Reads one GRIB2 message: a field on a grid, such as a model's temperatures for one hour.
+//!
+//! It knows latitude-longitude grids (3.0) and Lambert conformal ones (3.30), with simple packing (5.0),
+//! complex packing (5.2), complex packing of differences (5.3) and CCSDS packing (5.42). Files come from the
+//! network, so every length is checked and nothing larger than [`MOST_POINTS`] is ever made room for.
+
+use super::grid::Grid;
+use super::{HOUR_MS, aec};
+use crate::net::Result;
+
+/// More than any model here has: a 0.1 degree grid of the whole world is 6.5 million.
+const MOST_POINTS: usize = 8_000_000;
+/// A message usually holds one field. Winds may come as two.
+const MOST_FIELDS: usize = 4;
+
+#[derive(Debug)]
+pub struct Message {
+    pub grid: Grid,
+    /// When the run began, in Unix milliseconds.
+    pub reference_ms: i64,
+    /// The time the values are for, in Unix milliseconds. For a total or an extreme, its period's start and end;
+    /// for anything else, the same time twice.
+    pub from_ms: i64,
+    pub to_ms: i64,
+    /// Winds are along the grid's own rows and columns, not toward true east and north.
+    pub winds_follow_grid: bool,
+    /// One for each of the grid's cells, in its own order, in the file's units. Missing ones are NaN.
+    pub values: Vec<f32>,
+}
+
+/// Reads each field of a message, which must be whole.
+pub fn read(bytes: &[u8]) -> Result<Vec<Message>> {
+    const START: usize = 16;
+    if bytes.get(..4) != Some(b"GRIB") || bytes.get(7) != Some(&2) {
+        return Err("not a GRIB2 message".into());
+    }
+    let length = u64::from_be_bytes(bytes.get(8..START).ok_or("cut short")?.try_into()?);
+    if length != bytes.len() as u64 {
+        return Err(format!("a GRIB2 message of {length} bytes came as {}", bytes.len()).into());
+    }
+    if !bytes.ends_with(b"7777") {
+        return Err("a GRIB2 message without its end".into());
+    }
+    let mut rest = &bytes[START..bytes.len() - 4];
+    let mut sections = Sections::default();
+    let mut fields = Vec::new();
+    while !rest.is_empty() {
+        let length = Section(rest).u32(0)? as usize;
+        let section = rest.get(..length).filter(|s| s.len() >= 5).ok_or("a GRIB2 section runs past the end")?;
+        rest = &rest[length..];
+        let number = section[4] as usize;
+        *sections.held.get_mut(number).ok_or("a GRIB2 section with an unknown number")? = Some(Section(section));
+        // A second field starts again from its grid or its time, and keeps whatever came before that.
+        sections.held[number + 1..].fill(None);
+        if number == LAST {
+            if fields.len() == MOST_FIELDS {
+                return Err("a GRIB2 message with too many fields".into());
+            }
+            fields.push(sections.field()?);
+        }
+    }
+    if fields.is_empty() || sections.held[LAST].is_none() { Err("a GRIB2 message without its values".into()) } else { Ok(fields) }
+}
+
+/// The section with the values, which ends a field.
+const LAST: usize = 7;
+
+#[derive(Default)]
+struct Sections<'a> {
+    held: [Option<Section<'a>>; LAST + 1],
+    /// The last bitmap, which another field may share.
+    bitmap: Option<&'a [u8]>,
+}
+
+impl Sections<'_> {
+    fn field(&mut self) -> Result<Message> {
+        let section = |n: usize| self.held[n].ok_or_else(|| format!("a GRIB2 message without section {n}"));
+        let reference_ms = section(1)?.time(12)?;
+        let (from_ms, to_ms) = period(section(4)?, reference_ms)?;
+        let (grid, winds_follow_grid) = grid(section(3)?)?;
+        let present = match section(6)?.u8(5)? {
+            255 => None,
+            254 => Some(self.bitmap.ok_or("a GRIB2 field shares a bitmap that isn't there")?),
+            0 => Some(section(6)?.after(6)?),
+            other => return Err(format!("can't read GRIB2 bitmap {other}").into()),
+        };
+        let values = values(section(5)?, present, section(7)?, grid.len())?;
+        self.bitmap = present.or(self.bitmap);
+        Ok(Message { grid, reference_ms, from_ms, to_ms, winds_follow_grid, values })
+    }
+}
+
+/// A section's bytes. Offsets count from nought, one less than the octets in the tables.
+#[derive(Clone, Copy)]
+struct Section<'a>(&'a [u8]);
+
+impl<'a> Section<'a> {
+    fn bytes<const N: usize>(self, at: usize) -> Result<[u8; N]> {
+        let bytes = at.checked_add(N).and_then(|end| self.0.get(at..end));
+        Ok(bytes.ok_or("a GRIB2 section is cut short")?.try_into()?)
+    }
+
+    fn u8(self, at: usize) -> Result<u8> {
+        Ok(self.bytes::<1>(at)?[0])
+    }
+
+    fn u16(self, at: usize) -> Result<u16> {
+        Ok(u16::from_be_bytes(self.bytes(at)?))
+    }
+
+    fn u32(self, at: usize) -> Result<u32> {
+        Ok(u32::from_be_bytes(self.bytes(at)?))
+    }
+
+    /// GRIB2 marks a negative number with its top bit.
+    fn i16(self, at: usize) -> Result<i32> {
+        let raw = self.u16(at)?;
+        let size = (raw & 0x7fff) as i32;
+        Ok(if raw & 0x8000 == 0 { size } else { -size })
+    }
+
+    fn i32(self, at: usize) -> Result<i64> {
+        let raw = self.u32(at)?;
+        let size = (raw & 0x7fff_ffff) as i64;
+        Ok(if raw & 0x8000_0000 == 0 { size } else { -size })
+    }
+
+    /// Millionths of a degree.
+    fn degrees(self, at: usize) -> Result<f64> {
+        Ok(self.i32(at)? as f64 / 1e6)
+    }
+
+    /// A year, month, day, hour, minute and second.
+    fn time(self, at: usize) -> Result<i64> {
+        let year = self.u16(at)?.try_into()?;
+        let [month, day, hour, minute, second] = self.bytes::<5>(at + 2)?.map(|n| n.min(100) as i8);
+        let time = jiff::civil::DateTime::new(year, month, day, hour, minute, second, 0)?;
+        Ok(time.to_zoned(jiff::tz::TimeZone::UTC)?.timestamp().as_millisecond())
+    }
+
+    fn after(self, at: usize) -> Result<&'a [u8]> {
+        self.0.get(at..).ok_or_else(|| "a GRIB2 section is cut short".into())
+    }
+}
+
+/// The time a field is for, or the period.
+fn period(section: Section<'_>, reference_ms: i64) -> Result<(i64, i64)> {
+    // Ensembles' templates have a few more octets before their period's end.
+    let end = match section.u16(7)? {
+        0 | 1 => None,
+        8 => Some(34),
+        11 => Some(37),
+        other => return Err(format!("can't read GRIB2 product template 4.{other}").into()),
+    };
+    let unit = match section.u8(17)? {
+        0 => 60_000,
+        1 => HOUR_MS,
+        2 => 24 * HOUR_MS,
+        10 => 3 * HOUR_MS,
+        11 => 6 * HOUR_MS,
+        12 => 12 * HOUR_MS,
+        13 => 1000,
+        other => return Err(format!("can't read GRIB2 time unit {other}").into()),
+    };
+    let from = reference_ms + section.i32(18)? * unit;
+    let to = end.map_or(Ok(from), |at| section.time(at))?;
+    if to < from { Err("a GRIB2 period ends before it begins".into()) } else { Ok((from, to)) }
+}
+
+/// The grid, and whether winds follow it.
+fn grid(section: Section<'_>) -> Result<(Grid, bool)> {
+    const ROW_MAJOR_FROM: u8 = 0b0011_1111;
+    const ALONG_GRID: u8 = 0b1000;
+    let template = section.u16(12)?;
+    if section.u8(5)? != 0 || section.u8(10)? != 0 {
+        return Err("a GRIB2 grid whose rows differ in length".into());
+    }
+    let (cols, rows) = (section.u32(30)? as usize, section.u32(34)? as usize);
+    if cols < 2 || rows < 2 || cols.checked_mul(rows).is_none_or(|n| n > MOST_POINTS || n != section.u32(6).map_or(0, |n| n as usize)) {
+        return Err(format!("a GRIB2 grid of {cols} by {rows}").into());
+    }
+    // Rows run one after another. Which way they go is in the grid itself.
+    let scan = |at: usize| -> Result<(bool, bool)> {
+        let flags = section.u8(at)?;
+        if flags & ROW_MAJOR_FROM != 0 {
+            return Err(format!("can't read GRIB2 scanning mode {flags}").into());
+        }
+        Ok((flags & 0x80 != 0, flags & 0x40 != 0))
+    };
+    match template {
+        0 => {
+            if !matches!(section.u32(38)?, 0 | u32::MAX) {
+                return Err("a GRIB2 grid in units of its own".into());
+            }
+            let (west, _) = scan(71)?;
+            let from = [section.degrees(46)?, section.degrees(50)?];
+            let to = [section.degrees(55)?, section.degrees(59)?];
+            Ok((Grid::lat_lon(cols, rows, from, to, west)?, section.u8(54)? & ALONG_GRID != 0))
+        }
+        30 => {
+            if section.u8(63)? & 0x80 != 0 {
+                return Err("a GRIB2 grid seen from the south pole".into());
+            }
+            let (west, north) = scan(64)?;
+            let cell = [section.u32(55)? as f64 / 1000.0 * if west { -1.0 } else { 1.0 }, section.u32(59)? as f64 / 1000.0 * if north { 1.0 } else { -1.0 }];
+            let from = [section.degrees(38)?, section.degrees(42)?];
+            let grid = Grid::lambert(cols, rows, from, cell, section.degrees(51)?, [section.degrees(65)?, section.degrees(69)?], earth_m(section)?)?;
+            Ok((grid, section.u8(46)? & ALONG_GRID != 0))
+        }
+        other => Err(format!("can't read GRIB2 grid template 3.{other}").into()),
+    }
+}
+
+/// The earth's radius. A projection onto anything but a sphere would need other sums.
+fn earth_m(section: Section<'_>) -> Result<f64> {
+    match section.u8(14)? {
+        0 => Ok(6_367_470.0),
+        1 => Ok(section.u32(16)? as f64 / 10f64.powi(section.u8(15)? as i32)).and_then(|radius: f64| {
+            if (6.3e6..6.5e6).contains(&radius) { Ok(radius) } else { Err("a GRIB2 grid on another planet".into()) }
+        }),
+        6 => Ok(6_371_229.0),
+        8 => Ok(6_371_200.0),
+        other => Err(format!("can't read GRIB2 earth shape {other}").into()),
+    }
+}
+
+// ---- values
+
+/// A value is `(reference + raw * 2^binary) / 10^decimal`.
+struct Scaling {
+    reference: f64,
+    step: f64,
+    decimal: f64,
+}
+
+impl Scaling {
+    /// NaN for anything past belief.
+    fn value(&self, raw: f64) -> f32 {
+        let value = ((self.reference + raw * self.step) * self.decimal) as f32;
+        if value.is_finite() { value } else { f32::NAN }
+    }
+}
+
+/// `present` has a bit for each cell, set where there's a value.
+fn values(packing: Section<'_>, present: Option<&[u8]>, data: Section<'_>, cells: usize) -> Result<Vec<f32>> {
+    let count = packing.u32(5)? as usize;
+    let fits = match present {
+        Some(map) => map.len() == cells.div_ceil(8) && map.iter().map(|b| b.count_ones() as usize).sum::<usize>() >= count,
+        None => count == cells,
+    };
+    if !fits || count > cells {
+        return Err(format!("{count} GRIB2 values for {cells} cells").into());
+    }
+    let scaling = Scaling {
+        reference: f32::from_be_bytes(packing.bytes(11)?) as f64,
+        step: 2f64.powi(packing.i16(15)?),
+        decimal: 10f64.powi(-packing.i16(17)?),
+    };
+    let (bits, data) = (packing.u8(19)? as u32, data.after(5)?);
+    if bits > 32 {
+        return Err(format!("GRIB2 values of {bits} bits").into());
+    }
+    let template = packing.u16(9)?;
+    let packed: Vec<f32> = match template {
+        // The same everywhere, whatever the packing.
+        0 | 42 if bits == 0 => vec![scaling.value(0.0); count],
+        2 | 3 if packing.u32(31)? == 0 => vec![scaling.value(0.0); count],
+        0 => {
+            let mut from = Bits::new(data);
+            from.check(count, bits)?;
+            (0..count).map(|_| Ok(scaling.value(from.take(bits)? as f64))).collect::<Result<_>>()?
+        }
+        2 => complex(packing, data, count, &scaling, None)?,
+        3 => complex(packing, data, count, &scaling, Some((packing.u8(47)?, packing.u8(48)?)))?,
+        42 => {
+            let raw = aec::unpack(data, bits as u8, packing.u8(21)?, packing.u8(22)?, packing.u16(23)?, count)?;
+            raw.into_iter().map(|raw| scaling.value(raw as f64)).collect()
+        }
+        other => return Err(format!("can't read GRIB2 packing 5.{other}").into()),
+    };
+    let Some(map) = present else { return Ok(packed) };
+    let mut packed = packed.into_iter();
+    Ok((0..cells).map(|i| if map[i / 8] & (0x80 >> (i % 8)) == 0 { f32::NAN } else { packed.next().unwrap_or(f32::NAN) }).collect())
+}
+
+/// Reads numbers of any width up to 32 bits, one after another.
+struct Bits<'a> {
+    bytes: &'a [u8],
+    /// The next bits, at the bottom, and how many.
+    held: u64,
+    count: u32,
+}
+
+impl<'a> Bits<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, held: 0, count: 0 }
+    }
+
+    /// Whether there are enough bits left, before making room for what they hold.
+    fn check(&self, numbers: usize, bits: u32) -> Result<()> {
+        let left = self.bytes.len() as u64 * 8 + self.count as u64;
+        if numbers as u64 * bits as u64 > left { Err("GRIB2 data is cut short".into()) } else { Ok(()) }
+    }
+
+    fn take(&mut self, bits: u32) -> Result<u32> {
+        while self.count < bits {
+            let (&next, rest) = self.bytes.split_first().ok_or("GRIB2 data is cut short")?;
+            (self.held, self.count, self.bytes) = (self.held << 8 | next as u64, self.count + 8, rest);
+        }
+        self.count -= bits;
+        let mask = (1u64 << bits) - 1;
+        Ok((self.held >> self.count & mask) as u32)
+    }
+
+    /// Skips to the next whole byte, where each list starts.
+    fn align(&mut self) {
+        self.count -= self.count % 8;
+    }
+
+    fn list(&mut self, numbers: usize, bits: u32) -> Result<Vec<u32>> {
+        self.check(numbers, bits)?;
+        let list = (0..numbers).map(|_| self.take(bits)).collect();
+        self.align();
+        list
+    }
+}
+
+/// Unpacks groups of values, each with its own reference, width and length. `differences` is how many times the
+/// values were taken from their neighbours, and how many octets hold what that needs to be undone.
+fn complex(packing: Section<'_>, data: &[u8], count: usize, scaling: &Scaling, differences: Option<(u8, u8)>) -> Result<Vec<f32>> {
+    let bits = packing.u8(19)? as u32;
+    let missing = packing.u8(22)?;
+    if missing > 2 {
+        return Err(format!("can't read GRIB2 missing values {missing}").into());
+    }
+    let groups = packing.u32(31)? as usize;
+    let (least_width, width_bits) = (packing.u8(35)? as u32, packing.u8(36)? as u32);
+    let (least_length, length_step, last_length, length_bits) = (packing.u32(37)? as u64, packing.u8(41)? as u64, packing.u32(42)? as u64, packing.u8(46)? as u32);
+    if groups > count || width_bits > 32 || length_bits > 32 {
+        return Err(format!("{groups} GRIB2 groups for {count} values").into());
+    }
+    let (mut undo, data) = match differences {
+        None => (Undo::default(), data),
+        Some((order @ (1 | 2), octets @ 1..=4)) => {
+            let (start, data) = data.split_at_checked((order as usize + 1) * octets as usize).ok_or("GRIB2 data is cut short")?;
+            let signed = |b: &[u8]| {
+                let raw = b.iter().fold(0i64, |n, &b| n << 8 | b as i64);
+                let top = 1i64 << (b.len() * 8 - 1);
+                if raw & top == 0 { raw } else { -(raw ^ top) }
+            };
+            let mut starts = start.chunks(octets as usize).map(signed);
+            let firsts = [starts.next(), starts.next().filter(|_| order == 2)];
+            (Undo { order, firsts, least: signed(&start[order as usize * octets as usize..]), ..Undo::default() }, data)
+        }
+        Some((order, octets)) => return Err(format!("can't read GRIB2 differences of order {order} in {octets} octets").into()),
+    };
+    let mut from = Bits::new(data);
+    let references = from.list(groups, bits)?;
+    let widths = from.list(groups, width_bits)?;
+    let lengths = from.list(groups, length_bits)?;
+    let mut out: Vec<f32> = Vec::with_capacity(count);
+    let mut keep = |raw: Option<i64>| raw.map_or(f32::NAN, |raw| scaling.value(undo.next(raw) as f64));
+    for (i, (reference, width)) in references.into_iter().zip(widths).enumerate() {
+        let length = if i + 1 == groups { last_length } else { least_length + lengths[i] as u64 * length_step };
+        let width = width.checked_add(least_width).filter(|w| *w <= 32).ok_or("a GRIB2 group is too wide")?;
+        if length > (count - out.len()) as u64 {
+            return Err("GRIB2 groups hold too many values".into());
+        }
+        from.check(length as usize, width)?;
+        // All ones stands for a missing value, and one less for a second kind of missing.
+        let absent = |raw: u32, bits: u32| {
+            let ones = ((1u64 << bits) - 1) as u32;
+            missing > 0 && bits > 0 && raw == ones || missing > 1 && bits > 1 && raw == ones - 1
+        };
+        if width == 0 {
+            let value = (!absent(reference, bits)).then_some(reference as i64);
+            out.extend((0..length).map(|_| keep(value)));
+            continue;
+        }
+        for _ in 0..length {
+            let raw = from.take(width)?;
+            out.push(keep((!absent(raw, width)).then_some(reference as i64 + raw as i64)));
+        }
+    }
+    if out.len() != count {
+        return Err(format!("{} GRIB2 values where there should be {count}", out.len()).into());
+    }
+    Ok(out)
+}
+
+/// Turns differences back into values, one after another. Missing ones take no part. Sums wrap, since a damaged file
+/// can hold any numbers.
+#[derive(Default)]
+struct Undo {
+    /// How many times differences were taken.
+    order: u8,
+    /// The first values, which aren't differences.
+    firsts: [Option<i64>; 2],
+    /// The least of the differences, which was taken from them all.
+    least: i64,
+    before: i64,
+    last: i64,
+}
+
+impl Undo {
+    fn next(&mut self, raw: i64) -> i64 {
+        let next = match (self.order, self.firsts[0].take().or_else(|| self.firsts[1].take())) {
+            (0, _) => return raw,
+            (_, Some(first)) => first,
+            (order, None) => {
+                let slope = if order == 2 { self.last.wrapping_sub(self.before) } else { 0 };
+                raw.wrapping_add(self.least).wrapping_add(self.last).wrapping_add(slope)
+            }
+        };
+        (self.before, self.last) = (self.last, next);
+        next
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-26 15:00 UTC.
+    const RUN_MS: i64 = 1_798_297_200_000;
+
+    /// Writes numbers of any width.
+    #[derive(Default)]
+    struct Writer {
+        bytes: Vec<u8>,
+        used: u32,
+    }
+
+    impl Writer {
+        fn put(&mut self, value: u32, bits: u32) {
+            for bit in (0..bits).rev() {
+                if self.used.is_multiple_of(8) {
+                    self.bytes.push(0);
+                }
+                *self.bytes.last_mut().unwrap() |= ((value >> bit & 1) as u8) << (7 - self.used % 8);
+                self.used += 1;
+            }
+        }
+
+        fn list(mut self, values: impl IntoIterator<Item = u32>, bits: u32) -> Self {
+            values.into_iter().for_each(|v| self.put(v, bits));
+            self.used = self.used.next_multiple_of(8);
+            self
+        }
+    }
+
+    fn section(number: u8, body: &[u8]) -> Vec<u8> {
+        [&(body.len() as u32 + 5).to_be_bytes()[..], &[number], body].concat()
+    }
+
+    fn message(sections: &[Vec<u8>]) -> Vec<u8> {
+        let length = 20 + sections.iter().map(Vec::len).sum::<usize>() as u64;
+        [b"GRIB\0\0\0\x02", &length.to_be_bytes()[..], &sections.concat(), b"7777"].concat()
+    }
+
+    fn start() -> Vec<u8> {
+        section(1, &[&[0, 7, 0, 0, 2, 1, 1][..], &2026u16.to_be_bytes(), &[12, 26, 15, 0, 0, 0, 1]].concat())
+    }
+
+    /// 4 columns by 3 rows from 40 N 100 W, a degree apart, southward.
+    fn small_grid() -> Vec<u8> {
+        let mut body = vec![0; 67];
+        let mut put = |octet: usize, value: u32| body[octet - 6..octet - 2].copy_from_slice(&value.to_be_bytes());
+        for (octet, value) in [(7, 12), (31, 4), (35, 3), (47, 40_000_000), (51, 260_000_000), (56, 38_000_000), (60, 263_000_000), (64, 1_000_000), (68, 1_000_000)] {
+            put(octet, value);
+        }
+        section(3, &body)
+    }
+
+    fn six_hours_on() -> Vec<u8> {
+        let mut body = vec![0; 29];
+        body[12] = 1;
+        body[13..17].copy_from_slice(&6u32.to_be_bytes());
+        section(4, &body)
+    }
+
+    fn no_bitmap() -> Vec<u8> {
+        section(6, &[255])
+    }
+
+    /// Reference 100, in steps of 0.2: twice a value, over ten.
+    fn packing(template: u16, count: u32, bits: u8, rest: &[u8]) -> Vec<u8> {
+        let head = [&count.to_be_bytes()[..], &template.to_be_bytes(), &1000f32.to_be_bytes(), &1u16.to_be_bytes(), &1u16.to_be_bytes(), &[bits, 0]].concat();
+        section(5, &[&head, rest].concat())
+    }
+
+    fn plain(count: u32) -> [Vec<u8>; 2] {
+        [packing(0, count, 5, &[]), section(7, &Writer::default().list(0..count, 5).bytes)]
+    }
+
+    fn one(sections: &[Vec<u8>]) -> Result<Message> {
+        Ok(read(&message(&[&[start()], sections].concat()))?.remove(0))
+    }
+
+    fn close(values: &[f32], wanted: &[Option<f32>]) -> bool {
+        values.len() == wanted.len() && values.iter().zip(wanted).all(|(v, w)| w.map_or(v.is_nan(), |w| (v - w).abs() < 1e-3))
+    }
+
+    #[test]
+    fn simple_packing() {
+        let [five, seven] = plain(12);
+        let read = one(&[small_grid(), six_hours_on(), five, no_bitmap(), seven]).unwrap();
+        assert!(close(&read.values, &std::array::from_fn::<_, 12, _>(|i| Some(100.0 + 0.2 * i as f32))), "{:?}", read.values);
+        assert_eq!((read.reference_ms, read.from_ms, read.to_ms), (RUN_MS, RUN_MS + 6 * HOUR_MS, RUN_MS + 6 * HOUR_MS));
+        assert_eq!((read.grid.cols, read.grid.rows, read.winds_follow_grid), (4, 3, false));
+        let place = crate::geo::Point::from_lat_lon(39.0, -98.0);
+        assert_eq!(read.grid.cell(place), Some(6));
+        let same = one(&[small_grid(), six_hours_on(), packing(0, 12, 0, &[]), no_bitmap(), section(7, &[])]).unwrap();
+        assert!(close(&same.values, &[Some(100.0); 12]), "no bits means one value everywhere");
+    }
+
+    #[test]
+    fn a_bitmap_says_which_cells_have_values() {
+        let [five, seven] = plain(3);
+        let sections = [small_grid(), six_hours_on(), five, section(6, &[0, 0b0100_0001, 0b1000_0000]), seven];
+        let mut wanted = [None; 12];
+        (wanted[1], wanted[7], wanted[8]) = (Some(100.0), Some(100.2), Some(100.4));
+        assert!(close(&one(&sections).unwrap().values, &wanted));
+        for bad in [&[0, 0b0100_0001][..], &[0, 0b0100_0000, 0b1000_0000], &[7, 0, 0]] {
+            let mut sections = sections.clone();
+            sections[3] = section(6, bad);
+            assert!(one(&sections).is_err());
+        }
+    }
+
+    #[test]
+    fn two_fields_may_share_a_message_and_a_bitmap() {
+        let [five, seven] = plain(3);
+        let both = [start(), small_grid(), six_hours_on(), five.clone(), section(6, &[0, 0b0100_0001, 0b1000_0000]), seven.clone(), six_hours_on(), five, section(6, &[254]), seven];
+        let fields = read(&message(&both)).unwrap();
+        assert_eq!((fields.len(), fields[0].values.len()), (2, 12));
+        assert!(fields[0].values.iter().zip(&fields[1].values).all(|(a, b)| a.to_bits() == b.to_bits()));
+        assert!(read(&message(&both[..8])).is_err(), "a field without its values");
+        assert!(read(&message(&[start()])).is_err());
+    }
+
+    /// Groups of 3, 4 and 5 values, in 3 bits, none and 4, from references of 3, 9 and 1.
+    fn groups(template: u16, missing: u8, differences: &[u8], start: &[u8], lists: [&[u32]; 2]) -> [Vec<u8>; 2] {
+        let rest = [&[1, missing][..], &[0; 8], &3u32.to_be_bytes(), &[0, 4], &2u32.to_be_bytes(), &[1], &5u32.to_be_bytes(), &[3], differences].concat();
+        let data = Writer { bytes: start.to_vec(), used: start.len() as u32 * 8 };
+        let mut data = data.list([3, 9, 1], 5).list([3, 0, 4], 4).list([1, 2, 0], 3);
+        // The groups' own values run on without a break.
+        lists[0].iter().for_each(|v| data.put(*v, 3));
+        lists[1].iter().for_each(|v| data.put(*v, 4));
+        [packing(template, 12, 5, &rest), section(7, &data.bytes)]
+    }
+
+    #[test]
+    fn complex_packing_with_missing_values() {
+        let lists = |missing: u8| groups(2, missing, &[], &[], [&[0, 7, 2], &[1, 15, 14, 0, 6]]);
+        let raw = |missing: u8| {
+            let [five, seven] = lists(missing);
+            one(&[small_grid(), six_hours_on(), five, no_bitmap(), seven]).unwrap().values
+        };
+        let value = |raw: u32| Some(100.0 + 0.2 * raw as f32);
+        let all = [3, 10, 5, 9, 9, 9, 9, 2, 16, 15, 1, 7].map(value);
+        assert!(close(&raw(0), &all), "{:?}", raw(0));
+        let mut one_kind = all;
+        (one_kind[1], one_kind[8]) = (None, None);
+        assert!(close(&raw(1), &one_kind));
+        one_kind[9] = None;
+        assert!(close(&raw(2), &one_kind));
+    }
+
+    #[test]
+    fn differences_are_undone() {
+        // Groups hold 3 10 5, 9 9 9 9 and 2 16 15 1 7. Firsts and the least difference come in two octets each.
+        let differences = [3i64, 10, 5, 9, 9, 9, 9, 2, 16, 15, 1, 7];
+        let least = -8;
+        for order in [1usize, 2] {
+            let mut wanted = vec![50i64, 47];
+            wanted.truncate(order);
+            for difference in &differences[order..] {
+                let last = wanted[wanted.len() - 1];
+                let slope = if order == 2 { last - wanted[wanted.len() - 2] } else { 0 };
+                wanted.push(difference + least + last + slope);
+            }
+            let start: Vec<u8> = [&[0u8, 50, 0, 47][..order * 2], &[0x80, 8]].concat();
+            let [five, seven] = groups(3, 0, &[order as u8, 2], &start, [&[0, 7, 2], &[1, 15, 14, 0, 6]]);
+            let values = one(&[small_grid(), six_hours_on(), five, no_bitmap(), seven]).unwrap().values;
+            let wanted: Vec<_> = wanted.iter().map(|raw| Some(100.0 + 0.2 * *raw as f32)).collect();
+            assert!(close(&values, &wanted), "order {order}: {values:?}");
+        }
+    }
+
+    #[test]
+    fn a_period_ends_when_it_says() {
+        let mut body = vec![0; 53];
+        body[..4].copy_from_slice(&[0, 0, 0, 8]);
+        body[12] = 1;
+        body[13..17].copy_from_slice(&5u32.to_be_bytes());
+        body[29..36].copy_from_slice(&[0x07, 0xea, 12, 26, 21, 0, 0]);
+        let [five, seven] = plain(12);
+        let read = one(&[small_grid(), section(4, &body), five.clone(), no_bitmap(), seven.clone()]).unwrap();
+        assert_eq!((read.from_ms, read.to_ms), (RUN_MS + 5 * HOUR_MS, RUN_MS + 6 * HOUR_MS));
+        body[33] = 19;
+        assert!(one(&[small_grid(), section(4, &body), five, no_bitmap(), seven]).is_err(), "it ends before it begins");
+    }
+
+    /// Where HRRR has freezing rain, cut from its file for 6 hours after 15 UTC on 2026-12-26.
+    const FREEZING_RAIN: &[u8] = include_bytes!("../../assets/example-forecast.grib2");
+
+    #[test]
+    fn a_real_message_reads_as_eccodes_has_it() {
+        let read = read(FREEZING_RAIN).unwrap().remove(0);
+        assert_eq!((read.grid.cols, read.grid.rows, read.winds_follow_grid), (1799, 1059, true));
+        assert_eq!((read.reference_ms, read.to_ms), (RUN_MS, RUN_MS + 6 * HOUR_MS));
+        let icy: Vec<usize> = read.values.iter().enumerate().filter(|v| *v.1 == 1.0).map(|v| v.0).collect();
+        assert!(read.values.iter().all(|v| *v == 0.0 || *v == 1.0));
+        assert_eq!((icy.len(), icy[0], icy[icy.len() - 1], icy.iter().sum::<usize>()), ECCODES);
+    }
+
+    const ECCODES: (usize, usize, usize, usize) = (2128, 1_187_525, 1_894_572, 3_610_690_967);
+
+    /// A damaged file may read wrong, but must never panic or ask for memory without end.
+    #[test]
+    fn damaged_and_cut_off_files_do_no_harm() {
+        let [five, seven] = plain(3);
+        let bitmapped = message(&[start(), small_grid(), six_hours_on(), five, section(6, &[0, 0b0100_0001, 0b1000_0000]), seven]);
+        let [five, seven] = groups(3, 2, &[2, 2], &[0, 50, 0, 47, 0x80, 8], [&[0, 7, 2], &[1, 15, 14, 0, 6]]);
+        let differenced = message(&[start(), small_grid(), six_hours_on(), five, no_bitmap(), seven]);
+        for good in [bitmapped, differenced] {
+            read(&good).unwrap();
+            for end in 0..good.len() {
+                assert!(read(&good[..end]).is_err(), "cut off after {end} bytes");
+                // The same, but claiming to be whole.
+                let mut short = [&good[..end], b"7777"].concat();
+                if end >= 16 {
+                    short[8..16].copy_from_slice(&(end as u64 + 4).to_be_bytes());
+                    read(&short).ok();
+                }
+            }
+            for at in 0..good.len() {
+                for value in [0, 1, 0x7f, 0x80, 0xff, good[at].wrapping_add(1), good[at] ^ 0x10] {
+                    let mut bad = good.clone();
+                    bad[at] = value;
+                    read(&bad).ok();
+                }
+            }
+        }
+        // The real one takes too long to try every byte of.
+        for at in (0..FREEZING_RAIN.len()).step_by(23) {
+            let mut bad = FREEZING_RAIN.to_vec();
+            bad[at] ^= 0x55;
+            read(&bad).ok();
+        }
+    }
+
+    /// Writes what Doppler makes of `$GRIB`, for comparing with another decoder: 32-bit floats to `$GRIB.f32`.
+    #[test]
+    #[ignore = "needs a file"]
+    fn forecast_dump() {
+        let path = std::env::var("GRIB").expect("GRIB names a file with one message");
+        let start = std::time::Instant::now();
+        let fields = read(&std::fs::read(&path).unwrap()).unwrap();
+        println!("read in {:?}: {:?}", start.elapsed(), fields.iter().map(|f| (f.grid, f.from_ms, f.to_ms, f.winds_follow_grid)).collect::<Vec<_>>());
+        let values: Vec<u8> = fields.iter().flat_map(|f| &f.values).flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(path + ".f32", values).unwrap();
+    }
+}
