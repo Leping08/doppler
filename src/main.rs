@@ -9,6 +9,7 @@ mod command;
 mod compare;
 mod dealias;
 mod feed;
+mod forecast;
 mod geo;
 mod gpu;
 mod layers;
