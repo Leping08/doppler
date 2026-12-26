@@ -13,7 +13,7 @@ use crate::feed::tags;
 use crate::geo::{Camera, Point};
 use crate::mosaic::{BUCKET, Grid, NORTH, WEST, decode, time_of};
 use crate::net::{Client, Result};
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::recovery::{Connection, Woke, now_ms};
 use crate::{Link, State};
 
 const HOUR_MS: i64 = 3600 * 1000;
@@ -366,38 +366,34 @@ impl Asked<'_> {
 }
 
 fn run(asks: &Receiver<Ask>, publish: impl Fn(Update)) {
-    let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
+    let mut connection = Connection::new();
     let mut asked = Asked { asks, show: None, resting: false, again: false };
     let mut held: Vec<Total> = Vec::new();
     loop {
         let mut pause = LINGER;
         if let Some(period) = asked.wanted() {
             if std::mem::take(&mut asked.again) {
-                client = Client::new();
+                connection.reconnect();
             }
-            match refresh(&client, &mut held, period, &mut asked) {
+            match refresh(&connection.client, &mut held, period, &mut asked) {
                 Ok(false) => continue,
                 Ok(true) => {
-                    failures = 0;
+                    connection.worked();
                     publish(Update::Totals(period, held.clone()));
                     pause = next_look(held.last().filter(|t| t.period == period).map(|t| (t.source, t.end_ms)), now_ms());
                 }
                 Err(error) => {
                     eprintln!("rainfall: {error}");
-                    failures += 1;
                     publish(Update::Offline(period));
+                    let retry = connection.failed();
                     // These are large, and an hour old at best: a file that stays bad can wait.
-                    pause = if failures > 5 { LOOK } else { retry_after(failures) };
+                    pause = if connection.failures > 5 { LOOK } else { retry };
                 }
             }
         }
-        match wait(asks, &mut watch, pause) {
-            Woke::Asked(ask) => {
-                asked.hear(ask);
-                failures = 0;
-            }
-            // Connections opened before the sleep are dead, but would look young.
-            Woke::Slept => (client, failures) = (Client::new(), 0),
+        match connection.wait(asks, pause) {
+            Woke::Asked(asks) => asks.into_iter().for_each(|ask| asked.hear(ask)),
+            Woke::Slept => {}
             Woke::Due if asked.show.is_none() && !held.is_empty() => {
                 held.clear();
                 publish(Update::Dropped);

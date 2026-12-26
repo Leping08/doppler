@@ -87,7 +87,7 @@ pub fn wait<T>(asks: &Receiver<T>, watch: &mut Watch, time: Duration) -> Woke<T>
 pub struct Connection {
     pub client: Client,
     watch: Watch,
-    failures: u32,
+    pub failures: u32,
 }
 
 impl Connection {
