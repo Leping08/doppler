@@ -2,8 +2,12 @@
 //! the map.
 
 use super::*;
-use crate::satellite::kind::Kind;
-use crate::satellite::{Ground, Picture};
+use crate::satellite::kind::{COLORS, Kind, ROWS};
+use crate::satellite::{Codes, Ground, Layer, Picture, Sheet};
+
+const LAYERS: [Layer; 3] = [Layer::Main, Layer::Tops, Layer::Tint];
+/// Each layer from each of two satellites.
+const SHEETS: usize = LAYERS.len() * 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Pod, Zeroable)]
@@ -14,14 +18,26 @@ struct CloudView {
     slot: [f32; 4],
     target_size: [f32; 2],
     origin: [f32; 2],
-    sheets: [[f32; 4]; 2],
-    kinds: [f32; 4],
+    /// How far apart the stripes are over dark ground, and how far along them the slot's centre is.
+    stripes: [f32; 2],
+    spare: [f32; 2],
     ink: [f32; 4],
+}
+
+/// Where a picture's sheets lie, which stays the same as the map moves.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct Placed {
+    places: [[f32; 4]; SHEETS],
+    /// What each satellite's sheets are, how the kind is drawn, and nothing.
+    kinds: [f32; 4],
+    sun: [f32; 4],
 }
 
 struct Uploaded {
     picture: Arc<Picture>,
-    codes: [TextureView; 2],
+    codes: [TextureView; SHEETS],
+    placed: Buffer,
     /// The colours change with the look, and the pixels don't.
     group: (Theme, BindGroup),
 }
@@ -43,7 +59,14 @@ impl Clouds {
             ty: BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false },
             count: None,
         };
-        let entries = [texture(0, TextureSampleType::Uint), texture(1, TextureSampleType::Uint), texture(2, TextureSampleType::Float { filterable: false })];
+        let mut entries: Vec<_> = (0..SHEETS as u32).map(|i| texture(i, TextureSampleType::Uint)).collect();
+        entries.push(texture(SHEETS as u32, TextureSampleType::Float { filterable: false }));
+        entries.push(BindGroupLayoutEntry {
+            binding: SHEETS as u32 + 1,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        });
         Self {
             module: device.create_shader_module(ShaderModuleDescriptor { label: Some("clouds"), source }),
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("clouds"), entries: &entries }),
@@ -59,16 +82,18 @@ impl Clouds {
         let kind = picture.plan.kind;
         if let Some(there) = self.uploaded.iter_mut().find(|u| Arc::ptr_eq(&u.picture, picture)) {
             if there.group.0 != theme {
-                there.group = (theme, group(device, queue, &self.layout, &there.codes, kind, theme));
+                there.group = (theme, group(device, queue, &self.layout, &there.codes, &there.placed, kind, theme));
             }
             return;
         }
-        let codes = [0, 1].map(|i| match picture.sheets.get(i) {
-            Some(sheet) => texture(device, queue, TextureFormat::R8Uint, sheet.ground.size(), &sheet.codes),
-            None => texture(device, queue, TextureFormat::R8Uint, [1, 1], &[0]),
+        let (sheets, placed) = arrange(picture);
+        let codes = sheets.map(|sheet| match sheet {
+            Some(sheet) => upload(device, queue, sheet),
+            None => texture(device, queue, TextureFormat::R8Uint, [1, 1], &[&[0]]),
         });
-        let group = (theme, group(device, queue, &self.layout, &codes, kind, theme));
-        self.uploaded.push(Uploaded { picture: picture.clone(), codes, group });
+        let placed = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor { label: Some("clouds"), contents: bytemuck::bytes_of(&placed), usage: BufferUsages::UNIFORM });
+        let group = (theme, group(device, queue, &self.layout, &codes, &placed, kind, theme));
+        self.uploaded.push(Uploaded { picture: picture.clone(), codes, placed, group });
     }
 
     pub fn pipeline(&mut self, device: &Device, format: TextureFormat) {
@@ -111,21 +136,9 @@ impl Clouds {
             ink: opaque(scene.theme.paint().ink),
             ..CloudView::default()
         };
-        for (i, sheet) in there.picture.sheets.iter().take(2).enumerate() {
-            (view.kinds[i], view.sheets[i]) = match sheet.ground {
-                Ground::Sky(w) => {
-                    let [x, y] = w.corner();
-                    (1.0, [w.bird.lon(), x, y, 1.0 / w.step()].map(|v| v as f32))
-                }
-                Ground::Map(f) => {
-                    let [w, h] = [f.area.max.x - f.area.min.x, f.area.max.y - f.area.min.y];
-                    (2.0, [center.x - f.area.min.x, center.y - f.area.min.y, f.cols as f64 / w, f.rows as f64 / h].map(|v| v as f32))
-                }
-            };
-        }
         let apart = STRIPES * scene.density as f64;
         // The stripes stay with the ground as the map moves.
-        (view.kinds[2], view.kinds[3]) = (apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32);
+        view.stripes = [apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32];
         pass.set_pipeline(&self.pipelines[&format]);
         pass.set_bind_group(0, &there.group.1, &[]);
         pass.set_immediates(0, bytemuck::bytes_of(&view));
@@ -133,26 +146,75 @@ impl Clouds {
     }
 }
 
-fn group(device: &Device, queue: &Queue, layout: &BindGroupLayout, codes: &[TextureView; 2], kind: Kind, theme: Theme) -> BindGroup {
-    let colors = texture(device, queue, TextureFormat::Rgba8Unorm, [256, 1], cast_slice(&kind.table(theme)));
-    let views = [&codes[0], &codes[1], &colors];
-    let entries: [BindGroupEntry<'_>; 3] = std::array::from_fn(|i| BindGroupEntry { binding: i as u32, resource: BindingResource::TextureView(views[i]) });
+/// Each satellite's layers in the order the shader has them, and where they lie.
+fn arrange(picture: &Picture) -> ([Option<&Sheet>; SHEETS], Placed) {
+    let (mut sheets, mut placed) = ([None; SHEETS], Placed::default());
+    for (l, layer) in LAYERS.into_iter().enumerate() {
+        for (bird, sheet) in picture.sheets.iter().filter(|s| s.layer == layer).take(2).enumerate() {
+            let i = bird * LAYERS.len() + l;
+            sheets[i] = Some(sheet);
+            (placed.kinds[bird], placed.places[i]) = match sheet.ground {
+                Ground::Sky(w) => {
+                    let [x, y] = w.corner();
+                    (1.0, [w.bird.lon(), x, y, 1.0 / w.step()].map(|v| v as f32))
+                }
+                Ground::Map(f) => {
+                    let ([x, y], [w, h]) = (f.area.min.local(), [f.area.max.x - f.area.min.x, f.area.max.y - f.area.min.y]);
+                    (2.0, [x, y, (f.cols as f64 / w) as f32, (f.rows as f64 / h) as f32])
+                }
+            };
+        }
+    }
+    placed.kinds[2] = match picture.plan.kind {
+        Kind::Infrared | Kind::WaterVapor => 0.0,
+        Kind::Visible => 1.0,
+        Kind::StormTops => 2.0,
+        Kind::TrueColor => 3.0,
+    };
+    let [x, y, z] = picture.sun().map(|v| v as f32);
+    placed.sun = [x, y, z, 0.0];
+    (sheets, placed)
+}
+
+fn group(device: &Device, queue: &Queue, layout: &BindGroupLayout, codes: &[TextureView; SHEETS], placed: &Buffer, kind: Kind, theme: Theme) -> BindGroup {
+    let colors = texture(device, queue, TextureFormat::Rgba8Unorm, [COLORS, ROWS], &[cast_slice(&kind.table(theme))]);
+    let views = codes.iter().chain([&colors]).map(BindingResource::TextureView).chain([placed.as_entire_binding()]);
+    let entries: Vec<_> = views.enumerate().map(|(i, resource)| BindGroupEntry { binding: i as u32, resource }).collect();
     device.create_bind_group(&BindGroupDescriptor { label: Some("clouds"), layout, entries: &entries })
 }
 
-fn texture(device: &Device, queue: &Queue, format: TextureFormat, [width, height]: [usize; 2], bytes: &[u8]) -> TextureView {
-    let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
+fn upload(device: &Device, queue: &Queue, sheet: &Sheet) -> TextureView {
+    let bytes = |codes: &'_ Codes| -> (TextureFormat, Vec<u8>) {
+        match codes {
+            Codes::Bytes(codes) => (TextureFormat::R8Uint, codes.clone()),
+            Codes::Deep(codes) => (TextureFormat::R16Uint, cast_slice(codes).to_vec()),
+            Codes::Pairs(codes) => (TextureFormat::Rg8Uint, cast_slice(codes).to_vec()),
+        }
+    };
+    let size = sheet.ground.size();
+    let levels = std::iter::once(&sheet.codes).chain(&sheet.smaller).map(bytes);
+    // One too small to halve has fewer.
+    let levels: Vec<_> = levels.take(size[0].max(size[1]).ilog2() as usize + 1).collect();
+    texture(device, queue, levels[0].0, size, &levels.iter().map(|l| &l.1[..]).collect::<Vec<_>>())
+}
+
+/// A texture from its pixels at each level, each half the size of the last.
+fn texture(device: &Device, queue: &Queue, format: TextureFormat, [width, height]: [usize; 2], levels: &[&[u8]]) -> TextureView {
+    let size = |level: usize| Extent3d { width: (width >> level).max(1) as u32, height: (height >> level).max(1) as u32, depth_or_array_layers: 1 };
     let texture = device.create_texture(&TextureDescriptor {
         label: Some("clouds"),
-        size,
-        mip_level_count: 1,
+        size: size(0),
+        mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: TextureDimension::D2,
         format,
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((bytes.len() / height) as u32), rows_per_image: None };
-    queue.write_texture(texture.as_image_copy(), bytes, layout, size);
+    for (level, bytes) in levels.iter().enumerate() {
+        let size = size(level);
+        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32 / size.height), rows_per_image: None };
+        queue.write_texture(TexelCopyTextureInfo { mip_level: level as u32, ..texture.as_image_copy() }, bytes, layout, size);
+    }
     texture.create_view(&Default::default())
 }

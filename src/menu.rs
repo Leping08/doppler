@@ -15,7 +15,14 @@ use crate::satellite::kind::Kind;
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
         &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunCard, Command::SunRing, Command::Names],
-        &[Command::Clouds(Kind::Infrared), Command::Clouds(Kind::WaterVapor), Command::Clouds(Kind::Visible), Command::NextClouds],
+        &[
+            Command::Clouds(Kind::Infrared),
+            Command::Clouds(Kind::WaterVapor),
+            Command::Clouds(Kind::StormTops),
+            Command::Clouds(Kind::TrueColor),
+            Command::Clouds(Kind::Visible),
+            Command::NextClouds,
+        ],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
         &[Command::Forecast, Command::NextModel, Command::NextField],
         &[Command::Compare],

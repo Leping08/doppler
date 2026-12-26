@@ -1409,6 +1409,8 @@ pub const SCENES: &[Scene] = &[
     }),
     ("clouds-visible", |s| crate::satellite::example_of(s, Clouds::Visible, false)),
     ("clouds-dusk", |s| crate::satellite::example_of(s, Clouds::Visible, true)),
+    ("clouds-tops", |s| crate::satellite::example_of(s, Clouds::StormTops, true)),
+    ("clouds-color", |s| crate::satellite::example_of(s, Clouds::TrueColor, true)),
     ("clouds-vapor", |s| {
         crate::satellite::example_of(s, Clouds::WaterVapor, false);
         s.layers_open = true;
@@ -1417,6 +1419,8 @@ pub const SCENES: &[Scene] = &[
     ("satellite", |s| s.layers.satellite = true),
     ("satellite-visible", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::Visible)),
     ("satellite-vapor", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::WaterVapor)),
+    ("satellite-tops", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::StormTops)),
+    ("satellite-color", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::TrueColor)),
     ("satellite-national", |s| (s.layers.satellite, s.national, s.camera) = (true, true, geo::country(s.size))),
     ("compare", compare::scene),
     ("compare-light", |s| {

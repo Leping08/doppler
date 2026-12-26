@@ -10,9 +10,9 @@ use std::sync::LazyLock;
 use crate::geo::{Camera, Point};
 use crate::net::{Client, Result};
 
-use super::kind::{DARK, Kind, NO_DATA};
+use super::kind::{DARK, Kind, NO_DATA, Scale};
 use super::sunlight::Sunlight;
-use super::{Area, Ground, Sheet};
+use super::{Area, Codes, Ground, Layer, Sheet};
 
 const MOST_LISTING_BYTES: u64 = 1 << 20;
 /// One of the largest pictures takes about a megabyte.
@@ -27,37 +27,65 @@ const COARSE: f64 = 1.6;
 /// The ground the service has pictures of. Alaska is beyond it.
 pub static COVERAGE: LazyLock<Area> = LazyLock::new(|| Area { min: Point::from_lat_lon(50.55, -179.5), max: Point::from_lat_lon(10.92, -50.75) });
 
-fn layer(kind: Kind) -> &'static str {
+/// One of the service's pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Feed {
+    Infrared,
+    Vapor,
+    Visible,
+}
+
+/// What it has to stand in for a kind of picture. It has no colour, so true colour comes out grey.
+pub fn feeds(kind: Kind) -> &'static [Feed] {
     match kind {
-        Kind::Infrared => "goes_longwave_imagery",
-        Kind::WaterVapor => "goes_water_vapor_imagery",
-        Kind::Visible => "goes_visible_imagery",
+        Kind::Infrared => &[Feed::Infrared],
+        Kind::WaterVapor => &[Feed::Vapor],
+        Kind::Visible => &[Feed::Visible],
+        Kind::StormTops | Kind::TrueColor => &[Feed::Visible, Feed::Infrared],
     }
 }
 
-fn service(kind: Kind) -> String {
-    format!("https://nowcoast.noaa.gov/geoserver/satellite/{}/ows?service=WMS&version=1.3.0", layer(kind))
+impl Feed {
+    fn scale(self) -> Scale {
+        match self {
+            Feed::Infrared => Scale::Tops,
+            Feed::Vapor => Scale::Vapor,
+            Feed::Visible => Scale::Light,
+        }
+    }
+}
+
+fn layer(feed: Feed) -> &'static str {
+    match feed {
+        Feed::Infrared => "goes_longwave_imagery",
+        Feed::Vapor => "goes_water_vapor_imagery",
+        Feed::Visible => "goes_visible_imagery",
+    }
+}
+
+fn service(feed: Feed) -> String {
+    format!("https://nowcoast.noaa.gov/geoserver/satellite/{}/ows?service=WMS&version=1.3.0", layer(feed))
 }
 
 /// The finest pixel worth asking for, and how far from its centre a picture reaches at least, in
 /// metres. Up close more ground costs little.
 fn grain(kind: Kind) -> (f64, f64) {
-    if kind == Kind::Visible { (600.0, 200_000.0) } else { (1500.0, 500_000.0) }
+    if kind.needs_sun() { (600.0, 200_000.0) } else { (1500.0, 500_000.0) }
 }
 
 /// What the service's greys measure, from comparing its pictures with the files they were made from on
 /// 26 December 2026: degrees Celsius, or the share of an overhead sun's light sent back. Its water
 /// vapor is channel 8, which sees a little higher than channel 9, and is black where that's driest.
-fn greys(kind: Kind) -> &'static [(f32, f32)] {
-    match kind {
-        Kind::Infrared => &[(0.0, 44.0), (66.0, 20.9), (82.0, 15.3), (98.0, 9.3), (114.0, 2.9), (130.0, -3.2), (146.0, -10.7), (162.0, -19.3), (178.0, -28.5), (194.0, -38.5), (225.0, -60.0), (255.0, -84.0)],
-        Kind::WaterVapor => &[(0.0, -9.9), (18.0, -14.3), (34.0, -16.9), (50.0, -19.5), (66.0, -21.4), (82.0, -23.3), (98.0, -27.1), (114.0, -31.3), (130.0, -37.0), (146.0, -44.8), (200.0, -66.0), (255.0, -88.0)],
-        Kind::Visible => &[(0.0, 0.0), (34.0, 0.029), (50.0, 0.066), (66.0, 0.107), (82.0, 0.156), (98.0, 0.209), (114.0, 0.264), (130.0, 0.327), (146.0, 0.387), (162.0, 0.449), (178.0, 0.505), (255.0, 0.95)],
+fn greys(feed: Feed) -> &'static [(f32, f32)] {
+    match feed {
+        Feed::Infrared => &[(0.0, 44.0), (66.0, 20.9), (82.0, 15.3), (98.0, 9.3), (114.0, 2.9), (130.0, -3.2), (146.0, -10.7), (162.0, -19.3), (178.0, -28.5), (194.0, -38.5), (225.0, -60.0), (255.0, -84.0)],
+        Feed::Vapor => &[(0.0, -9.9), (18.0, -14.3), (34.0, -16.9), (50.0, -19.5), (66.0, -21.4), (82.0, -23.3), (98.0, -27.1), (114.0, -31.3), (130.0, -37.0), (146.0, -44.8), (200.0, -66.0), (255.0, -88.0)],
+        Feed::Visible => &[(0.0, 0.0), (34.0, 0.029), (50.0, 0.066), (66.0, 0.107), (82.0, 0.156), (98.0, 0.209), (114.0, 0.264), (130.0, 0.327), (146.0, 0.387), (162.0, 0.449), (178.0, 0.505), (255.0, 0.95)],
     }
 }
 
-fn measured(kind: Kind, grey: u8) -> f32 {
-    let (greys, grey) = (greys(kind), grey as f32);
+fn measured(feed: Feed, grey: u8) -> f32 {
+    let (greys, grey) = (greys(feed), grey as f32);
     let next = greys.partition_point(|g| g.0 <= grey).clamp(1, greys.len() - 1);
     let ((a, low), (b, high)) = (greys[next - 1], greys[next]);
     low + (high - low) * (grey - a) / (b - a)
@@ -104,13 +132,13 @@ impl Frame {
         [across(p.x, self.area.min.x, self.area.max.x, self.cols), across(p.y, self.area.min.y, self.area.max.y, self.rows)]
     }
 
-    fn url(self, kind: Kind, ms: i64) -> Result<String> {
+    fn url(self, feed: Feed, ms: i64) -> Result<String> {
         const HALF_WORLD_M: f64 = 20_037_508.342_789;
         let [west, east] = [self.area.min.x, self.area.max.x].map(|x| (x * 2.0 - 1.0) * HALF_WORLD_M);
         let [north, south] = [self.area.min.y, self.area.max.y].map(|y| (1.0 - y * 2.0) * HALF_WORLD_M);
         // As the service lists it: one written any other way counts as a near miss.
         let time = jiff::Timestamp::from_millisecond(ms)?.strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
-        let (service, layer, cols, rows) = (service(kind), layer(kind), self.cols, self.rows);
+        let (service, layer, cols, rows) = (service(feed), layer(feed), self.cols, self.rows);
         Ok(format!(
             "{service}&request=GetMap&layers={layer}&styles=&crs=EPSG:3857&format=image/png&transparent=true\
              &width={cols}&height={rows}&bbox={west:.0},{south:.0},{east:.0},{north:.0}&time={time}"
@@ -119,16 +147,17 @@ impl Frame {
 }
 
 /// The times the service has pictures from, oldest first.
-pub fn list(client: &Client, kind: Kind) -> Result<Vec<i64>> {
-    let (_, body) = client.answer(&format!("{}&request=GetCapabilities", service(kind)), MOST_LISTING_BYTES)?;
+pub fn list(client: &Client, feed: Feed) -> Result<Vec<i64>> {
+    let (_, body) = client.answer(&format!("{}&request=GetCapabilities", service(feed)), MOST_LISTING_BYTES)?;
     times(&String::from_utf8(body)?)
 }
 
-pub fn fetch(client: &Client, frame: Frame, kind: Kind, ms: i64) -> Result<Sheet> {
-    let (headers, body) = client.answer(&frame.url(kind, ms)?, MOST_PICTURE_BYTES)?;
+/// `first` says it's what the picture mostly shows, and not infrared to go with that.
+pub fn fetch(client: &Client, frame: Frame, feed: Feed, ms: i64, first: bool) -> Result<Sheet> {
+    let (headers, body) = client.answer(&frame.url(feed, ms)?, MOST_PICTURE_BYTES)?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
     check(ms, header("content-type"), header("warning"), &body)?;
-    Ok(Sheet { ground: Ground::Map(frame), file: String::new(), codes: decode(&body, frame, kind, ms)? })
+    Ok(Sheet::new(if first { Layer::Main } else { Layer::Tops }, Ground::Map(frame), decode(&body, frame, feed, ms)?))
 }
 
 /// The times in the service's description of itself, oldest first.
@@ -161,7 +190,7 @@ fn check(ms: i64, content_type: &str, warning: &str, body: &[u8]) -> Result<()> 
     Ok(())
 }
 
-fn decode(png: &[u8], frame: Frame, kind: Kind, ms: i64) -> Result<Vec<u8>> {
+fn decode(png: &[u8], frame: Frame, feed: Feed, ms: i64) -> Result<Codes> {
     const MOST_GREY_OFF: u8 = 8;
     let mut decoder = png::Decoder::new_with_limits(Cursor::new(png), png::Limits { bytes: 32 << 20 });
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -174,7 +203,7 @@ fn decode(png: &[u8], frame: Frame, kind: Kind, ms: i64) -> Result<Vec<u8>> {
     let samples = reader.output_color_type().0.samples();
     let mut pixels = vec![0; reader.output_buffer_size().ok_or("the picture is too big")?];
     reader.next_frame(&mut pixels)?;
-    let values: [f32; 256] = std::array::from_fn(|grey| measured(kind, grey as u8));
+    let values: [f32; 256] = std::array::from_fn(|grey| measured(feed, grey as u8));
     let Area { min, max } = frame.area;
     let light = Sunlight::over(ms, |x, y| {
         let p = Point { x: min.x + (max.x - min.x) * x, y: min.y + (max.y - min.y) * y };
@@ -197,10 +226,10 @@ fn decode(png: &[u8], frame: Frame, kind: Kind, ms: i64) -> Result<Vec<u8>> {
             _ => return Err("the picture has no pixels".into()),
         };
         let value = values[grey as usize];
-        codes.push(match kind {
+        codes.push(match feed {
             _ if alpha < 128 => NO_DATA,
-            Kind::Visible => light.code(value, share(i % frame.cols, frame.cols), share(i / frame.cols, frame.rows)).unwrap_or(DARK),
-            _ => kind.code(value),
+            Feed::Visible => light.code(value, share(i % frame.cols, frame.cols), share(i / frame.cols, frame.rows)).unwrap_or(DARK),
+            _ => feed.scale().code(value),
         });
     }
     if codes.len() != frame.cols * frame.rows {
@@ -209,7 +238,7 @@ fn decode(png: &[u8], frame: Frame, kind: Kind, ms: i64) -> Result<Vec<u8>> {
     if codes.iter().all(|&c| c == NO_DATA) {
         return Err("the picture is blank".into());
     }
-    Ok(codes)
+    Ok(if feed == Feed::Visible { Codes::Bytes(codes.into_iter().map(|c| c as u8).collect()) } else { Codes::Deep(codes) })
 }
 
 #[cfg(test)]
@@ -286,7 +315,7 @@ mod tests {
         let error = check(0, "text/xml;charset=UTF-8", "", xml).unwrap_err().to_string();
         assert_eq!(error, "not a picture: Could not find layer");
         assert!(check(0, "", "", b"").is_err());
-        assert!(decode(xml, frame(2, 2), Kind::Infrared, 0).is_err());
+        assert!(decode(xml, frame(2, 2), Feed::Infrared, 0).is_err());
     }
 
     #[test]
@@ -298,29 +327,30 @@ mod tests {
         assert!(answer("99 Nearest value used: time=2026-12-26T14:43:00.000Z ISO8601 (satellite)").is_err());
         assert!(answer("99 Nearest value used: soon").is_err());
         assert!(answer("99 No nearest value found on satellite: time").is_err(), "nothing is drawn");
-        assert!(frame(2, 2).url(Kind::Visible, ms).unwrap().ends_with("&time=2026-12-26T14:48:00.000Z"));
+        assert!(frame(2, 2).url(Feed::Visible, ms).unwrap().ends_with("&time=2026-12-26T14:48:00.000Z"));
     }
 
     #[test]
     fn a_picture_is_read_as_coldness_with_gaps_where_it_is_clear() {
         let png = encoded(2, 2, png::ColorType::GrayscaleAlpha, &[0, 255, 200, 255, 90, 0, 255, 255]);
-        let [warm, cold, gap, coldest] = decode(&png, frame(2, 2), Kind::Infrared, 0).unwrap()[..] else { panic!("four pixels") };
+        let codes = decode(&png, frame(2, 2), Feed::Infrared, 0).unwrap();
+        let [warm, cold, gap, coldest] = [0, 1, 2, 3].map(|i| codes.get(i));
         assert!(warm > DARK && warm < cold && cold < coldest, "black is warm, not missing");
         assert_eq!(gap, NO_DATA);
-        assert_eq!(cold, Kind::Infrared.code(measured(Kind::Infrared, 200)));
+        assert_eq!(cold, Scale::Tops.code(measured(Feed::Infrared, 200)));
     }
 
     #[test]
     fn a_visible_picture_says_where_it_is_night() {
         let png = encoded(1, 1, png::ColorType::Grayscale, &[0]);
-        let at = |time: &str| decode(&png, frame(1, 1), Kind::Visible, time.parse::<jiff::Timestamp>().unwrap().as_millisecond()).unwrap()[0];
+        let at = |time: &str| decode(&png, frame(1, 1), Feed::Visible, time.parse::<jiff::Timestamp>().unwrap().as_millisecond()).unwrap().get(0);
         assert_eq!(at("2026-12-26T06:00:00Z"), DARK);
         assert!(at("2026-12-26T18:00:00Z") > DARK);
     }
 
     #[test]
     fn a_picture_that_is_not_what_was_asked_for_is_refused() {
-        let read = |png: &[u8], cols, rows| decode(png, frame(cols, rows), Kind::Infrared, 0);
+        let read = |png: &[u8], cols, rows| decode(png, frame(cols, rows), Feed::Infrared, 0);
         let grey = encoded(4, 4, png::ColorType::Grayscale, &[80; 16]);
         assert!(read(&grey, 4, 4).is_ok());
         assert!(read(&grey, 4, 5).is_err(), "the wrong size");

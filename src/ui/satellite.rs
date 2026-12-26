@@ -20,10 +20,12 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
     let (name, plain) = match kind {
         Kind::Infrared => ("Infrared clouds", "infrared clouds"),
         Kind::WaterVapor => ("Water vapor", "water vapor"),
+        Kind::StormTops => ("Storm tops", "storm tops"),
+        Kind::TrueColor => ("True color", "true color"),
         Kind::Visible => ("Visible clouds", "visible clouds"),
     };
     match status {
-        Status::Shown { dark: Dark::All, .. } => "Too dark for visible clouds. Press E for infrared.".to_owned(),
+        Status::Shown { dark: Dark::All, .. } if !kind.has_night() => "Too dark for visible clouds. Press E for infrared.".to_owned(),
         Status::Shown { ms, behind_ms, partial, dark, origin } => {
             let gap = behind_ms.map(|gap| (gap.abs() + 30_000) / 60_000).unwrap_or_default();
             let when = match behind_ms {
@@ -31,11 +33,15 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
                 Some(_) if !scanned => format!(", {gap} min ago"),
                 Some(behind) => format!(", {gap} min {} the radar", if behind > 0 { "before" } else { "after" }),
             };
-            let mut words = format!("{name} from {}{when}", clock(ms));
+            // By night it's another picture, and is called what it is.
+            let night = kind.has_night() && dark == Dark::All;
+            let mut words = format!("{} from {}{when}", if night { "Infrared clouds" } else { name }, clock(ms));
             for (is, more) in [
-                (dark == Dark::Some, "Too dark where striped"),
+                (night, if kind == Kind::TrueColor { "Too dark for true color" } else { "Too dark for storm tops" }),
+                (dark == Dark::Some && kind.has_night(), "Infrared where it's dark"),
+                (dark == Dark::Some && !kind.has_night(), "Too dark where striped"),
                 (partial, "Not all of this view"),
-                (origin == Origin::NowCoast, "Backup source, less sharp"),
+                (origin == Origin::NowCoast, if kind == Kind::TrueColor && !night { "Backup source, without color" } else { "Backup source, less sharp" }),
             ] {
                 if is {
                     words += &format!(" \u{b7} {more}");
@@ -62,10 +68,10 @@ pub fn key(s: &State) -> Option<El> {
     }
     let mut bar = row().key("bar").absolute(0.0, 5.0).w(KEY_W).h(8.0).clip_rounded(4.0);
     for i in 0..STEPS {
-        let [r, g, b, a] = kind.color(t, from + (to - from) * (i as f32 + 0.5) / STEPS as f32);
+        let [r, g, b, a] = kind.key_color(t, from + (to - from) * (i as f32 + 0.5) / STEPS as f32);
         bar = bar.child(el().w(KEY_W / STEPS as f32).h(8.0).fill(rgb([r, g, b]).alpha(a as f32 / 255.0)));
     }
-    let title = if kind == Kind::Infrared { "Temperature of cloud tops" } else { "Moisture a few miles up" };
+    let title = if kind == Kind::WaterVapor { "Moisture a few miles up" } else { "Temperature of cloud tops" };
     let mut scale = el().w(KEY_W).h(KEY_H - 8.0).child(bar);
     for (at, mark) in kind.marks(s.units) {
         let x = (at - from) / (to - from) * KEY_W;
@@ -79,32 +85,35 @@ pub fn key(s: &State) -> Option<El> {
     Some(glass(t, place).radius(13.0))
 }
 
-/// The kinds of picture, to choose one from.
+/// The kinds of picture, to choose one from: those that work day and night, then those that need the sun.
 pub fn kinds(s: &State) -> El {
     let t = s.theme;
-    let mut group = row().key("cloud-kinds").role("radiogroup").label("Cloud picture").w_full().padding(2.5).radius(8.0).fill(t.tint(0.05));
-    for kind in Kind::ALL {
-        let on = s.layers.clouds == kind;
-        group = group.child(
-            row()
-                .key(kind.name())
-                .role("radio")
-                .label(kind.name())
-                .checked(on)
-                .h(23.0)
-                .grow(1.0)
-                .justify_center()
-                .items_center()
-                .radius(6.0)
-                .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on { 0.0 } else { 0.04 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| s.show_clouds(kind))
-                .child(text(kind.name()).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
-        );
+    let mut group = col().key("cloud-kinds").role("radiogroup").label("Cloud picture").w_full().padding(2.5).gap(1.0).radius(8.0).fill(t.tint(0.05));
+    for by_day in [false, true] {
+        let some = Kind::ALL.into_iter().filter(|k| k.needs_sun() == by_day);
+        group = group.child(some.fold(row().w_full(), |line, kind| line.child(choice(s, kind))));
     }
     let key = Command::NextClouds.key().unwrap_or_default().to_uppercase();
     row().w_full().px(10.0).pb(6.0).gap(9.0).items_center().child(group.shrink()).child(text(key).font(SMALL).color(t.soft()))
+}
+
+fn choice(s: &State, kind: Kind) -> El {
+    let (t, on) = (s.theme, s.layers.clouds == kind);
+    row()
+        .key(kind.name())
+        .role("radio")
+        .label(kind.name())
+        .checked(on)
+        .h(23.0)
+        .grow(1.0)
+        .justify_center()
+        .items_center()
+        .radius(6.0)
+        .fill(if on { t.chosen() } else { t.tint(0.0) })
+        .hover(t.tint(if on { 0.0 } else { 0.04 }))
+        .focusable(true)
+        .on_press(move |s: &mut State| s.show_clouds(kind))
+        .child(text(kind.name()).font(CONTROL).color(if on { t.ink() } else { t.soft() }))
 }
 
 #[cfg(test)]
@@ -131,6 +140,18 @@ mod tests {
         assert!(words(Dark::Some, Origin::Files).ends_with("Too dark where striped"));
         assert!(words(Dark::None, Origin::NowCoast).ends_with("less sharp"));
         assert_eq!(Kind::Visible.next(), Kind::Infrared, "as the note promises");
+    }
+
+    #[test]
+    fn a_picture_that_turns_to_infrared_at_night_says_so() {
+        for (kind, plain) in [(Kind::TrueColor, "true color"), (Kind::StormTops, "storm tops")] {
+            let words = |dark, origin| words(kind, shown(None, false, dark, origin), true);
+            let night = words(Dark::All, Origin::Files);
+            assert!(night.starts_with("Infrared clouds from") && night.ends_with(&format!("Too dark for {plain}")), "{night}");
+            assert!(words(Dark::Some, Origin::Files).ends_with("Infrared where it's dark"));
+            assert!(!words(Dark::None, Origin::Files).contains("nfrared"));
+        }
+        assert!(words(Kind::TrueColor, shown(None, false, Dark::None, Origin::NowCoast), true).ends_with("without color"));
     }
 
     #[test]

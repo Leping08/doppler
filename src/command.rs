@@ -79,6 +79,8 @@ impl Command {
         Command::Satellite,
         Command::Clouds(Kind::Infrared),
         Command::Clouds(Kind::WaterVapor),
+        Command::Clouds(Kind::StormTops),
+        Command::Clouds(Kind::TrueColor),
         Command::Clouds(Kind::Visible),
         Command::NextClouds,
         Command::Stations,

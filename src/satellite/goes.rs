@@ -5,16 +5,18 @@
 //! shader undoes it for each pixel on the screen, and this does the same sums to choose what to fetch.
 //! Pixels are kept as the satellite took them, so nothing is blurred on the way.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::feed::{parallel, tags};
 use crate::geo::Point;
 use crate::net::{Client, Result};
 
 use super::hdf5;
-use super::kind::{DARK, Kind, NO_DATA};
-use super::sunlight::Sunlight;
-use super::{Area, Ground, Sheet, WORKERS};
+use super::kind::{DARK, Kind, NO_DATA, Scale};
+use super::sunlight::{self, Sunlight, even};
+use super::{Area, Codes, Ground, Layer, Sheet};
 
 /// The Earth's radius at the equator and the poles, and the satellites' distance from its centre, in metres.
 const EQUATOR_M: f64 = 6_378_137.0;
@@ -26,18 +28,24 @@ const HEIGHT_M: f64 = 35_786_023.0;
 /// smeared over 10 km and tall clouds hide what's behind them. The shader has the same.
 const LOWEST: f64 = 0.17;
 
-/// The finest pixel, in radians. Channel 2 has these. The rest have pixels four times as wide.
+/// The finest pixel, in radians. Channel 2 has these. Channels 1 and 3 have pixels twice as wide, and
+/// the rest four times.
 const FINE: f64 = 14e-6;
-const COARSE_STEPS: usize = 4;
+pub const COARSE: usize = 4;
+/// The same on the ground under the satellite, in metres.
+const FINE_M: f64 = 500.0;
 
 /// How far into the west GOES-West takes over from GOES-East, as an angle from GOES-West: all its own
 /// up to the first, mixed up to the second. Its picture of the lower 48 states ends just past there.
 /// The shader has the same.
 const WEST_ENDS: [f64; 2] = [0.058, 0.066];
 
-/// Squares fetched for one picture at the finest detail, at about 70 KB each, and for each of an hour's.
-const MOST_SQUARES: usize = 120;
-const MOST_SQUARES_IN_LOOP: usize = 48;
+/// Squares fetched for one picture, at about 65 KB each whatever they measure, and for each of an hour's.
+/// Past this a view gets pixels twice as wide.
+const MOST_SQUARES: usize = 640;
+const MOST_SQUARES_IN_LOOP: usize = 72;
+/// The most pixels across or down that every Mac's graphics can hold.
+const MOST_SIDE: usize = 8192;
 /// How far a picture reaches, against the view, and at most how far past it, and at least how far from
 /// its centre.
 const REACH: f64 = 1.2;
@@ -47,6 +55,8 @@ const LEAST_REACH_M: f64 = 90_000.0;
 /// The most to ask for at once, and the largest gap worth fetching to save asking twice.
 const MOST_RUN: usize = 1 << 20;
 const MOST_GAP: u64 = 24 << 10;
+/// How many pieces of a file to ask for at a time.
+const ASKERS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bird {
@@ -61,9 +71,22 @@ pub enum Sector {
     States,
     /// All a satellite sees, every ten.
     Disk,
+    /// One of the two boxes about 1000 km across that each satellite scans every minute, wherever
+    /// forecasters point it. `at` counts the finest pixels east and south from the disk's corner.
+    Storm { number: u8, at: [u16; 2] },
+}
+
+/// A box a satellite is scanning now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StormBox {
+    pub bird: Bird,
+    pub number: u8,
+    pub at: [u16; 2],
 }
 
 impl Bird {
+    pub const ALL: [Bird; 2] = [Bird::East, Bird::West];
+
     pub fn lon(self) -> f64 {
         match self {
             Bird::East => -75.0,
@@ -103,6 +126,11 @@ impl Bird {
         let [px, py, pz] = [ORBIT_M - away * x.cos() * y.cos(), away * x.sin(), away * x.cos() * y.sin()];
         Some([(flat * pz / px.hypot(py)).atan().to_degrees(), lon + py.atan2(px).to_degrees()])
     }
+
+    /// This satellite's share of the picture at a place.
+    fn share(self, p: Point) -> f64 {
+        if self == Bird::West { west(p) } else { 1.0 - west(p) }
+    }
 }
 
 /// GOES-West's share of the picture at a place.
@@ -112,18 +140,24 @@ fn west(p: Point) -> f64 {
     if Bird::East.sees(p).is_none() { 1.0 } else { t * t * (3.0 - 2.0 * t) }
 }
 
-/// The finest pixels across and down a sector, those in each square, and the angles at its north-west corner.
+/// The finest pixels across and down a sector, the pixels in each square of a file, whatever their size,
+/// and the angles at the sector's north-west corner.
 struct Shape {
     size: [usize; 2],
     square: usize,
     corner: [f64; 2],
 }
 
+const DISK_CORNER: [f64; 2] = [-0.151_872, 0.151_872];
+
 fn shape(bird: Bird, sector: Sector) -> Shape {
     match (sector, bird) {
         (Sector::States, Bird::East) => Shape { size: [10_000, 6_000], square: 250, corner: [-0.101_36, 0.128_24] },
         (Sector::States, Bird::West) => Shape { size: [10_000, 6_000], square: 250, corner: [-0.07, 0.128_24] },
-        (Sector::Disk, _) => Shape { size: [21_696, 21_696], square: 226, corner: [-0.151_872, 0.151_872] },
+        (Sector::Disk, _) => Shape { size: [21_696, 21_696], square: 226, corner: DISK_CORNER },
+        (Sector::Storm { at, .. }, _) => {
+            Shape { size: [2_000, 2_000], square: 250, corner: [DISK_CORNER[0] + at[0] as f64 * FINE, DISK_CORNER[1] - at[1] as f64 * FINE] }
+        }
     }
 }
 
@@ -132,8 +166,8 @@ fn shape(bird: Bird, sector: Sector) -> Shape {
 pub struct Window {
     pub bird: Bird,
     pub sector: Sector,
-    /// In the finest pixels, or ones four times as wide.
-    pub fine: bool,
+    /// How many of the finest pixels go across one of its own: 1, 2 or 4.
+    pub grain: usize,
     pub col: usize,
     pub row: usize,
     pub cols: usize,
@@ -143,7 +177,7 @@ pub struct Window {
 impl Window {
     /// The angle across one pixel.
     pub fn step(self) -> f64 {
-        if self.fine { FINE } else { FINE * COARSE_STEPS as f64 }
+        FINE * self.grain as f64
     }
 
     /// The angles at its north-west corner.
@@ -162,29 +196,49 @@ impl Window {
         shape(self.bird, self.sector).square
     }
 
-    fn squares(self) -> usize {
+    pub fn squares(self) -> usize {
         self.cols * self.rows / self.square().pow(2)
     }
 
-    fn holds(self, inner: Self) -> bool {
-        (self.bird, self.sector, self.fine) == (inner.bird, inner.sector, inner.fine)
-            && self.col <= inner.col && self.row <= inner.row
-            && self.col + self.cols >= inner.col + inner.cols && self.row + self.rows >= inner.row + inner.rows
+    /// The squares in it, by row and column in the whole sector.
+    fn places(self) -> impl Iterator<Item = (usize, usize)> {
+        let side = self.square();
+        (self.row / side..(self.row + self.rows) / side).flat_map(move |r| (self.col / side..(self.col + self.cols) / side).map(move |c| (r, c)))
+    }
+
+    /// Whether it has the ground of another, in pixels of any size.
+    pub fn covers(self, inner: Self) -> bool {
+        let edges = |w: Self| [w.col, w.row, w.col + w.cols, w.row + w.rows].map(|v| v * w.grain);
+        let (a, b) = (edges(self), edges(inner));
+        (self.bird, self.sector) == (inner.bird, inner.sector) && a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3]
+    }
+
+    /// The whole squares of wider pixels that have all its ground.
+    pub fn at_grain(self, grain: usize) -> Self {
+        let Shape { size, square, .. } = shape(self.bird, self.sector);
+        let widen = |from: usize, count: usize, most: usize| {
+            let wide = square * grain;
+            let (first, end) = (from * self.grain / wide, ((from + count) * self.grain).div_ceil(wide).min(most / wide));
+            (first * square, (end - first) * square)
+        };
+        let ((col, cols), (row, rows)) = (widen(self.col, self.cols, size[0]), widen(self.row, self.rows, size[1]));
+        Self { grain, col, row, cols, rows, ..self }
     }
 
     /// How far down the whole sector its middle is, which is how far through the scan it was taken.
     fn down(self) -> f64 {
-        let whole = shape(self.bird, self.sector).size[1] / if self.fine { 1 } else { COARSE_STEPS };
+        let whole = shape(self.bird, self.sector).size[1] / self.grain;
         (self.row as f64 + self.rows as f64 / 2.0) / whole as f64
     }
 
     /// The whole squares around some places, those of them its satellite gives.
-    fn around(bird: Bird, sector: Sector, fine: bool, points: &[Point]) -> Option<Self> {
+    fn around(bird: Bird, sector: Sector, grain: usize, points: &[Point]) -> Option<Self> {
         let Shape { size, square, .. } = shape(bird, sector);
-        let all = size.map(|s| if fine { s } else { s / COARSE_STEPS });
-        let whole = Self { bird, sector, fine, col: 0, row: 0, cols: all[0], rows: all[1] };
-        let share = |p: Point| if bird == Bird::West { west(p) } else { 1.0 - west(p) };
-        let cells: Vec<[f64; 2]> = points.iter().filter(|p| share(**p) > 0.0).filter_map(|p| whole.cell(*p)).collect();
+        let all = size.map(|s| s / grain);
+        let whole = Self { bird, sector, grain, col: 0, row: 0, cols: all[0], rows: all[1] };
+        // A box is only used where it has the whole view.
+        let gives = |p: &&Point| matches!(sector, Sector::Storm { .. }) || bird.share(**p) > 0.0;
+        let cells: Vec<[f64; 2]> = points.iter().filter(gives).filter_map(|p| whole.cell(*p)).collect();
         let inside = |c: &[f64; 2]| (0..2).all(|i| (0.0..all[i] as f64).contains(&c[i]));
         if !cells.iter().any(inside) {
             return None;
@@ -197,6 +251,12 @@ impl Window {
             (first * square, (last + 1 - first) * square)
         });
         Some(Self { col: across.0, cols: across.1, row: down.0, rows: down.1, ..whole })
+    }
+
+    /// The sun over one of its squares, and the air's own light there.
+    fn light(self, ms: i64, (row, col): (usize, usize)) -> Sunlight {
+        let ([left, top], step) = (shape(self.bird, self.sector).corner, self.step() * self.square() as f64);
+        Sunlight::hazy(ms, self.bird.lon(), |across, down| Bird::ground([left + (col as f64 + across) * step, top - (row as f64 + down) * step], self.bird.lon()))
     }
 }
 
@@ -216,7 +276,7 @@ fn sector(points: &[Point]) -> Option<Sector> {
             let inside = (0.0..size[0] as f64).contains(&((x - corner[0]) / FINE)) && (0.0..size[1] as f64).contains(&((corner[1] - y) / FINE));
             inside.then_some(())
         };
-        points.iter().filter(|p| [Bird::East, Bird::West].iter().any(|b| within(*b, **p).is_some())).count()
+        points.iter().filter(|p| Bird::ALL.iter().any(|b| within(*b, **p).is_some())).count()
     };
     let (states, disk) = (covered(Sector::States), covered(Sector::Disk));
     match disk {
@@ -226,16 +286,49 @@ fn sector(points: &[Point]) -> Option<Sector> {
     }
 }
 
-/// Which files and pixels suit an area.
-fn suited(points: &[Point], kind: Kind, looping: bool) -> Option<(Sector, bool)> {
-    let sector = sector(points)?;
-    let most = if looping { MOST_SQUARES_IN_LOOP } else { MOST_SQUARES };
-    let squares = || windows_over(points, sector, true).iter().map(|w| w.squares()).sum::<usize>();
-    Some((sector, kind == Kind::Visible && squares() <= most))
+/// What a view asks of a picture.
+#[derive(Clone, Copy, Debug)]
+pub struct Look<'a> {
+    pub view: Area,
+    pub kind: Kind,
+    /// How much ground a pixel of the screen covers, in metres.
+    pub pixel_m: f64,
+    /// An hour's pictures are wanted, which may each have less detail than one alone.
+    pub looping: bool,
+    /// The boxes scanned every minute, as far as is known.
+    pub boxes: &'a [StormBox],
 }
 
-fn windows_over(points: &[Point], sector: Sector, fine: bool) -> Vec<Window> {
-    [Bird::East, Bird::West].into_iter().filter_map(|b| Window::around(b, sector, fine, points)).collect()
+/// The files that suit a view, and how wide their pixels should be.
+fn suited(look: &Look<'_>, around: &[Point]) -> Option<(Option<StormBox>, Sector, usize)> {
+    let sector = sector(around)?;
+    let storm = look.boxes.iter().copied().filter(|_| !look.looping).find(|b| b.holds(look.view));
+    let sector = storm.map_or(sector, |b| b.sector());
+    if !look.kind.needs_sun() {
+        return Some((storm, sector, COARSE));
+    }
+    // As fine as the screen's own pixels. Seen from the side they cover more ground: 2.3 km by 3 over the
+    // middle of the states, for those of 2.
+    let wide = look.pixel_m / (FINE_M * 1.15);
+    let mut grain = if wide < 2.0 { 1 } else if wide < 4.0 { 2 } else { COARSE };
+    let most = if look.looping { MOST_SQUARES_IN_LOOP } else { MOST_SQUARES };
+    let fits = |grain: usize| {
+        let windows = windows_over(around, storm, sector, grain);
+        cost(&windows, look.kind) <= most && windows.iter().all(|w| w.cols.max(w.rows) <= MOST_SIDE)
+    };
+    while grain < COARSE && !fits(grain) {
+        grain *= 2;
+    }
+    Some((storm, sector, grain))
+}
+
+/// The squares some windows of a picture take, from every file it's made from. By day it can be fewer.
+pub fn cost(windows: &[Window], kind: Kind) -> usize {
+    windows.iter().flat_map(|w| sources(kind, w.grain).into_iter().map(|s| w.at_grain(s.grain).squares())).sum()
+}
+
+fn windows_over(points: &[Point], storm: Option<StormBox>, sector: Sector, grain: usize) -> Vec<Window> {
+    Bird::ALL.into_iter().filter(|b| storm.is_none_or(|s| s.bird == *b)).filter_map(|b| Window::around(b, sector, grain, points)).collect()
 }
 
 /// A view with some ground around it.
@@ -246,22 +339,129 @@ fn beyond(view: Area) -> Area {
     Area { min: Point { x: center.x - w, y: center.y - h }, max: Point { x: center.x + w, y: center.y + h } }
 }
 
-/// What to fetch for a view: nothing if no satellite sees it, one part, or one from each satellite. An
-/// hour's pictures may each have less detail than one alone.
-pub fn windows(view: Area, kind: Kind, looping: bool) -> Vec<Window> {
-    let points = spread(beyond(view));
-    suited(&points, kind, looping).map_or(Vec::new(), |(sector, fine)| windows_over(&points, sector, fine))
+/// What to fetch for a view: nothing if no satellite sees it, one part, or one from each satellite.
+pub fn windows(look: &Look<'_>) -> Vec<Window> {
+    let points = spread(beyond(look.view));
+    suited(look, &points).map_or(Vec::new(), |(storm, sector, grain)| windows_over(&points, storm, sector, grain))
 }
 
 /// Whether some windows still do for a view, or others should be fetched.
-pub fn serve(held: &[Window], view: Area, kind: Kind, looping: bool) -> bool {
-    let Some((sector, fine)) = suited(&spread(beyond(view)), kind, looping) else { return held.is_empty() };
-    windows_over(&spread(view), sector, fine).into_iter().all(|w| held.iter().any(|h| h.holds(w)))
+pub fn serve(held: &[Window], look: &Look<'_>) -> bool {
+    let Some((storm, sector, grain)) = suited(look, &spread(beyond(look.view))) else { return held.is_empty() };
+    // Finer ones than it needs do too, but an hour of them could be too many.
+    let fine_enough = |h: &Window| h.grain == grain || h.grain < grain && !look.looping;
+    windows_over(&spread(look.view), storm, sector, grain).into_iter().all(|w| held.iter().any(|h| fine_enough(h) && h.covers(w)))
 }
 
 /// Whether a satellite sees any of an area.
 pub fn sees(view: Area) -> bool {
     sector(&spread(view)).is_some()
+}
+
+impl StormBox {
+    fn sector(self) -> Sector {
+        Sector::Storm { number: self.number, at: self.at }
+    }
+
+    /// Whether it has all of a view, from a satellite that sees it well.
+    fn holds(self, view: Area) -> bool {
+        const EDGE: f64 = 8.0;
+        const LEAST_SHARE: f64 = 0.3;
+        let Shape { size, .. } = shape(self.bird, self.sector());
+        let whole = Window { bird: self.bird, sector: self.sector(), grain: 1, col: 0, row: 0, cols: size[0], rows: size[1] };
+        let inside = |v: f64| (EDGE..2_000.0 - EDGE).contains(&v);
+        spread(view).into_iter().all(|p| self.bird.share(p) >= LEAST_SHARE && whole.cell(p).is_some_and(|c| c.into_iter().all(inside)))
+    }
+}
+
+/// Finds where some satellites' boxes are now. One that's gone quiet is left out.
+pub fn storm_boxes(client: &Client, birds: &[Bird], now_ms: i64) -> Result<Vec<StormBox>> {
+    const HOUR_MS: i64 = 3_600_000;
+    const QUIET_MS: i64 = 5 * 60_000;
+    let asks: Vec<(Bird, u8)> = birds.iter().flat_map(|b| [(*b, 1), (*b, 2)]).collect();
+    let found = parallel(&asks, |&(bird, number)| {
+        let window = Window { bird, sector: Sector::Storm { number, at: [0; 2] }, grain: COARSE, col: 0, row: 0, cols: 500, rows: 500 };
+        let mut newest = None;
+        // A new hour has none for its first minute or two.
+        for hour in [now_ms, now_ms - QUIET_MS].map(|ms| ms.div_euclid(HOUR_MS)) {
+            if newest.is_none() {
+                let (_, body) = client.answer(&listing(window, Source::TOPS, hour * HOUR_MS)?, 1 << 20)?;
+                newest = entries(&String::from_utf8(body)?)?.pop();
+            }
+        }
+        let Some(newest) = newest.filter(|e| now_ms - e.start_ms < QUIET_MS) else { return Ok(None) };
+        let url = format!("{}{}", bucket(bird), newest.key);
+        let mut file = hdf5::File::open(|from, len| client.range(&url, from, len))?;
+        Ok(place(&mut file)?.map(|at| StormBox { bird, number, at }))
+    });
+    Ok(found.into_iter().collect::<Result<Vec<_>>>()?.into_iter().flatten().collect())
+}
+
+/// Where a file's picture starts, in the finest pixels from the disk's corner, if it's in step with them.
+fn place<F: Fn(u64, usize) -> Result<Vec<u8>>>(file: &mut hdf5::File<F>) -> Result<Option<[u16; 2]>> {
+    let mut at = [0; 2];
+    for (i, (name, way)) in [("x", 1.0), ("y", -1.0)].into_iter().enumerate() {
+        let [step, first] = file.attributes(name, ["scale_factor", "add_offset"])?;
+        let pixels = (first - step / 2.0 - DISK_CORNER[i]) * way / FINE;
+        if !(0.0..=21_696.0 - 2_000.0).contains(&pixels.round()) || (pixels - pixels.round()).abs() > 0.1 {
+            return Ok(None);
+        }
+        at[i] = pixels.round() as u16;
+    }
+    Ok(Some(at))
+}
+
+/// One channel's pixels, and the kind of file they're in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    channel: u8,
+    grain: usize,
+    /// It's in the file with every channel, each averaged to the widest pixels.
+    many: bool,
+}
+
+impl Source {
+    const TOPS: Self = Self::one(13, COARSE);
+
+    const fn one(channel: u8, grain: usize) -> Self {
+        Self { channel, grain, many: false }
+    }
+
+    const fn many(channel: u8) -> Self {
+        Self { channel, grain: COARSE, many: true }
+    }
+
+    fn is_light(self) -> bool {
+        self.channel < 7
+    }
+
+    fn name(self) -> String {
+        if self.many { format!("CMI_C{:02}", self.channel) } else { "CMI".to_owned() }
+    }
+}
+
+/// What a picture is made from. Red, channel 2, or what's as good comes first: the times are its own.
+///
+/// It comes only at 0.5 km, and at 2 km in the file with every channel. Between them, channel 3's detail at
+/// 1 km goes on the 2 km red. Over cloud that's four times nearer the truth than the 2 km red alone, for a
+/// quarter of the download.
+pub fn sources(kind: Kind, grain: usize) -> Vec<Source> {
+    let red: &[Source] = match grain {
+        1 => &[Source::one(2, 1)],
+        2 => &[Source::one(3, 2), Source::many(2)],
+        _ => &[Source::many(2)],
+    };
+    let tops = if grain == 1 { Source::TOPS } else { Source::many(13) };
+    match kind {
+        Kind::Infrared => vec![Source::TOPS],
+        Kind::WaterVapor => vec![Source::one(9, COARSE)],
+        Kind::Visible => red.to_vec(),
+        Kind::StormTops => [red, &[tops]].concat(),
+        Kind::TrueColor if grain == COARSE => vec![Source::many(2), Source::many(1), Source::many(3), tops],
+        // Eyes see less detail in colour than in light and shade.
+        Kind::TrueColor if grain == 2 => [red, &[Source::many(1), tops]].concat(),
+        Kind::TrueColor => vec![Source::one(2, 1), Source::one(1, 2), Source::one(3, 2), tops],
+    }
 }
 
 /// One file in a bucket.
@@ -304,16 +504,23 @@ fn bucket(bird: Bird) -> String {
     format!("https://noaa-goes{}.s3.amazonaws.com/", bird.number())
 }
 
-/// The files a window can come from are listed by the hour: where to ask for one hour's.
-pub fn listing(window: Window, kind: Kind, hour_ms: i64) -> Result<String> {
+/// Files are listed by the hour: where to ask for one hour's of a source that a window can come from.
+pub fn listing(window: Window, source: Source, hour_ms: i64) -> Result<String> {
     let hour = jiff::Timestamp::from_millisecond(hour_ms)?.strftime("%Y/%j/%H");
-    let (sector, number) = (if window.sector == Sector::States { "C" } else { "F" }, window.bird.number());
-    let prefix = match kind {
-        // Channel 2 comes in coarse pixels only in the file that has every channel.
-        Kind::Visible if !window.fine => format!("ABI-L2-MCMIP{sector}/{hour}/OR_ABI-L2-MCMIP{sector}-M6_G{number}_"),
-        _ => format!("ABI-L2-CMIP{sector}/{hour}/OR_ABI-L2-CMIP{sector}-M6C{:02}_G{number}_", kind.channel()),
+    let (folder, part) = match window.sector {
+        Sector::States => ("C", String::new()),
+        Sector::Disk => ("F", String::new()),
+        Sector::Storm { number, .. } => ("M", number.to_string()),
     };
-    Ok(format!("{}?list-type=2&max-keys=100&prefix={prefix}", bucket(window.bird)))
+    let (product, channel) = if source.many { ("MCMIP", String::new()) } else { ("CMIP", format!("C{:02}", source.channel)) };
+    let number = window.bird.number();
+    Ok(format!("{}?list-type=2&max-keys=100&prefix=ABI-L2-{product}{folder}/{hour}/OR_ABI-L2-{product}{folder}{part}-M6{channel}_G{number}_", bucket(window.bird)))
+}
+
+/// The file of another source from the same scan. They start within a second of each other.
+pub fn alongside<'a>(files: &'a [Entry], scan: &Entry) -> Option<&'a Entry> {
+    const APART_MS: i64 = 15_000;
+    files.iter().find(|e| (e.start_ms - scan.start_ms).abs() < APART_MS)
 }
 
 /// The files in a listing, oldest first.
@@ -340,77 +547,196 @@ fn runs(chunks: &[hdf5::Chunk]) -> Vec<&[hdf5::Chunk]> {
     runs
 }
 
-/// Fetches a window's part of a file, or `None` if it stops being `wanted`. Squares already in a sheet
-/// from the same file are taken from there.
-pub fn fetch(client: &Client, entry: &Entry, window: Window, kind: Kind, held: &[&Sheet], wanted: &(impl Fn() -> bool + Sync)) -> Result<Option<Sheet>> {
-    let url = format!("{}{}", bucket(window.bird), entry.key);
-    let get = |from: u64, len: usize| client.range(&url, from, len);
-    read(get, entry, window, kind, held, wanted)
+/// Which square of which file, by the file's key, the channel, and the square's row and column.
+type Spot = (String, u8, (usize, usize));
+
+/// A square as it came, still compressed, and how to read it.
+#[derive(Clone)]
+struct Packed {
+    grid: hdf5::Grid,
+    bytes: Arc<Vec<u8>>,
 }
 
-fn read(get: impl Fn(u64, usize) -> Result<Vec<u8>> + Sync, entry: &Entry, window: Window, kind: Kind, held: &[&Sheet], wanted: &(impl Fn() -> bool + Sync)) -> Result<Option<Sheet>> {
-    let side = window.square();
-    let (first_row, first_col) = (window.row / side, window.col / side);
-    let mut codes = vec![NO_DATA; window.cols * window.rows];
-    let mut put = |(row, col): (usize, usize), square: &dyn Fn(usize) -> Vec<u8>| {
-        let (top, left) = ((row - first_row) * side, (col - first_col) * side);
-        for r in 0..side {
-            codes[(top + r) * window.cols + left..][..side].copy_from_slice(&square(r));
+/// The squares fetched lately, so that moving the map, or choosing another kind of picture, fetches only
+/// what's new. They're kept compressed, which takes about half the room.
+#[derive(Default)]
+pub struct Squares(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    squares: HashMap<Spot, Packed>,
+    /// Oldest first.
+    order: std::collections::VecDeque<Spot>,
+    bytes: usize,
+}
+
+impl Squares {
+    const MOST_BYTES: usize = 64 << 20;
+
+    fn get(&self, spot: &Spot) -> Option<Packed> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).squares.get(spot).cloned()
+    }
+
+    fn keep(&self, spot: Spot, square: Packed) {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        kept.bytes += square.bytes.len();
+        if let Some(old) = kept.squares.insert(spot.clone(), square) {
+            kept.bytes -= old.bytes.len();
+        } else {
+            kept.order.push_back(spot);
         }
-    };
-    let mut missing = BTreeSet::new();
-    for at in (0..window.rows / side).flat_map(|r| (0..window.cols / side).map(move |c| (first_row + r, first_col + c))) {
-        let same = |s: &&&Sheet| {
-            let Ground::Sky(w) = s.ground else { return false };
-            let square = Window { row: at.0 * side, col: at.1 * side, rows: side, cols: side, ..window };
-            s.file == entry.key && w.holds(square)
+        while kept.bytes > Self::MOST_BYTES {
+            let Some(oldest) = kept.order.pop_front() else { break };
+            kept.bytes -= kept.squares.remove(&oldest).map_or(0, |s| s.bytes.len());
+        }
+    }
+
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Kept::default();
+    }
+}
+
+/// One channel's numbers over a window, as the file has them.
+struct Raw {
+    window: Window,
+    values: Vec<u16>,
+    scale: f32,
+    offset: f32,
+}
+
+/// Raw numbers have 12 bits. Any more marks a gap.
+const VALUES: u16 = 1 << 12;
+
+impl Raw {
+    /// The measurement at a pixel, counted from the sector's corner.
+    fn at(&self, col: usize, row: usize) -> Option<f32> {
+        let (c, r) = (col.checked_sub(self.window.col)?, row.checked_sub(self.window.row)?);
+        if c >= self.window.cols || r >= self.window.rows {
+            return None;
+        }
+        let v = self.values[r * self.window.cols + c];
+        (v < VALUES).then(|| v as f32 * self.scale + self.offset)
+    }
+}
+
+/// Fetches a window's part of a scan, or `None` if it stops being `wanted`. `scan` has the file of each of
+/// the kind's sources.
+pub fn fetch(client: &Client, scan: &[&Entry], window: Window, kind: Kind, squares: &Squares, wanted: &(impl Fn() -> bool + Sync)) -> Result<Option<Vec<Sheet>>> {
+    let get = |key: &str, from: u64, len: usize| client.range(&format!("{}{key}", bucket(window.bird)), from, len);
+    read(&get, scan, window, kind, squares, wanted)
+}
+
+fn read(
+    get: &(impl Fn(&str, u64, usize) -> Result<Vec<u8>> + Sync),
+    scan: &[&Entry],
+    window: Window,
+    kind: Kind,
+    squares: &Squares,
+    wanted: &(impl Fn() -> bool + Sync),
+) -> Result<Option<Vec<Sheet>>> {
+    let sources = sources(kind, window.grain);
+    if scan.len() != sources.len() {
+        return Err("a part of the picture is missing".into());
+    }
+    let ms = scan[0].ms(window);
+    let mut raws = Vec::new();
+    for (&source, entry) in sources.iter().zip(scan) {
+        let part = window.at_grain(source.grain);
+        // By night only infrared has anything to show, and by day a true colour picture doesn't need it.
+        let needed = |at: &(usize, usize)| match kind {
+            Kind::Infrared | Kind::WaterVapor => true,
+            _ if source.is_light() => part.light(ms, *at).range()[1] >= sunlight::LOWEST,
+            Kind::StormTops => true,
+            _ => part.light(ms, *at).range()[0] < sunlight::DIMS * 1.1,
         };
-        match held.iter().find(same) {
-            Some(Sheet { ground: Ground::Sky(w), codes, .. }) => {
-                put(at, &|r| codes[(at.0 * side + r - w.row) * w.cols + at.1 * side - w.col..][..side].to_vec());
-            }
-            _ => _ = missing.insert(at),
-        }
+        let places: BTreeSet<_> = part.places().filter(needed).collect();
+        let Some(raw) = raw(|from, len| get(&entry.key, from, len), entry, source, part, &places, squares, wanted)? else { return Ok(None) };
+        raws.push((source, raw));
     }
-    let sheet = |codes| Sheet { ground: Ground::Sky(window), file: entry.key.clone(), codes };
-    if missing.is_empty() {
-        return Ok(Some(sheet(codes)));
+    let of = |channel: u8| raws.iter().find(|r| r.0.channel == channel).map(|r| &r.1).ok_or("a part of the picture is missing");
+    if !kind.needs_sun() {
+        return Ok(Some(vec![cold(&raws[0].1, kind.scale(), Layer::Main)]));
     }
-    if !wanted() {
-        return Ok(None);
+    let red = Red::of(window.grain, of(if window.grain == 2 { 3 } else { 2 })?, of(2)?);
+    let mut sheets = vec![bright(&red, window, ms, kind)?];
+    if kind == Kind::TrueColor {
+        sheets.push(tints(&red, of(1)?, of(3)?, window, ms)?);
     }
-    let mut file = hdf5::File::open(&get)?;
-    let grid = file.grid(&if kind == Kind::Visible && !window.fine { format!("CMI_C{:02}", kind.channel()) } else { "CMI".to_owned() })?;
-    check(&mut file, &grid, window, kind)?;
-    let chunks = file.chunks(&grid, &missing)?;
-    for batch in runs(&chunks).chunks(WORKERS) {
+    if kind.has_night() {
+        sheets.push(cold(of(13)?, Scale::Tops, Layer::Tops));
+    }
+    Ok(Some(sheets))
+}
+
+/// Gets some squares of a file, or `None` if they stop being wanted.
+fn raw(
+    get: impl Fn(u64, usize) -> Result<Vec<u8>> + Sync,
+    entry: &Entry,
+    source: Source,
+    window: Window,
+    places: &BTreeSet<(usize, usize)>,
+    squares: &Squares,
+    wanted: &(impl Fn() -> bool + Sync),
+) -> Result<Option<Raw>> {
+    let spot = |at: (usize, usize)| (entry.key.clone(), source.channel, at);
+    let mut have: Vec<((usize, usize), Packed)> = places.iter().filter_map(|&at| Some((at, squares.get(&spot(at))?))).collect();
+    let missing: BTreeSet<_> = places.iter().copied().filter(|at| !have.iter().any(|h| h.0 == *at)).collect();
+    if !missing.is_empty() {
         if !wanted() {
             return Ok(None);
         }
-        let squares = parallel(batch, |run| {
-            let (from, last) = (run[0].from, run[run.len() - 1]);
-            let bytes = get(from, (last.from - from) as usize + last.len)?;
-            run.iter()
-                .map(|chunk| {
+        let mut file = hdf5::File::open(&get)?;
+        let grid = file.grid(&source.name())?;
+        check(&mut file, &grid, window, source)?;
+        let chunks = file.chunks(&grid, &missing)?;
+        let (runs, next) = (runs(&chunks), AtomicUsize::new(0));
+        let askers: Vec<usize> = (0..ASKERS.min(runs.len())).collect();
+        let got = parallel(&askers, |_| {
+            let mut got = Vec::new();
+            while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if !wanted() {
+                    return Ok(None);
+                }
+                let (from, last) = (run[0].from, run[run.len() - 1]);
+                let bytes = get(from, (last.from - from) as usize + last.len)?;
+                for chunk in *run {
                     let packed = bytes.get((chunk.from - from) as usize..).and_then(|b| b.get(..chunk.len)).ok_or("a square of the picture is cut short")?;
-                    Ok((chunk.at, measure(&grid.unpack(packed)?, &grid, entry, window, kind, chunk.at)))
-                })
-                .collect::<Result<Vec<_>>>()
+                    let square = Packed { grid: grid.clone(), bytes: Arc::new(packed.to_vec()) };
+                    // Damage shows here, before it's kept.
+                    square.grid.unpack(&square.bytes)?;
+                    squares.keep(spot(chunk.at), square.clone());
+                    got.push((chunk.at, square));
+                }
+            }
+            Ok(Some(got))
         });
-        for square in squares {
-            for (at, square) in square? {
-                put(at, &|r| square[r * side..][..side].to_vec());
+        for got in got {
+            let Some(got) = got? else { return Ok(None) };
+            have.extend(got);
+        }
+    }
+    let side = window.square();
+    let mut values = vec![u16::MAX; window.cols * window.rows];
+    let shares: Vec<_> = have.chunks(have.len().div_ceil(ASKERS).max(1)).collect();
+    for unpacked in parallel(&shares, |share| share.iter().map(|(at, square)| Ok((*at, square.grid.unpack(&square.bytes)?))).collect::<Result<Vec<_>>>()) {
+        for ((row, col), square) in unpacked? {
+            for (r, line) in square.chunks_exact(side).enumerate() {
+                values[(row * side - window.row + r) * window.cols + col * side - window.col..][..side].copy_from_slice(line);
             }
         }
     }
     // One satellite can have nothing for a while. That mustn't pass for a picture.
-    if codes.iter().all(|&c| c == NO_DATA) { Err("the picture is blank".into()) } else { Ok(Some(sheet(codes))) }
+    if !places.is_empty() && values.iter().all(|&v| v >= VALUES) {
+        return Err("the picture is blank".into());
+    }
+    let (scale, offset) = have.first().map_or((0.0, 0.0), |h| (h.1.grid.scale as f32, h.1.grid.offset as f32));
+    Ok(Some(Raw { window, values, scale, offset }))
 }
 
 /// Refuses a file whose pixels aren't where they're expected, or don't measure what they should.
-fn check<F: Fn(u64, usize) -> Result<Vec<u8>>>(file: &mut hdf5::File<F>, grid: &hdf5::Grid, window: Window, kind: Kind) -> Result<()> {
+fn check<F: Fn(u64, usize) -> Result<Vec<u8>>>(file: &mut hdf5::File<F>, grid: &hdf5::Grid, window: Window, source: Source) -> Result<()> {
     let Shape { size, square, corner } = shape(window.bird, window.sector);
-    let size = size.map(|s| if window.fine { s } else { s / COARSE_STEPS });
+    let size = size.map(|s| s / window.grain);
     if [grid.cols, grid.rows] != size || grid.chunk != [square; 2] {
         return Err("the picture is the wrong size".into());
     }
@@ -427,44 +753,154 @@ fn check<F: Fn(u64, usize) -> Result<Vec<u8>>>(file: &mut hdf5::File<F>, grid: &
     if (lon - window.bird.lon()).abs() > 0.01 || (height - HEIGHT_M).abs() > 1000.0 {
         return Err("the satellite has moved".into());
     }
-    let sane = match kind {
-        Kind::Visible => (1e-5..1e-2).contains(&grid.scale) && grid.offset.abs() < 0.1,
-        _ => (1e-3..1.0).contains(&grid.scale) && (0.0..300.0).contains(&grid.offset),
+    let sane = match source.is_light() {
+        true => (1e-5..1e-2).contains(&grid.scale) && grid.offset.abs() < 0.1,
+        false => (1e-3..1.0).contains(&grid.scale) && (0.0..300.0).contains(&grid.offset),
     };
     if sane { Ok(()) } else { Err("the picture's scale makes no sense".into()) }
 }
 
-/// Turns a square's raw numbers into codes.
-fn measure(raw: &[u16], grid: &hdf5::Grid, entry: &Entry, window: Window, kind: Kind, (row, col): (usize, usize)) -> Vec<u8> {
-    const KELVIN: f64 = 273.15;
-    /// Raw numbers have 12 bits. Any more marks a gap.
-    const VALUES: usize = 1 << 12;
-    let side = window.square();
-    let value = |v: usize| v as f64 * grid.scale + grid.offset;
-    if kind != Kind::Visible {
-        let codes: Vec<u8> = (0..VALUES).map(|v| kind.code((value(v) - KELVIN) as f32)).collect();
-        return raw.iter().map(|&v| codes.get(v as usize).copied().unwrap_or(NO_DATA)).collect();
+/// Temperatures as codes.
+fn cold(raw: &Raw, scale: Scale, layer: Layer) -> Sheet {
+    const KELVIN: f32 = 273.15;
+    let codes: Vec<u16> = (0..VALUES).map(|v| scale.code(v as f32 * raw.scale + raw.offset - KELVIN)).collect();
+    let codes = raw.values.iter().map(|&v| codes.get(v as usize).copied().unwrap_or(NO_DATA)).collect();
+    Sheet::new(layer, Ground::Sky(raw.window), Codes::Deep(codes))
+}
+
+/// Red light at a window's own pixels, wherever it comes from.
+enum Red<'a> {
+    Plain(&'a Raw),
+    /// Channel 3's detail, and how much redder the ground is than that, at pixels twice as wide.
+    Drawn { detail: &'a Raw, redder: Vec<f32> },
+}
+
+impl<'a> Red<'a> {
+    fn of(grain: usize, finest: &'a Raw, red: &Raw) -> Self {
+        if grain != 2 {
+            return Red::Plain(finest);
+        }
+        let Window { col, row, cols, rows, .. } = finest.window;
+        let redder = (0..rows / 2 * (cols / 2)).map(|i| {
+            let (c, r) = (col / 2 + i % (cols / 2), row / 2 + i / (cols / 2));
+            let mean = mean(2, |x, y| finest.at(c * 2 + x, r * 2 + y));
+            red.at(c, r).zip(mean).map_or(f32::NAN, |(red, mean)| red - mean)
+        });
+        Red::Drawn { detail: finest, redder: redder.collect() }
     }
-    let whole = Window { col: 0, row: 0, ..window };
-    let ([left, top], step) = (whole.corner(), window.step() * side as f64);
-    let light = Sunlight::over(entry.ms(window), |across, down| {
-        Bird::ground([left + (col as f64 + across) * step, top - (row as f64 + down) * step], window.bird.lon())
+
+    fn at(&self, col: usize, row: usize) -> Option<f32> {
+        let (detail, redder) = match self {
+            Red::Plain(raw) => return raw.at(col, row),
+            Red::Drawn { detail, redder } => (detail, redder),
+        };
+        let light = detail.at(col, row)?;
+        let w = detail.window;
+        // Blended between the four nearest, by how close each one's middle is.
+        let near = |at: usize, count: usize| {
+            let (own, odd) = (at / 2, at % 2);
+            let other = if odd == 1 { (own + 1).min(count - 1) } else { own.saturating_sub(1) };
+            [(own, 0.75), (other, 0.25)]
+        };
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (r, down) in near(row - w.row, w.rows / 2) {
+            for (c, across) in near(col - w.col, w.cols / 2) {
+                let v = redder[r * (w.cols / 2) + c];
+                if !v.is_nan() {
+                    (sum, weight) = (sum + v * down * across, weight + down * across);
+                }
+            }
+        }
+        (weight > 0.0).then(|| (light + sum / weight).max(0.0))
+    }
+}
+
+/// The mean of a block of pixels, if there's data for them all.
+fn mean(across: usize, at: impl Fn(usize, usize) -> Option<f32>) -> Option<f32> {
+    let sum = (0..across * across).try_fold(0.0, |sum, i| Some(sum + at(i % across, i / across)?))?;
+    Some(sum / (across * across) as f32)
+}
+
+/// Works out each pixel of a window from its column and row in the sector and the light there: the sun's
+/// height, and what the air sends back at channels 1, 2 and 3.
+fn paint<T: Copy + Default + Send>(window: Window, ms: i64, pixel: impl Fn(usize, usize, [f32; 4]) -> T + Sync) -> Result<Vec<T>> {
+    let side = window.square();
+    let places: Vec<_> = window.places().collect();
+    let shares: Vec<_> = places.chunks(places.len().div_ceil(ASKERS).max(1)).collect();
+    let painted = parallel(&shares, |share| {
+        let square = |&(row, col): &(usize, usize)| {
+            let light = window.light(ms, (row, col));
+            let middle = |i: usize| (i as f32 + 0.5) / side as f32;
+            ((row, col), (0..side * side).map(|i| pixel(col * side + i % side, row * side + i / side, light.at(middle(i % side), middle(i / side)))).collect::<Vec<T>>())
+        };
+        Ok(share.iter().map(square).collect::<Vec<_>>())
     });
-    let at = |i: usize| (i as f32 + 0.5) / side as f32;
-    raw.iter()
-        .enumerate()
-        .map(|(i, &v)| if v as usize >= VALUES { NO_DATA } else { light.code(value(v as usize) as f32, at(i % side), at(i / side)).unwrap_or(DARK) })
-        .collect()
+    let mut all = vec![T::default(); window.cols * window.rows];
+    for share in painted {
+        for ((row, col), square) in share? {
+            for (r, line) in square.chunks_exact(side).enumerate() {
+                all[(row * side - window.row + r) * window.cols + col * side - window.col..][..side].copy_from_slice(line);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// How much of the air's own light to take off. Bright cloud is above most of it.
+fn beneath(red: f32) -> f32 {
+    1.0 - ((red - 0.2) / 0.6).clamp(0.0, 1.0)
+}
+
+/// Sunlight as codes: as measured, or for a true colour picture without the air's own light.
+fn bright(red: &Red<'_>, window: Window, ms: i64, kind: Kind) -> Result<Sheet> {
+    let codes = paint(window, ms, |col, row, [sun, _, air, _]| {
+        if sun < sunlight::LOWEST {
+            return DARK as u8;
+        }
+        let Some(light) = red.at(col, row).and_then(|v| even(v, sun)) else { return NO_DATA as u8 };
+        Scale::Light.code(if kind == Kind::TrueColor { light - air * beneath(light) } else { light }) as u8
+    })?;
+    Ok(Sheet::new(Layer::Main, Ground::Sky(window), Codes::Bytes(codes)))
+}
+
+/// How green and how blue the ground is against its red, so that colour at half the detail or less can go
+/// on red's own. The satellite has no green, so it's mixed from the light on either side of it, and a
+/// little of channel 3's, which is what leaves send back.
+fn tints(red: &Red<'_>, blue: &Raw, veggie: &Raw, window: Window, ms: i64) -> Result<Sheet> {
+    let wide = window.at_grain(window.grain.max(blue.window.grain));
+    let across = wide.grain / window.grain;
+    let whole = |raw: &Raw, col: usize, row: usize| {
+        let across = wide.grain / raw.window.grain;
+        mean(across, |x, y| raw.at(col * across + x, row * across + y))
+    };
+    let codes = paint(wide, ms, |col, row, [sun, blue_air, red_air, veggie_air]| {
+        let colors = || {
+            let red = even(mean(across, |x, y| red.at(col * across + x, row * across + y))?, sun)?;
+            let take = |light: f32, air: f32| (light - air * beneath(red)).max(0.0);
+            let [blue, veggie] = [(blue, blue_air), (veggie, veggie_air)].map(|(raw, air)| Some(take(even(whole(raw, col, row)?, sun)?, air)));
+            Some([take(red, red_air), blue?, veggie?])
+        };
+        let Some([red, blue, veggie]) = colors() else { return [NO_DATA as u8; 2] };
+        [tint(0.45 * red + 0.1 * veggie + 0.45 * blue, red), tint(blue, red)]
+    })?;
+    Ok(Sheet::new(Layer::Tint, Ground::Sky(wide), Codes::Pairs(codes)))
+}
+
+/// How much brighter one colour is than red, as a code: the logarithm of their ratio, with a little added
+/// to both so that dark ground's noise stays grey. The shader undoes it.
+fn tint(light: f32, red: f32) -> u8 {
+    const LITTLE: f32 = 0.02;
+    const MOST: f32 = 1.6;
+    let ratio = ((light + LITTLE) / (red + LITTLE)).ln() / MOST;
+    (2.0 + (ratio.clamp(-1.0, 1.0) + 1.0) * 126.5).round() as u8
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Read;
-    use std::sync::Mutex;
 
     use super::*;
     use crate::geo::Camera;
-    use crate::satellite::kind::DARK;
 
     const SIZE: [f32; 2] = [1280.0, 820.0];
     const KEY: &str = "ABI-L2-CMIPC/2026/360/16/OR_ABI-L2-CMIPC-M6C13_G19_s20263601636175_e20263601638560_c20263601639034.nc";
@@ -474,13 +910,19 @@ mod tests {
         Area::of(Camera { center: Point::from_lat_lon(lat, lon), zoom }, SIZE)
     }
 
+    fn look(view: Area, kind: Kind, looping: bool) -> Look<'static> {
+        // As a Retina screen would show it.
+        let pixel_m = (view.max.x - view.min.x) / SIZE[0] as f64 / 2.0 / Point { x: 0.0, y: (view.min.y + view.max.y) / 2.0 }.per_metre();
+        Look { view, kind, pixel_m, looping, boxes: &[] }
+    }
+
     fn country() -> Area {
         Area::of(crate::geo::country(SIZE), SIZE)
     }
 
     /// The square over Iowa and the Missouri valley, in GOES-East's coarse pixels.
     fn iowa() -> Window {
-        Window { bird: Bird::East, sector: Sector::States, fine: false, col: 1000, row: 250, cols: 250, rows: 250 }
+        Window { bird: Bird::East, sector: Sector::States, grain: COARSE, col: 1000, row: 250, cols: 250, rows: 250 }
     }
 
     /// The parts of a real file, GOES-19's channel 13 over the lower 48 states, that `iowa` needs. Each
@@ -509,8 +951,11 @@ mod tests {
     }
 
     fn whole() -> Sheet {
-        let parts = parts();
-        read(|from, len| part(&parts, from, len), &entry(), iowa(), Kind::Infrared, &[], &YES).unwrap().unwrap()
+        infrared(&parts(), &entry(), iowa()).unwrap().unwrap().remove(0)
+    }
+
+    fn infrared(parts: &[(u64, Vec<u8>)], entry: &Entry, window: Window) -> Result<Option<Vec<Sheet>>> {
+        read(&|_: &str, from, len| part(parts, from, len), &[entry], window, Kind::Infrared, &Squares::default(), &YES)
     }
 
     #[test]
@@ -531,7 +976,7 @@ mod tests {
 
     #[test]
     fn each_place_comes_from_the_satellite_that_sees_it_well() {
-        let birds = |lat, lon| windows(view(lat, lon, 17.0), Kind::Infrared, false).iter().map(|w| (w.bird, w.sector)).collect::<Vec<_>>();
+        let birds = |lat, lon| windows(&look(view(lat, lon, 17.0), Kind::Infrared, false)).iter().map(|w| (w.bird, w.sector)).collect::<Vec<_>>();
         assert_eq!(birds(28.0, -81.0), [(Bird::East, Sector::States)]);
         assert_eq!(birds(41.9, -93.6), [(Bird::East, Sector::States)]);
         assert_eq!(birds(47.6, -122.3), [(Bird::West, Sector::States)]);
@@ -547,17 +992,18 @@ mod tests {
     fn a_fetch_is_whole_squares_that_cover_the_view_and_stay_few() {
         let views = [view(35.3, -97.3, 16.0), view(37.8, -122.3, 19.0), view(61.2, -149.9, 15.0), view(40.0, -106.0, 15.0), country()];
         for (view, kind, looping) in views.into_iter().flat_map(|v| Kind::ALL.map(|k| (v, k))).flat_map(|(v, k)| [(v, k, false), (v, k, true)]) {
-            let windows = windows(view, kind, looping);
-            assert!(!windows.is_empty() && serve(&windows, view, kind, looping), "or it would be fetched again and again");
+            let look = look(view, kind, looping);
+            let windows = windows(&look);
+            assert!(!windows.is_empty() && serve(&windows, &look), "or it would be fetched again and again");
             for w in &windows {
                 let square = w.square();
                 assert!([w.col, w.row, w.cols, w.rows].iter().all(|n| n % square == 0), "{w:?}");
+                assert!([2, 4].iter().filter(|g| **g >= w.grain).all(|g| w.at_grain(*g).covers(*w)), "{w:?}");
             }
-            let fine: usize = windows.iter().filter(|w| w.fine).map(|w| w.squares()).sum();
-            assert!(fine <= if looping { MOST_SQUARES_IN_LOOP } else { MOST_SQUARES });
-            let coarse: usize = windows.iter().filter(|w| !w.fine).map(|w| w.squares()).sum();
-            assert!(coarse <= 100, "{coarse}");
-            assert!(windows.iter().all(|w| !w.fine || kind == Kind::Visible));
+            let coarse = windows.iter().all(|w| w.grain == COARSE);
+            assert!(cost(&windows, kind) <= if looping && !coarse { MOST_SQUARES_IN_LOOP } else { MOST_SQUARES });
+            assert!(!coarse || windows.iter().map(|w| w.squares()).sum::<usize>() <= 100);
+            assert!(windows.iter().all(|w| w.grain == COARSE || kind.needs_sun()));
             // Each place in a view over the states has a pixel.
             if windows.iter().all(|w| w.sector == Sector::States) && view.max.y < 0.45 {
                 let inside = |w: &Window, p: Point| w.cell(p).is_some_and(|[x, y]| (0.0..w.cols as f64).contains(&x) && (0.0..w.rows as f64).contains(&y));
@@ -565,18 +1011,43 @@ mod tests {
                 assert!(missing <= 20, "{missing} {windows:?}");
             }
         }
-        assert!(windows(views[1], Kind::Visible, false).iter().all(|w| w.fine), "half a kilometre up close");
-        assert!(windows(country(), Kind::Visible, false).iter().all(|w| !w.fine), "a screen can't show it from afar");
+        let grain = |view, looping| windows(&look(view, Kind::Visible, looping))[0].grain;
+        assert_eq!(grain(views[1], false), 1, "half a kilometre up close");
+        assert_eq!([false, true].map(|l| grain(views[0], l)), [1, 1], "a loop around a radar is as sharp");
+        assert_eq!(grain(view(38.0, -92.0, 13.5), false), 2, "most of the country");
+        assert_eq!([false, true].map(|l| grain(country(), l)), [2, COARSE], "an hour of them would be too many");
+        assert_eq!(grain(view(20.0, -100.0, 12.0), false), COARSE, "a screen can't show more from afar");
     }
 
     #[test]
     fn a_small_move_keeps_the_picture_and_a_big_one_replaces_it() {
-        let held = windows(view(35.3, -97.3, 16.0), Kind::Visible, false);
-        assert!(serve(&held, view(35.35, -97.2, 16.1), Kind::Visible, false));
-        assert!(!serve(&held, view(35.3, -88.0, 16.0), Kind::Visible, false), "out of its reach");
-        let far = windows(country(), Kind::Visible, false);
-        assert!(!serve(&far, view(35.3, -97.3, 17.0), Kind::Visible, false), "too coarse up close");
-        assert!(!serve(&[], view(35.3, -97.3, 17.0), Kind::Visible, false));
+        let ask = |v| look(v, Kind::Visible, false);
+        let held = windows(&ask(view(35.3, -97.3, 16.0)));
+        assert!(serve(&held, &ask(view(35.35, -97.2, 16.1))));
+        assert!(!serve(&held, &ask(view(35.3, -88.0, 16.0))), "out of its reach");
+        let far = windows(&ask(country()));
+        assert!(!serve(&far, &ask(view(35.3, -97.3, 17.0))), "too coarse up close");
+        assert!(!serve(&[], &ask(view(35.3, -97.3, 17.0))));
+    }
+
+    #[test]
+    fn a_box_scanned_every_minute_is_used_where_it_has_the_whole_view() {
+        // Where GOES-19's first was on 26 December 2026.
+        let boxes = [StormBox { bird: Bird::East, number: 1, at: [9848, 2288] }];
+        let asked = |view, looping| {
+            let look = Look { boxes: &boxes, ..look(view, Kind::Visible, looping) };
+            let windows = windows(&look);
+            assert!(serve(&windows, &look));
+            windows.into_iter().map(|w| w.sector).collect::<Vec<_>>()
+        };
+        let within = Bird::ground([-0.0, 0.106], -75.0).unwrap();
+        let near = view(within[0], within[1], 17.5);
+        assert_eq!(asked(near, false), [Sector::Storm { number: 1, at: [9848, 2288] }]);
+        assert_eq!(asked(near, true), [Sector::States], "an hour of them would be too many");
+        assert_eq!(asked(view(within[0], within[1], 15.0), false), [Sector::States], "it's too small for the view");
+        assert_eq!(asked(view(35.3, -97.3, 17.5), false), [Sector::States], "it's elsewhere");
+        let held = windows(&Look { boxes: &boxes, ..look(near, Kind::Visible, false) });
+        assert!(!serve(&held, &look(near, Kind::Visible, false)), "the box has moved on");
     }
 
     #[test]
@@ -607,7 +1078,7 @@ mod tests {
     #[test]
     fn a_listing_is_asked_for_by_the_hour_and_read_in_order() {
         let hour = "2026-12-26T16:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
-        let ask = |w: Window, kind| listing(w, kind, hour).unwrap();
+        let ask = |w: Window, kind| listing(w, sources(kind, w.grain)[0], hour).unwrap();
         assert_eq!(
             ask(iowa(), Kind::Infrared),
             "https://noaa-goes19.s3.amazonaws.com/?list-type=2&max-keys=100&prefix=ABI-L2-CMIPC/2026/360/16/OR_ABI-L2-CMIPC-M6C13_G19_"
@@ -615,7 +1086,10 @@ mod tests {
         let disk = Window { bird: Bird::West, sector: Sector::Disk, ..iowa() };
         assert!(ask(disk, Kind::WaterVapor).ends_with("/OR_ABI-L2-CMIPF-M6C09_G18_"));
         assert!(ask(iowa(), Kind::Visible).ends_with("/OR_ABI-L2-MCMIPC-M6_G19_"));
-        assert!(ask(Window { fine: true, ..iowa() }, Kind::Visible).ends_with("/OR_ABI-L2-CMIPC-M6C02_G19_"));
+        assert!(ask(Window { grain: 1, ..iowa() }, Kind::Visible).ends_with("/OR_ABI-L2-CMIPC-M6C02_G19_"));
+        assert!(ask(Window { grain: 2, ..iowa() }, Kind::Visible).ends_with("/OR_ABI-L2-CMIPC-M6C03_G19_"));
+        let storm = Window { sector: Sector::Storm { number: 2, at: [0; 2] }, ..iowa() };
+        assert!(ask(storm, Kind::Infrared).ends_with("prefix=ABI-L2-CMIPM/2026/360/16/OR_ABI-L2-CMIPM2-M6C13_G19_"));
         let later = KEY.replace("_s202636016", "_s202636017").replace("_e202636016", "_e202636017");
         let list = |keys: &[&str]| format!("<ListBucketResult>{}</ListBucketResult>", keys.iter().map(|k| format!("<Contents><Key>{k}</Key></Contents>")).collect::<String>());
         let found = entries(&list(&[&later, "index.html", KEY])).unwrap();
@@ -635,50 +1109,69 @@ mod tests {
     #[test]
     fn a_real_file_becomes_a_picture_with_each_pixel_in_its_place() {
         let sheet = whole();
-        assert_eq!((sheet.codes.len(), sheet.ground), (250 * 250, Ground::Sky(iowa())));
+        assert_eq!(sheet.ground, Ground::Sky(iowa()));
         // From h5py, in degrees Celsius.
         for (row, col, celsius) in [(0, 0, 0.95), (0, 249, 3.78), (37, 201, -15.82), (125, 125, -13.18), (200, 14, 9.74), (249, 249, -1.32)] {
-            assert_eq!(sheet.codes[row * 250 + col], Kind::Infrared.code(celsius), "{row} {col}");
+            assert_eq!(sheet.codes.get(row * 250 + col), Scale::Tops.code(celsius), "{row} {col}");
         }
     }
 
     #[test]
     fn squares_already_held_are_not_fetched_again() {
-        let held = whole();
-        let none = |_: u64, _: usize| -> Result<Vec<u8>> { panic!("it was fetched again") };
-        let again = read(none, &entry(), iowa(), Kind::Infrared, &[&held], &YES).unwrap().unwrap();
-        assert!(again.codes == held.codes);
+        let (parts, held) = (parts(), Squares::default());
+        let ask = |entry: &Entry, answers: bool| {
+            let get = |_: &str, from, len| if answers { part(&parts, from, len) } else { Err("asked".into()) };
+            read(&get, &[entry], iowa(), Kind::Infrared, &held, &YES)
+        };
+        let first = ask(&entry(), true).unwrap().unwrap();
+        assert!(ask(&entry(), false).unwrap().unwrap()[0].codes == first[0].codes);
         let newer = Entry { key: KEY.replace("s2026360163", "s2026360164"), ..entry() };
-        let refused = |_: u64, _: usize| -> Result<Vec<u8>> { Err("asked".into()) };
-        assert!(read(refused, &newer, iowa(), Kind::Infrared, &[&held], &YES).is_err(), "another time's must not pass for it");
+        assert!(ask(&newer, false).is_err(), "another time's must not pass for it");
+        held.clear();
+        assert!(ask(&entry(), false).is_err());
+    }
+
+    #[test]
+    fn only_so_many_squares_are_kept_and_the_oldest_go_first() {
+        let squares = Squares::default();
+        let grid = hdf5::Grid::plain(4, 4, 2, 1.0, 0.0);
+        let spot = |i: usize| (KEY.to_owned(), 13, (i, 0));
+        for i in 0..70 {
+            squares.keep(spot(i), Packed { grid: grid.clone(), bytes: Arc::new(vec![0; 1 << 20]) });
+        }
+        assert!(squares.get(&spot(5)).is_none() && squares.get(&spot(6)).is_some() && squares.get(&spot(69)).is_some());
     }
 
     #[test]
     fn a_picture_no_one_wants_any_more_is_dropped() {
         let (parts, asked) = (parts(), Mutex::new(0));
-        let get = |from, len| {
+        let get = |_: &str, from, len| {
             *asked.lock().unwrap() += 1;
             part(&parts, from, len)
         };
-        assert!(read(get, &entry(), iowa(), Kind::Infrared, &[], &|| false).unwrap().is_none());
+        let try_while = |wanted: &(dyn Fn() -> bool + Sync)| read(&get, &[&entry()], iowa(), Kind::Infrared, &Squares::default(), &|| wanted()).unwrap();
+        assert!(try_while(&|| false).is_none());
         assert_eq!(*asked.lock().unwrap(), 0);
-        let moved = || *asked.lock().unwrap() == 0;
-        assert!(read(get, &entry(), iowa(), Kind::Infrared, &[], &moved).unwrap().is_none(), "the map moved while the file was opened");
+        assert!(try_while(&|| *asked.lock().unwrap() == 0).is_none(), "the map moved while the file was opened");
     }
 
     #[test]
     fn a_picture_of_somewhere_else_is_refused() {
         let parts = parts();
-        let error = |window: Window, kind| read(|from, len| part(&parts, from, len), &entry(), window, kind, &[], &YES).err().expect("refused").to_string();
+        let error = |window: Window, kind| {
+            let scan = vec![entry(); sources(kind, window.grain).len()];
+            let get = |_: &str, from, len| part(&parts, from, len);
+            read(&get, &scan.iter().collect::<Vec<_>>(), window, kind, &Squares::default(), &YES).err().expect("refused").to_string()
+        };
         assert_eq!(error(Window { bird: Bird::West, ..iowa() }, Kind::Infrared), "the picture is of somewhere else");
         assert_eq!(error(Window { sector: Sector::Disk, col: 226, row: 226, cols: 226, rows: 226, ..iowa() }, Kind::Infrared), "the picture is the wrong size");
-        assert_eq!(error(Window { fine: true, ..iowa() }, Kind::Visible), "the picture is the wrong size");
+        assert_eq!(error(Window { grain: 1, row: 1000, col: 5000, ..iowa() }, Kind::Visible), "the picture is the wrong size");
     }
 
     #[test]
     fn a_file_cut_short_is_refused_and_a_damaged_one_does_no_harm() {
         let (parts, whole) = (parts(), whole());
-        let try_with = |parts: &[(u64, Vec<u8>)]| read(|from, len| part(parts, from, len), &entry(), iowa(), Kind::Infrared, &[], &YES);
+        let try_with = |parts: &[(u64, Vec<u8>)]| infrared(parts, &entry(), iowa());
         for i in 0..parts.len() {
             for keep in [0, 1, parts[i].1.len() / 2] {
                 let mut cut = parts.clone();
@@ -691,24 +1184,155 @@ mod tests {
             let i = round % hurt.len();
             let at = round.wrapping_mul(2_654_435_761) % hurt[i].1.len();
             hurt[i].1[at] ^= 1 << (round % 8);
-            if let Ok(Some(sheet)) = try_with(&hurt) {
-                assert_eq!(sheet.codes.len(), whole.codes.len());
+            if let Ok(Some(sheets)) = try_with(&hurt) {
+                assert_eq!(sheets[0].ground, whole.ground);
             }
         }
     }
 
+    /// A made-up channel over a window, the same everywhere or not.
+    fn plain(window: Window, value: impl Fn(usize, usize) -> u16) -> Raw {
+        let values = (0..window.cols * window.rows).map(|i| value(i % window.cols, i / window.cols)).collect();
+        Raw { window, values, scale: 0.000_25, offset: 0.0 }
+    }
+
+    fn at(time: &str) -> i64 {
+        time.parse::<jiff::Timestamp>().unwrap().as_millisecond()
+    }
+
+    const NOON: &str = "2026-12-26T18:30:00Z";
+
     #[test]
     fn a_visible_square_is_dark_only_where_the_sun_is_down() {
-        let window = Window { fine: true, ..iowa() };
-        let grid = hdf5::Grid::plain(10_000, 6_000, 250, 0.000_244_2, 0.0);
-        let (raw, noon) = (vec![1200_u16; 250 * 250], "2026-12-26T18:30:00Z");
-        let at = |time: &str| {
-            let ms = time.parse::<jiff::Timestamp>().unwrap().as_millisecond();
-            measure(&raw, &grid, &Entry { key: String::new(), start_ms: ms, end_ms: ms }, window, Kind::Visible, (4, 20))
+        let window = Window { grain: 1, row: 1000, col: 5000, ..iowa() };
+        let codes = |value: u16, time: &str| {
+            let raw = plain(window, |_, _| value);
+            let sheet = bright(&Red::Plain(&raw), window, at(time), Kind::Visible).unwrap();
+            (0..250 * 250).map(|i| sheet.codes.get(i)).collect::<Vec<_>>()
         };
-        assert!(at(noon).iter().all(|&c| c > DARK));
-        assert!(at("2026-12-26T06:00:00Z").iter().all(|&c| c == DARK));
-        let gap = measure(&vec![u16::MAX; 250 * 250], &grid, &entry(), window, Kind::Visible, (4, 20));
-        assert!(gap.iter().all(|&c| c == NO_DATA), "a gap isn't night");
+        assert!(codes(1200, NOON).iter().all(|&c| c > DARK));
+        assert!(codes(1200, "2026-12-26T06:00:00Z").iter().all(|&c| c == DARK));
+        assert!(codes(u16::MAX, NOON).iter().all(|&c| c == NO_DATA), "a gap isn't night");
+    }
+
+    /// Between the two sizes red comes in, channel 3 says where its light is, and red how much there is.
+    #[test]
+    fn the_step_between_keeps_reds_light_and_takes_the_detail() {
+        let window = Window { grain: 2, row: 500, col: 2500, ..iowa() };
+        let detail = plain(window, |c, r| 1000 + if (c + r) % 2 == 0 { 100 } else { 0 });
+        let coarse = plain(window.at_grain(COARSE), |_, _| 800);
+        let red = Red::of(2, &detail, &coarse);
+        let [bright, dim] = [0, 1].map(|c| red.at(2600 + c, 600).unwrap());
+        assert!((bright - dim - 100.0 * 0.000_25).abs() < 1e-5, "the detail is all there");
+        assert!(((bright + dim) / 2.0 - 800.0 * 0.000_25).abs() < 1e-5, "and the light is red's");
+        assert_eq!(red.at(2499, 600), None, "outside the window");
+        let holed = plain(window.at_grain(COARSE), |_, _| u16::MAX);
+        assert_eq!(Red::of(2, &detail, &holed).at(2600, 600), None, "a gap in red stays one");
+    }
+
+    #[test]
+    fn cloud_is_white_and_the_sea_is_blue_in_true_color() {
+        let window = Window { grain: 2, row: 500, col: 2500, ..iowa() };
+        let tint_of = |[blue, red, veggie]: [u16; 3]| {
+            let [blue, red, veggie] = [blue, red, veggie].map(|v| plain(window, |_, _| v));
+            let sheet = tints(&Red::Plain(&red), &blue, &veggie, window, at(NOON)).unwrap();
+            let Codes::Pairs(pairs) = sheet.codes else { panic!("a pair for each pixel") };
+            pairs[31_000]
+        };
+        let [green, blue] = tint_of([1500; 3]);
+        assert!(green.abs_diff(128) < 6 && blue.abs_diff(128) < 6, "cloud: {green} {blue}");
+        let [_, blue] = tint_of([360, 90, 30]);
+        assert!(blue > 140, "sea: {blue}");
+        let [_, blue] = tint_of([330, 300, 420]);
+        assert!(blue < 120, "bare ground: {blue}");
+        assert_eq!(tint(0.0, 0.0), 129);
+        assert!((tint(0.0, 1.0), tint(1.0, 0.0)) == (2, 255), "never the codes for nothing");
+    }
+
+    /// Every kind's parts can be put together at every size, from the files that size comes in.
+    #[test]
+    fn every_kind_has_its_parts_and_red_or_its_like_comes_first() {
+        for (kind, grain) in Kind::ALL.into_iter().flat_map(|k| [1, 2, COARSE].map(|g| (k, g))) {
+            let sources = sources(kind, grain);
+            assert!(sources.iter().all(|s| s.grain >= grain || !kind.needs_sun()), "{kind:?} {grain}");
+            assert_eq!(sources[0].is_light(), kind.needs_sun());
+            assert_eq!(sources.iter().any(|s| s.channel == 13), kind.has_night() || kind == Kind::Infrared);
+            let scan = Entry { start_ms: 60_000, ..entry() };
+            assert!(alongside(&[entry(), scan.clone()], &Entry { start_ms: 60_300, ..entry() }) == Some(&scan));
+        }
+    }
+    /// The files a window can come from, a list for each source.
+    fn lists(client: &Client, window: Window, kind: Kind, ms: i64) -> Vec<Vec<Entry>> {
+        let list = |source: &Source| entries(&String::from_utf8(client.answer(&listing(window, *source, ms).unwrap(), 1 << 20).unwrap().1).unwrap()).unwrap();
+        sources(kind, window.grain).iter().map(list).collect()
+    }
+
+    /// Writes out a picture's codes, to set beside another reader's of the same files:
+    /// `TIME=2026-12-26T18:26:17Z KIND=visible VIEW=35.3,-97.3,16 OUT=/tmp cargo test satellite_dump -- --ignored`.
+    #[test]
+    #[ignore = "asks NOAA's buckets"]
+    fn satellite_dump() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
+        let (ms, client) = (at(&var("TIME")), Client::patient());
+        let kind: Kind = serde_json::from_value(var("KIND").into()).unwrap();
+        let place: Vec<f64> = var("VIEW").split(',').map(|v| v.parse().unwrap()).collect();
+        for (w, window) in windows(&look(view(place[0], place[1], place[2]), kind, false)).into_iter().enumerate() {
+            let lists = lists(&client, window, kind, ms);
+            let first = lists[0].iter().min_by_key(|e| (e.start_ms - ms).abs()).unwrap();
+            let scan: Vec<&Entry> = lists.iter().map(|l| alongside(l, first).unwrap()).collect();
+            for sheet in fetch(&client, &scan, window, kind, &Squares::default(), &YES).unwrap().unwrap() {
+                let Ground::Sky(g) = sheet.ground else { panic!("a satellite's") };
+                let bytes: Vec<u8> = match &sheet.codes {
+                    Codes::Bytes(codes) => codes.clone(),
+                    Codes::Deep(codes) => bytemuck::cast_slice(codes).to_vec(),
+                    Codes::Pairs(codes) => bytemuck::cast_slice(codes).to_vec(),
+                };
+                let name = format!("{w}-{:?}-{}-{}-{}-{}-{}-{}", sheet.layer, g.grain, g.col, g.row, g.cols, g.rows, scan[0].ms(window));
+                std::fs::write(std::path::Path::new(&var("OUT")).join(name), bytes).unwrap();
+            }
+        }
+    }
+
+    /// What each kind of picture takes to download now, over views from the whole country to one county:
+    /// `cargo test satellite_costs -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "asks NOAA's buckets"]
+    fn satellite_costs() {
+        let (client, now) = (Client::patient(), crate::recovery::now_ms() - 5 * 60_000);
+        let views = [("country", country()), ("few states", view(35.5, -93.5, 15.4)), ("county", view(35.3, -97.3, 19.0))];
+        for (kind, (name, view), looping) in Kind::ALL.into_iter().flat_map(|k| views.map(|v| (k, v))).flat_map(|(k, v)| [(k, v, false), (k, v, true)]) {
+            let took = Mutex::new((0, 0));
+            let start = std::time::Instant::now();
+            let windows = windows(&look(view, kind, looping));
+            // The satellites' files are free, so nothing is asked for twice.
+            if looping && windows == self::windows(&look(view, kind, false)) {
+                continue;
+            }
+            let mut held = 0;
+            for &window in &windows {
+                let lists = lists(&client, window, kind, now);
+                let Some(first) = lists[0].iter().rev().find(|e| lists.iter().all(|l| alongside(l, e).is_some())) else { continue };
+                let scan: Vec<&Entry> = lists.iter().map(|l| alongside(l, first).unwrap()).collect();
+                let get = |key: &str, from: u64, len: usize| {
+                    let bytes = client.range(&format!("{}{key}", bucket(window.bird)), from, len)?;
+                    let mut took = took.lock().unwrap();
+                    *took = (took.0 + bytes.len(), took.1 + 1);
+                    Ok(bytes)
+                };
+                let sheets = read(&get, &scan, window, kind, &Squares::default(), &YES).unwrap().unwrap();
+                let size = |c: &Codes| match c {
+                    Codes::Bytes(c) => c.len(),
+                    Codes::Deep(c) => c.len() * 2,
+                    Codes::Pairs(c) => c.len() * 2,
+                };
+                held += sheets.iter().map(|s| size(&s.codes) + s.smaller.iter().map(size).sum::<usize>()).sum::<usize>();
+            }
+            let (bytes, asks) = *took.lock().unwrap();
+            let grains: Vec<usize> = windows.iter().map(|w| w.grain).collect();
+            println!(
+                "{:<12} {name:<10} {:<5} grain {grains:?} {:.1} MB in {asks} requests, {:.1} MB held, {:.1} s",
+                kind.name(), if looping { "loop" } else { "still" }, bytes as f64 / 1e6, held as f64 / 1e6, start.elapsed().as_secs_f32()
+            );
+        }
     }
 }

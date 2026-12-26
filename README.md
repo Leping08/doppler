@@ -44,7 +44,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | R | Measure rotation: click where inbound meets outbound. Click elsewhere to move it, Esc to end |
 | X | Cross-section: click two points to see a slice through the storm between them, by height. Striped areas weren't scanned |
 | C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
-| I | Satellite clouds under the radar: infrared, water vapor or visible |
+| I | Satellite clouds under the radar: infrared, water vapor, storm tops, true color or visible |
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. The layers panel can add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
@@ -128,18 +128,26 @@ left.
   miss storms and flag false ones.
 - `satellite.rs` keeps the clouds that go with the radar scan on show, and says how old they are. They come
   from the GOES-East and GOES-West satellites, about 3 minutes after a scan of the lower 48 states begins,
-  every 5 minutes. Alaska, and views that reach well past the states, use scans of the whole disk, every 10
-  minutes. The satellite is too low in the sky over Alaska's far northern tip, so that stays empty.
-- `satellite/kind.rs` holds the three kinds of picture and their colours. Infrared (channel 13) shows cold
+  every 5 minutes. Each satellite also scans two boxes about 600 miles across every minute, where forecasters
+  point them, and a view inside one uses it. Alaska, and views that reach well past the states, use scans of
+  the whole disk, every 10 minutes. The satellite is too low in the sky over Alaska's far northern tip, so
+  that stays empty.
+- `satellite/kind.rs` holds the five kinds of picture and their colours. Infrared (channel 13) shows cold
   cloud tops day and night, so low cloud and fog may not show, and very cold ground can look like thin cloud.
-  Water vapor (channel 9) shows moist and dry air a few miles up, not at the ground. Visible (channel 2) shows
-  sunlit cloud, and snow looks much the same. Where the sun is too low for it, the map is striped.
+  Water vapor (channel 9) shows moist and dry air a few miles up, not at the ground. The other three need the
+  sun. Visible (channel 2) shows sunlit cloud, and snow looks much the same. Storm tops is visible with the
+  colours of infrared on its cold cloud. True color mixes channels 1, 2 and 3. There's no green among them, so
+  that's worked out, and the colours are held back so that none passes for radar. Where the sun is too low,
+  storm tops and true color turn to infrared and say so, and visible is striped.
 - `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in
-  view. Under the satellite a pixel is 2 km across, or 0.5 km for visible up close. Over the northern states
-  it's up to twice as tall. `satellite/hdf5.rs` reads those files, and `satellite/sunlight.rs` evens out visible
-  pictures from morning to evening.
+  view, with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight
+  1 km or 0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km
+  pixels of its own, so those take their detail from channel 3. `satellite/hdf5.rs` reads those files, and
+  `satellite/sunlight.rs` evens out the sun's light from morning to evening and takes the air's haze off true
+  color.
 - `satellite/nowcoast.rs` fetches coarser pictures from NOAA nowCOAST when the files can't be had. The clouds'
-  label says so. Its water vapor is from higher up, channel 8, and its infrared is channel 14.
+  label says so. Its water vapor is from higher up, channel 8, its infrared is channel 14, and it has no
+  color.
 - `gpu/clouds.rs` and `gpu/clouds.wgsl` draw the clouds. The shader places each pixel on the curved Earth as
   the satellite saw it, so they line up with the map at ground level. High cloud leans away from the satellite,
   though: the top of a tall storm can show 10 miles or more beyond its rain.
