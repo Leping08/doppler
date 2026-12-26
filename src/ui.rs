@@ -36,7 +36,7 @@ use crate::rotation::{self, NEAREST_M, REACH_M, Reading};
 use crate::satellite::kind::Kind as Clouds;
 use crate::theme::Theme;
 use crate::track::{self, arrival_text};
-use crate::units::{Distance, Height, Temperature, Units, Wind};
+use crate::units::{self, Distance, Height, Temperature, Units, Wind};
 use crate::{History, Link, Motion, State, gpu, panel};
 
 const TITLE: TextStyle = TextStyle::new(13.5, 600.0);
@@ -632,9 +632,7 @@ fn clock(ms: i64) -> String {
 }
 
 fn clock_at(ms: i64, now: &jiff::Zoned) -> String {
-    let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(now.time_zone().clone());
-    let today = time.date() == now.date();
-    time.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }).to_string()
+    units::clock(jiff::Timestamp::from_millisecond(ms).unwrap_or_default(), now)
 }
 
 fn ago(seconds: i64) -> String {
@@ -821,11 +819,7 @@ fn remaining(w: &Warning) -> String {
         ..0 => "Expired".to_owned(),
         0 => "Expiring".to_owned(),
         1..60 => format!("{minutes} min left"),
-        _ => {
-            let local = w.expires.to_zoned(jiff::tz::TimeZone::system());
-            let today = local.date() == jiff::Zoned::now().date();
-            format!("Until {}", local.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }))
-        }
+        _ => format!("Until {}", units::clock(w.expires, &jiff::Zoned::now())),
     }
 }
 

@@ -11,7 +11,7 @@ pub use rune_notify::Permission;
 use crate::alerts::{self, Warning};
 use crate::places::Place;
 use crate::track;
-use crate::units::Units;
+use crate::units::{self, Units};
 use crate::{Link, State};
 
 /// The user-info entry that says which warning a notification is about.
@@ -138,8 +138,7 @@ impl Notice {
     /// When it ends, on the Mac's clock, when the storm arrives, then what to expect most.
     fn body(&self, now: &Zoned) -> String {
         const MOST: usize = 2;
-        let ends = self.expires.to_zoned(now.time_zone().clone());
-        let ends = ends.strftime(if ends.date() == now.date() { "%-I:%M %p" } else { "%a %-I:%M %p" });
+        let ends = units::clock(self.expires, now);
         let hazard = self.tags.iter().take(MOST).cloned().collect::<Vec<_>>().join(", ");
         let words = [if self.worse { "Now more severe." } else { "" }.to_owned(), format!("Until {ends}."), self.arrival.as_ref().map_or_else(String::new, |a| format!("{a}.")), hazard];
         words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")

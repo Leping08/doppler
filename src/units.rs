@@ -1,5 +1,6 @@
-//! How distances, heights, winds and temperatures are written.
+//! How distances, heights, winds, temperatures and times of day are written.
 
+use jiff::{Timestamp, Zoned};
 use serde::{Deserialize, Serialize};
 
 use crate::palette::{Moment, Product};
@@ -210,6 +211,13 @@ fn rain(mm: f64, metric: bool) -> String {
     format!("{depth:.places$} {unit}")
 }
 
+/// A time of day on the clock that `now` is from, with the day unless it's today.
+pub fn clock(time: Timestamp, now: &Zoned) -> String {
+    let time = time.to_zoned(now.time_zone().clone());
+    let today = time.date() == now.date();
+    time.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }).to_string()
+}
+
 /// To the nearest one, and never "-0".
 fn whole(n: f64) -> i64 {
     n.round() as i64
@@ -268,6 +276,13 @@ mod tests {
         let us = Units::default();
         assert_eq!([100.0, 1300.0, 2400.0, 3300.0].map(|m| us.half_mile_distance(m)), ["0.5 mi", "1 mi", "1.5 mi", "2 mi"]);
         assert_eq!([100.0, 1300.0, 2400.0].map(|m| METRIC.half_mile_distance(m)), ["1 km", "1 km", "2 km"]);
+    }
+
+    #[test]
+    fn a_time_says_its_day_unless_that_is_today() {
+        let now: Zoned = "2026-12-26T23:30[America/Chicago]".parse().unwrap();
+        let after = |minutes: i64| clock(now.timestamp() + jiff::SignedDuration::from_mins(minutes), &now);
+        assert_eq!([after(-600), after(29), after(30)], ["1:30 PM", "11:59 PM", "Sun 12:00 AM"]);
     }
 
     #[test]
