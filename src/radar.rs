@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::feed::{Ask, Feed, HISTORY_SECONDS, Update, Want};
 use crate::geo::{self, Camera, Point, Site};
+use crate::palette::{Moment, Product};
 use crate::rotation::Meter;
 use crate::section::Section;
 use crate::sweep::{Scan, ScanId, Sweep, same_tilt};
@@ -148,6 +149,12 @@ impl State {
         self.radar.shown_at.is_some_and(|at| self.now - at <= FADE_SECONDS + 0.05)
     }
 
+    /// The scan on show has all that this radar measures.
+    pub fn radar_settled(&self) -> bool {
+        let whole = |scan: &Scan, m: Moment| scan.sweeps[m as usize].as_ref().is_some_and(|sweep| sweep.complete());
+        self.scan().is_some_and(|scan| Product::ALL.map(Product::moment).into_iter().filter(|&m| self.site.measures(m)).all(|m| whole(scan, m)))
+    }
+
     pub fn tilt_index(&self) -> Option<usize> {
         self.radar.tilts.iter().position(|&t| same_tilt(t, self.radar.tilt))
     }
@@ -239,7 +246,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::palette::Moment;
     use crate::sweep::Format;
 
     fn scan(minute: i64, tilt: f32) -> Scan {

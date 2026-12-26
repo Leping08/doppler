@@ -125,10 +125,10 @@ pub const SCENES: &[Scene] = &[
     ("places", places::scene),
     ("places-off", |s| {
         places::scene(s);
-        (s.warnings.link, s.permission) = (Link::Offline, Some(crate::notify::Permission::Denied));
+        (s.warnings.link, s.notifications.permission) = (Link::Offline, Some(crate::notify::Permission::Denied));
         s.rename_place(1);
     }),
-    ("places-empty", |s| (s.places, s.places_open, s.permission) = (Vec::new(), true, Some(crate::notify::Permission::NotDetermined))),
+    ("places-empty", |s| (s.places, s.places_open, s.notifications.permission) = (Vec::new(), true, Some(crate::notify::Permission::NotDetermined))),
     ("watches", watches),
     ("watches-unchecked", |s| {
         watches(s);

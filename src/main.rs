@@ -65,7 +65,7 @@ use location::{Location, Locator};
 use measuring::Measure;
 use moving::Moving;
 use national::Mosaics;
-use notify::{Notifier, Permission, Told};
+use notify::{Notifications, Notifier};
 use palette::Product;
 use picker::Picker;
 use places::{Editing, Place};
@@ -177,19 +177,13 @@ pub struct State {
     saved_places: Vec<Place>,
     pub places_open: bool,
     pub editing: Option<Editing>,
-    /// Whether macOS lets alerts through, once it has said.
-    pub permission: Option<Permission>,
-    /// The alerts already posted.
-    told: Vec<Told>,
-    /// The warning a clicked alert is about, until it can be opened.
-    clicked: Option<String>,
+    pub notifications: Notifications,
     pub location: Location,
     /// Something to tell the user, and when to stop.
     notice: Option<(&'static str, f64)>,
 
     app: Option<AppHandle<State>>,
     machine: Machine,
-    notifier: Option<Notifier>,
     zone_finder: Option<zones::Finder>,
     menu: Option<menu::MenuBar>,
 }
@@ -268,16 +262,13 @@ impl State {
             // Nothing is being watched, which the panel says.
             places_open: places_unreadable,
             editing: None,
-            permission: None,
-            told: Vec::new(),
-            clicked: None,
+            notifications: Notifications::default(),
             location: Location::default(),
             // The clock starts at nought.
             notice: kept.unreadable.then_some(("Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones", NOTICE_SECONDS)),
             kept,
             app: None,
             machine: Machine::new(),
-            notifier: None,
             zone_finder: None,
             menu: None,
         }
@@ -373,8 +364,6 @@ impl State {
         }
     }
 
-    // ---- map input
-
     pub fn on_pointer(&mut self, e: PointerEvent, tx: &mut Tx) {
         tx.instant();
         self.pointer = Some([e.x, e.y]);
@@ -467,8 +456,6 @@ impl State {
         }
         true
     }
-
-    // ---- feeds
 }
 
 fn start_feeds(app: AppHandle<State>) {
@@ -509,7 +496,7 @@ fn start_feeds(app: AppHandle<State>) {
     app.update(move |s, _| {
         s.location.locator = Some(Locator::new(move |found| located.update(move |s, _| s.hear_location(found))));
         // A snapshot shows the permission its scene sets, and never posts.
-        s.notifier = (!rune::is_headless()).then(|| Notifier::new(move |p| permitted.update(move |s, _| s.hear_permission(p))));
+        s.notifications.notifier = (!rune::is_headless()).then(|| Notifier::new(move |p| permitted.update(move |s, _| s.hear_permission(p))));
         s.check_alerts();
         s.zone_finder = Some(zone_finder);
         s.app = Some(own);
@@ -552,7 +539,7 @@ fn main() {
                     && s.rainfall.settled()
                     && s.forecast_settled()
                     && s.tiles_settled()
-                    && s.scan().is_some_and(|scan| Product::ALL.map(Product::moment).into_iter().filter(|&m| s.site.measures(m)).all(|m| scan.sweeps[m as usize].as_ref().is_some_and(|s| s.complete())))
+                    && s.radar_settled()
         });
     app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());
     notify::on_click(app.handle());
@@ -560,26 +547,4 @@ fn main() {
     menu::start(app.handle());
     start_feeds(app.handle());
     app.run();
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-
-    #[test]
-    fn a_clicked_alert_shows_the_newest_radar_with_nothing_in_the_way() {
-        let mut s = State::new();
-        (s.size, s.warnings.link) = ([1280.0, 820.0], Link::Live);
-        s.warnings.list = Arc::new(alerts::examples());
-        let key = s.warnings.list[0].key.clone();
-        s.toggle_section();
-        s.playback.at = Some(5);
-        s.show_rainfall(rainfall::Period::Day);
-        s.clicked = Some(key.clone());
-        s.open_clicked();
-        assert_eq!(s.selected, Some(key));
-        assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest());
-    }
 }

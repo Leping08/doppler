@@ -246,9 +246,9 @@ fn alert_note(s: &State) -> El {
     let t = s.theme;
     let mut note = col().w_full().padding(12.0).gap(8.0);
     // Saving the first place asks for permission, so until then there's nothing to put right.
-    let off = notify::off(s.permission).filter(|(_, remedy)| *remedy != Some(Remedy::Allow) || !s.places.is_empty());
+    let off = notify::off(s.notifications.permission).filter(|(_, remedy)| *remedy != Some(Remedy::Allow) || !s.places.is_empty());
     if let Some((why, remedy)) = off {
-        note = note.child(text(why).font(BODY).color(if s.permission.is_some() { t.amber() } else { t.soft() }).wrap().w_full());
+        note = note.child(text(why).font(BODY).color(if s.notifications.permission.is_some() { t.amber() } else { t.soft() }).wrap().w_full());
         if let Some(remedy) = remedy {
             let name = match remedy {
                 Remedy::Allow => "Allow notifications",
@@ -283,7 +283,7 @@ pub fn scene(s: &mut State) {
     s.places = places.map(|(name, metres, bearing)| Place { zones: vec!["OKC109".into()], ..Place::new(name, at(metres, bearing)) }).to_vec();
     s.location.at = Some(at(60_000.0, 200.0));
     (s.warnings.list, s.warnings.link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
-    (s.places_open, s.permission) = (true, Some(notify::Permission::Allowed));
+    (s.places_open, s.notifications.permission) = (true, Some(notify::Permission::Allowed));
     s.name_place(at(60_000.0, 200.0));
 }
 

@@ -208,7 +208,7 @@ pub fn on_click(app: AppHandle<State>) {
         let Some(key) = click.get(WARNING).map(str::to_owned) else { return };
         app.open();
         app.update(move |s, _| {
-            s.clicked = Some(key);
+            s.notifications.clicked = Some(key);
             s.open_clicked();
         });
     });
@@ -228,25 +228,37 @@ pub fn stay_prompt() {
 #[cfg(not(target_os = "macos"))]
 pub fn stay_prompt() {}
 
+/// The alerts the user has been sent, and whether macOS lets them through.
+#[derive(Default)]
+pub struct Notifications {
+    /// `None` until macOS has said.
+    pub permission: Option<Permission>,
+    /// The alerts already posted.
+    told: Vec<Told>,
+    /// The warning a clicked alert is about, until it can be opened.
+    pub clicked: Option<String>,
+    pub notifier: Option<Notifier>,
+}
+
 impl State {
     /// Asks permission the first time; after that macOS answers for the user.
     pub fn ask_for_alerts(&self) {
-        if let Some(notifier) = &self.notifier {
+        if let Some(notifier) = &self.notifications.notifier {
             notifier.ask();
         }
     }
 
     pub fn check_alerts(&self) {
-        if let Some(notifier) = &self.notifier {
+        if let Some(notifier) = &self.notifications.notifier {
             notifier.check();
         }
     }
 
     pub fn hear_permission(&mut self, permission: Permission) {
-        self.permission = Some(permission);
+        self.notifications.permission = Some(permission);
         if !permission.is_allowed() {
             // Any just posted may never have shown.
-            self.told.clear();
+            self.notifications.told.clear();
         }
         self.alert_places();
     }
@@ -265,12 +277,12 @@ impl State {
     /// Posts what's new at the saved places. Nothing counts as told while alerts are off, so
     /// turning them on brings any warning still in force.
     pub fn alert_places(&mut self) {
-        if self.warnings.link != Link::Live || !self.permission.is_some_and(Permission::is_allowed) {
+        if self.warnings.link != Link::Live || !self.notifications.permission.is_some_and(Permission::is_allowed) {
             return;
         }
-        let (notices, told) = decide(&self.places, &self.warnings.list, &self.told, &Zoned::now(), self.units);
-        self.told = told;
-        if let Some(notifier) = &self.notifier {
+        let (notices, told) = decide(&self.places, &self.warnings.list, &self.notifications.told, &Zoned::now(), self.units);
+        self.notifications.told = told;
+        if let Some(notifier) = &self.notifications.notifier {
             notices.iter().for_each(|n| notifier.post(n));
         }
     }
@@ -280,7 +292,7 @@ impl State {
         if self.size[0] == 0.0 {
             return;
         }
-        let Some(key) = self.clicked.take() else { return };
+        let Some(key) = self.notifications.clicked.take() else { return };
         // The part of a watch it was about may have joined another, or taken another's key.
         let part = |w: &&Warning| w.whole() == alerts::whole(&key);
         let at_places = |w: &&Warning| self.places.iter().any(|p| w.covers(p));
@@ -295,7 +307,7 @@ impl State {
         } else if self.warnings.link == Link::Live {
             self.say("That alert isn\u{2019}t in the latest list. It may have ended");
         } else {
-            self.clicked = Some(key);
+            self.notifications.clicked = Some(key);
         }
     }
 }
@@ -454,7 +466,7 @@ mod tests {
         let mut s = State::new();
         (s.size, s.places) = ([1280.0, 820.0], vec![home]);
         s.hear_warnings(Some(left));
-        s.clicked = Some(notices[0].key.clone());
+        s.notifications.clicked = Some(notices[0].key.clone());
         s.open_clicked();
         assert!(s.selected.is_some() && s.notice().is_none());
     }
@@ -464,8 +476,8 @@ mod tests {
         let home = Point::from_lat_lon(31.45, -82.885);
         let mut s = State::new();
         (s.places, s.warnings.list) = (vec![Place::new("Home", home)], Arc::new(crate::alerts::examples()));
-        (s.warnings.link, s.permission) = (Link::Live, Some(Permission::Allowed));
-        let told = |s: &State| s.told.iter().filter(|t| s.warnings.list.iter().any(|w| w.key == t.key && w.kind.is_watch())).count();
+        (s.warnings.link, s.notifications.permission) = (Link::Live, Some(Permission::Allowed));
+        let told = |s: &State| s.notifications.told.iter().filter(|t| s.warnings.list.iter().any(|w| w.key == t.key && w.kind.is_watch())).count();
         s.alert_places();
         assert_eq!(told(&s), 0, "its zones aren't known");
         s.hear_zones("31.4500,-82.8850", Some(vec!["GAC069".into()]));
@@ -482,23 +494,38 @@ mod tests {
         s.places = vec![place("Home", -97.5)];
         s.hear_warnings(Some(vec![warning("A", -97.0, &[])]));
         s.hear_permission(Permission::Denied);
-        assert_eq!(s.told, []);
+        assert_eq!(s.notifications.told, []);
         s.hear_permission(Permission::Allowed);
-        assert_eq!(s.told.len(), 1);
+        assert_eq!(s.notifications.told.len(), 1);
     }
 
     #[test]
     fn a_clicked_alert_opens_its_warning_once_warnings_are_in() {
         let mut s = State::new();
-        s.clicked = Some("A".into());
+        s.notifications.clicked = Some("A".into());
         s.on_resize([0.0, 0.0, 1280.0, 820.0]);
-        assert!(s.clicked.is_some() && s.notice().is_none(), "nothing has loaded to look in");
+        assert!(s.notifications.clicked.is_some() && s.notice().is_none(), "nothing has loaded to look in");
         s.hear_warnings(Some(vec![warning("A", -97.0, &[])]));
         assert_eq!(s.selected.as_deref(), Some("A"));
 
-        (s.clicked, s.selected) = (Some("B".into()), None);
+        (s.notifications.clicked, s.selected) = (Some("B".into()), None);
         s.open_clicked();
         assert_eq!(s.notice(), Some("That alert isn\u{2019}t in the latest list. It may have ended"));
-        assert!(s.clicked.is_none() && s.selected.is_none());
+        assert!(s.notifications.clicked.is_none() && s.selected.is_none());
+    }
+
+    #[test]
+    fn a_clicked_alert_shows_the_newest_radar_with_nothing_in_the_way() {
+        let mut s = State::new();
+        (s.size, s.warnings.link) = ([1280.0, 820.0], Link::Live);
+        s.warnings.list = Arc::new(crate::alerts::examples());
+        let key = s.warnings.list[0].key.clone();
+        s.toggle_section();
+        s.playback.at = Some(5);
+        s.show_rainfall(crate::rainfall::Period::Day);
+        s.notifications.clicked = Some(key.clone());
+        s.open_clicked();
+        assert_eq!(s.selected, Some(key));
+        assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest());
     }
 }
