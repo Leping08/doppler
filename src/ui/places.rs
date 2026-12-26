@@ -149,8 +149,8 @@ fn place_row(s: &State, index: usize, place: &Place) -> El {
         Status::Unchecked { warnings: true } => ("Can\u{2019}t check every warning yet".to_owned(), None),
         Status::Unchecked { warnings: false } => ("Can\u{2019}t check watches yet".to_owned(), None),
         Status::Clear => ("No storm or flash flood alerts".to_owned(), None),
-        Status::Warned(w, 0) => (format!("{} \u{b7} {}", w.title(), remaining(w)), Some(w.key.clone())),
-        Status::Warned(w, more) => (format!("{} and {more} more \u{b7} {}", w.title(), remaining(w)), Some(w.key.clone())),
+        Status::Warned(w, 0) => (format!("{} \u{b7} {}", w.title(), warnings::remaining(w)), Some(w.key.clone())),
+        Status::Warned(w, more) => (format!("{} and {more} more \u{b7} {}", w.title(), warnings::remaining(w)), Some(w.key.clone())),
     };
     let spoken = format!("{}, {words}. Go there", place.name);
     let mut note = row().child(text(words).font(SMALL).color(if key.is_some() { t.ink() } else { t.soft() }).truncate());
