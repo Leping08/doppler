@@ -91,41 +91,52 @@ pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned
     let mut told: Vec<Told> = told.iter().filter(|t| listed(t) || t.expires > now.timestamp()).cloned().collect();
     for w in warnings {
         let covered: Vec<&Place> = places.iter().filter(|p| w.covers(p)).collect();
-        let severity = Severity::of(&w.tags);
-        let (mut new, mut worse) = (Vec::new(), false);
-        for place in &covered {
-            let at = [place.lat, place.lon];
-            match told.iter_mut().find(|t| t.key == w.whole() && t.at == at) {
-                Some(t) => {
-                    worse |= severity.worse_than(t.severity);
-                    (t.severity, t.expires) = (t.severity.worst(severity), w.expires);
-                }
-                None => {
-                    new.push(at);
-                    told.push(Told { key: w.whole().to_owned(), at, severity, expires: w.expires });
-                }
-            }
-        }
+        let (new, worse) = tell(&mut told, w, &covered);
         if !new.is_empty() || worse {
-            // Where the storm is still to come matters most, then the places this is news to.
-            let arrivals = covered.iter().filter_map(|p| Some((track::arrival(w, p, now.timestamp(), now.time_zone(), units)?, new.contains(&[p.lat, p.lon]))));
-            let arrival = arrivals.min_by_key(|(a, new)| (a.past, !new, a.at)).map(|(a, _)| a.text);
-            notices.push(Notice {
-                key: w.key.clone(),
-                event: w.title(),
-                quiet: w.kind.is_watch(),
-                places: covered.iter().map(|p| p.name.clone()).collect(),
-                worse: new.is_empty(),
-                tags: w.tags.clone(),
-                arrival,
-                expires: w.expires,
-            });
+            notices.push(Notice::of(w, &covered, &new, now, units));
         }
     }
     (notices, told)
 }
 
+/// Counts a warning as told of at the places it covers. Says which of them it's news to, and whether
+/// it got worse at any of the others.
+fn tell(told: &mut Vec<Told>, w: &Warning, covered: &[&Place]) -> (Vec<[f64; 2]>, bool) {
+    let severity = Severity::of(&w.tags);
+    let (mut new, mut worse) = (Vec::new(), false);
+    for at in covered.iter().map(|p| [p.lat, p.lon]) {
+        match told.iter_mut().find(|t| t.key == w.whole() && t.at == at) {
+            Some(t) => {
+                worse |= severity.worse_than(t.severity);
+                (t.severity, t.expires) = (t.severity.worst(severity), w.expires);
+            }
+            None => {
+                new.push(at);
+                told.push(Told { key: w.whole().to_owned(), at, severity, expires: w.expires });
+            }
+        }
+    }
+    (new, worse)
+}
+
 impl Notice {
+    /// For a warning at the places it covers, some of which it may be `new` to.
+    fn of(w: &Warning, covered: &[&Place], new: &[[f64; 2]], now: &Zoned, units: Units) -> Self {
+        // Where the storm is still to come matters most, then the places this is news to.
+        let arrivals = covered.iter().filter_map(|p| Some((track::arrival(w, p, now.timestamp(), now.time_zone(), units)?, new.contains(&[p.lat, p.lon]))));
+        let arrival = arrivals.min_by_key(|(a, new)| (a.past, !new, a.at)).map(|(a, _)| a.text);
+        Self {
+            key: w.key.clone(),
+            event: w.title(),
+            quiet: w.kind.is_watch(),
+            places: covered.iter().map(|p| p.name.clone()).collect(),
+            worse: new.is_empty(),
+            tags: w.tags.clone(),
+            arrival,
+            expires: w.expires,
+        }
+    }
+
     fn title(&self) -> String {
         let places = match self.places.as_slice() {
             [first, second] => format!("{first} and {second}"),

@@ -327,56 +327,56 @@ fn join_parts(mut warnings: Vec<Warning>) -> Vec<Warning> {
 fn warning(feature: Feature) -> Option<Warning> {
     let p = feature.properties;
     let kind = Kind::of(&p.event)?;
-    // Word that an alert has ended is itself sent as an alert, and outlasts it.
-    let over = |vtec: &String| matches!(vtec.split('.').nth(1), Some("CAN" | "EXP" | "UPG"));
     let vtec = &p.parameters.vtec;
-    if p.message_type.as_deref() == Some("Cancel") || (!vtec.is_empty() && vtec.iter().all(over)) {
+    // Word that an alert has ended is itself sent as an alert, and outlasts it.
+    if p.message_type.as_deref() == Some("Cancel") || (!vtec.is_empty() && vtec.iter().all(|v| is_over(v))) {
         return None;
     }
-    let polygons = match feature.geometry {
-        Some(Geometry::Polygon(rings)) => vec![rings],
-        Some(Geometry::MultiPolygon(polygons)) => polygons,
-        None => Vec::new(),
-    };
     let mut zones: Vec<String> = p.affected_zones.iter().filter_map(|z| Some(z.rsplit('/').next()?.to_owned())).chain(p.geocode.ugc).collect();
     zones.sort();
     zones.dedup();
-    let rings: Vec<Vec<Point>> = polygons
-        .into_iter()
-        .filter_map(|p| p.into_iter().next())
-        .map(|ring| {
-            let mut ring: Vec<Point> = ring.into_iter().map(|[lon, lat]| Point::from_lat_lon(lat, lon)).collect();
-            ring.dedup();
-            if ring.len() > 1 && ring.first() == ring.last() {
-                ring.pop();
-            }
-            ring
-        })
-        .filter(|ring| ring.len() > 2)
-        .collect();
-    let body = [p.description, p.instruction].into_iter().flatten().map(|t| unwrap_lines(&t)).collect::<Vec<_>>().join("\n\n");
-    let expires = p.ends.unwrap_or(p.expires);
     let moving = p.parameters.event_motion_description.first();
     let motion = moving.and_then(|m| motion(m));
-    let track = moving.zip(motion).and_then(|(m, motion)| Track::parse(m, motion));
     let mut warning = Warning {
         // One alert can both end an old event and start another.
-        key: vtec.iter().find(|v| !over(v)).and_then(|v| event_key(v)).unwrap_or(p.id),
+        key: vtec.iter().find(|v| !is_over(v)).and_then(|v| event_key(v)).unwrap_or(p.id),
         kind,
         areas: p.area_desc,
         office: p.sender_name.unwrap_or_default(),
-        expires,
+        expires: p.ends.unwrap_or(p.expires),
         tags: tags(&p.parameters),
         motion,
-        track,
+        track: moving.zip(motion).and_then(|(m, motion)| Track::parse(m, motion)),
         event: p.event,
-        body,
-        rings,
+        body: [p.description, p.instruction].into_iter().flatten().map(|t| unwrap_lines(&t)).collect::<Vec<_>>().join("\n\n"),
+        rings: feature.geometry.map_or_else(Vec::new, rings),
         zones,
     };
     let center = warning.center();
-    warning.track = warning.track.filter(|t| center.is_some_and(|c| t.fits(c, expires)));
+    warning.track = warning.track.filter(|t| center.is_some_and(|c| t.fits(c, warning.expires)));
     Some(warning)
+}
+
+/// The outline of each part, left open where it meets its own start.
+fn rings(geometry: Geometry) -> Vec<Vec<Point>> {
+    let polygons = match geometry {
+        Geometry::Polygon(rings) => vec![rings],
+        Geometry::MultiPolygon(polygons) => polygons,
+    };
+    let ring = |outline: Vec<[f64; 2]>| {
+        let mut ring: Vec<Point> = outline.into_iter().map(|[lon, lat]| Point::from_lat_lon(lat, lon)).collect();
+        ring.dedup();
+        if ring.len() > 1 && ring.first() == ring.last() {
+            ring.pop();
+        }
+        ring
+    };
+    polygons.into_iter().filter_map(|p| p.into_iter().next()).map(ring).filter(|ring| ring.len() > 2).collect()
+}
+
+/// Whether a VTEC line says its event has ended.
+fn is_over(vtec: &str) -> bool {
+    matches!(vtec.split('.').nth(1), Some("CAN" | "EXP" | "UPG"))
 }
 
 /// Reads `…storm...233DEG...32KT...36.69,-87.4`, which names the direction the storm comes from.
