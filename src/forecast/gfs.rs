@@ -1,4 +1,5 @@
-//! GFS, NOAA's Global Forecast System: the whole world in quarter-degree cells, 16 days out, four times a day.
+//! GFS, NOAA's Global Forecast System: the whole world, 16 days out, four times a day. Temperature, dew point, wind and the first
+//! days' rain are in the model's own 13 km cells, and the rest in quarter-degree ones.
 
 use super::field::Field;
 use super::noaa::{self, AS_IS, CELSIUS, GROUND, TEN_M, TWO_M, Time};
@@ -7,13 +8,61 @@ use crate::net::Result;
 
 pub struct Gfs;
 
-/// How often its short totals start again.
+/// How often its short totals and averages start again.
 const TOTAL_HOURS: u16 = 6;
+/// How far ahead rain is added up from the finer files. They have no total for the whole run, so each day of one takes 11 MB
+/// more, where the coarser files have it in a third of one.
+const FINE_RAIN_HOURS: u16 = 48;
 
 impl Gfs {
+    /// What every file of a run begins with. The finer files hold the model's own cells, which the others are worked out from.
     fn folder(run: Run) -> String {
-        run.stamp("gfs.%Y%m%d/%H/atmos/gfs.t%Hz.pgrb2.0p25.f")
+        run.stamp(if run.fine { "gfs.%Y%m%d/%H/atmos/gfs.t%Hz.sfluxgrbf" } else { "gfs.%Y%m%d/%H/atmos/gfs.t%Hz.pgrb2.0p25.f" })
     }
+
+    /// Whether the finer files are used for a field. They have no radar, gusts, sea-level pressure or storm energy, and of snow only how
+    /// much of what falls is frozen at the hour, which says little of the hours before.
+    fn is_fine(hour: u16, field: Field) -> bool {
+        match field {
+            Field::Temperature | Field::DewPoint | Field::Wind => true,
+            Field::Precipitation => hour <= FINE_RAIN_HOURS,
+            _ => false,
+        }
+    }
+
+    fn find_fine(contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
+        let now = Time::At(hour);
+        let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
+        let mut earlier = None;
+        let pieces = match field {
+            _ if !Self::is_fine(hour, field) => return Err(format!("GFS's finer files have no {}", field.name()).into()),
+            Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)][..],
+            Field::DewPoint => &[("SPFH", TWO_M, now, Part::Humidity), ("PRES", GROUND, now, Part::GroundPressure)],
+            Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
+            // The average rate since it last started again, each second.
+            _ => {
+                earlier = (since > 0).then_some(Earlier::Rest(since));
+                &[("PRATE", GROUND, Time::Over { from: since, to: hour, what: "ave" }, Part::Value(fallen(hour - since)?))]
+            }
+        };
+        Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
+    }
+}
+
+/// What has fallen after some hours at a rate for each second.
+fn fallen(hours: u16) -> Result<fn(f32) -> f32> {
+    fn after<const HOURS: u16>(rate: f32) -> f32 {
+        rate * (HOURS as f32 * 3600.0)
+    }
+    Ok(match hours {
+        1 => after::<1>,
+        2 => after::<2>,
+        3 => after::<3>,
+        4 => after::<4>,
+        5 => after::<5>,
+        6 => after::<6>,
+        _ => return Err(format!("an average over {hours} hours").into()),
+    })
 }
 
 impl Model for Gfs {
@@ -33,9 +82,14 @@ impl Model for Gfs {
         "The whole world"
     }
 
-    /// A quarter of a degree: 28 km from north to south, and about 21 from east to west across the United States.
     fn cell_km(&self) -> f64 {
-        25.0
+        self.run_km(Run::new(0).finer())
+    }
+
+    /// The finer cells are 13 km from north to south, and about 10 from east to west across the United States. A quarter of a
+    /// degree is 28 and 21.
+    fn run_km(&self, run: Run) -> f64 {
+        if run.fine { 13.0 } else { 25.0 }
     }
 
     fn fields(&self) -> &'static [Field] {
@@ -59,9 +113,18 @@ impl Model for Gfs {
         (1..=120).chain((123..=384).step_by(3)).collect()
     }
 
+    fn has(&self, run: Run, hour: u16, field: Field) -> bool {
+        !run.fine || Self::is_fine(hour, field)
+    }
+
     /// The first hours come about 3½ hours after a run starts, and the last about 5¼.
     fn ready_minutes(&self, _: Run) -> i64 {
         325
+    }
+
+    /// Each hour's two files come out within a minute or so of each other.
+    fn fine_minutes(&self, run: Run) -> Option<i64> {
+        Some(self.ready_minutes(run))
     }
 
     fn hosts(&self) -> &'static [&'static str] {
@@ -73,11 +136,11 @@ impl Model for Gfs {
     }
 
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run))?.strip_suffix(".idx")?.parse().ok()
+        key.strip_prefix(&Self::folder(run))?.strip_suffix(if run.fine { ".grib2.idx" } else { ".idx" })?.parse().ok()
     }
 
     fn file(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour:03}", Self::folder(run))
+        format!("{}{hour:03}{}", Self::folder(run), if run.fine { ".grib2" } else { "" })
     }
 
     fn contents(&self, run: Run, hour: u16, field: Field) -> String {
@@ -85,6 +148,9 @@ impl Model for Gfs {
     }
 
     fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
+        if run.fine {
+            return Self::find_fine(contents, run, hour, field);
+        }
         let now = Time::At(hour);
         let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
         let mut earlier = None;
@@ -190,8 +256,57 @@ mod tests {
         assert!(Gfs.hours(RUN).iter().all(|hour| hour.saturating_sub(1) / 6 * 6 == 0 || Gfs.hours(RUN).contains(&((hour - 1) / 6 * 6))));
     }
 
+    /// Lines from the finer files' list for 9 hours after it.
+    const FINE_LIST: &str = "\
+6:16932066:d=2026122606:PRES:surface:9 hour fcst:
+7:20192256:d=2026122606:HGT:surface:9 hour fcst:
+23:35350244:d=2026122606:WEASD:surface:9 hour fcst:
+24:52738314:d=2026122606:SNOWC:surface:6-9 hour ave fcst:
+33:67905459:d=2026122606:TMP:2 m above ground:9 hour fcst:
+34:71460286:d=2026122606:SPFH:2 m above ground:9 hour fcst:
+35:76538608:d=2026122606:TMAX:2 m above ground:6-9 hour max fcst:
+39:88594085:d=2026122606:UGRD:10 m above ground:9 hour fcst:
+40:92283180:d=2026122606:VGRD:10 m above ground:9 hour fcst:
+41:95649579:d=2026122606:CPOFP:surface:9 hour fcst:
+42:97572359:d=2026122606:CPRAT:surface:6-9 hour ave fcst:
+43:100307563:d=2026122606:PRATE:surface:6-9 hour ave fcst:
+44:103100000:d=2026122606:SSRUN:surface:6-9 hour acc fcst:
+";
+
+    #[test]
+    fn the_finer_files_have_some_fields_and_rain_for_a_while() {
+        let find = |hour, field| Gfs.find(FINE_LIST, RUN.finer(), hour, field);
+        let places = |field| find(9, field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
+        assert_eq!(places(Field::Temperature), [67905459]);
+        assert_eq!(places(Field::DewPoint), [71460286, 16932066]);
+        assert_eq!(places(Field::Wind), [88594085, 92283180]);
+        assert_eq!(places(Field::Precipitation), [100307563], "all of it, not only what falls in showers");
+        assert!([Field::Radar, Field::Snowfall, Field::Gusts, Field::Pressure, Field::Cape].iter().all(|field| find(9, *field).is_err()));
+        assert!(find(12, Field::Precipitation).is_err() && find(12, Field::Temperature).is_err(), "another hour");
+        let fine = |hour, field| Gfs.has(RUN.finer(), hour, field);
+        assert!(fine(48, Field::Precipitation) && !fine(49, Field::Precipitation) && fine(384, Field::Temperature) && !fine(6, Field::Radar));
+        let km = |field| Gfs.field_km(field);
+        assert_eq!([km(Field::Wind), km(Field::Precipitation), km(Field::Snowfall)], [13.0, 13.0, 25.0]);
+    }
+
+    #[test]
+    fn rain_is_a_rate_for_as_long_as_it_was_averaged() {
+        for (hour, span, hours, earlier) in [(1, "0-1", 1.0, None), (6, "0-6", 6.0, None), (9, "6-9", 3.0, Some(6)), (48, "42-48", 6.0, Some(42))] {
+            let list = format!("1:0:d=2026122606:PRATE:surface:{span} hour ave fcst:\n");
+            let rain = Gfs.find(&list, RUN.finer(), hour, Field::Precipitation).unwrap_or_else(|e| panic!("{hour}: {e}"));
+            assert_eq!(rain.earlier, earlier.map(Earlier::Rest));
+            let Part::Value(fell) = rain.pieces[0].part else { panic!("it's a value") };
+            assert!((fell(0.001) - 3.6 * hours).abs() < 1e-4, "a thousandth of a millimetre a second");
+        }
+        assert!(fallen(0).is_err() && fallen(7).is_err());
+    }
+
     #[test]
     fn addresses_match_the_bucket() {
+        assert_eq!(Gfs.file(RUN.finer(), 6, Field::Wind), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf006.grib2");
+        assert_eq!(Gfs.listed(RUN.finer(), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf384.grib2.idx"), Some(384));
+        assert_eq!(Gfs.listed(RUN.finer(), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf384.grib2"), None, "its list isn't out yet");
+        assert_eq!(Gfs.listed(RUN.finer(), "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f384.idx"), None);
         assert_eq!(Gfs.file(RUN, 6, Field::Radar), "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f006");
         assert_eq!(Gfs.listed(RUN, "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f384.idx"), Some(384));
         assert_eq!(Gfs.listed(RUN, "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f384"), None, "its list isn't out yet");

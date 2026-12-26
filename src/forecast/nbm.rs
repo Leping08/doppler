@@ -56,7 +56,7 @@ impl Model for Nbm {
         (1..=48).chain((51..=192).step_by(3)).chain((198..=264).step_by(6)).collect()
     }
 
-    fn has(&self, hour: u16, field: Field) -> bool {
+    fn has(&self, _: Run, hour: u16, field: Field) -> bool {
         match field {
             Field::Precipitation | Field::Snowfall => hour.is_multiple_of(TOTAL_HOURS),
             Field::Cape => hour <= 36 || hour.is_multiple_of(3),
@@ -91,7 +91,7 @@ impl Model for Nbm {
     }
 
     fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
-        if !self.has(hour, field) {
+        if !self.has(run, hour, field) {
             return Err(format!("the Blend has no {} at hour {hour}", field.name()).into());
         }
         let now = Time::At(hour);
@@ -169,7 +169,7 @@ mod tests {
     /// Follows a total back from every hour that has one to the start of the run.
     #[test]
     fn totals_reach_back_to_the_start_through_hours_it_has() {
-        let hours: Vec<u16> = Nbm.hours(RUN).into_iter().filter(|hour| Nbm.has(*hour, Field::Precipitation)).collect();
+        let hours: Vec<u16> = Nbm.hours(RUN).into_iter().filter(|hour| Nbm.has(RUN, *hour, Field::Precipitation)).collect();
         assert_eq!((hours.len(), hours[0], hours[43]), (44, 6, 264));
         for hour in &hours {
             let from = hour - 6;

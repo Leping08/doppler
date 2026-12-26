@@ -283,10 +283,15 @@ pub fn is_late(model: &dyn Model, newest: Run, now_ms: i64) -> bool {
 
 /// Whether nothing of a run's files is out yet.
 fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
-    /// Finer files come out together, and rarely this much sooner than usual.
+    /// Finer files that come after the rest come out all at once, and rarely this much sooner than usual.
     const EARLY_MINUTES: i64 = 60;
-    let soonest = if run.fine { model.fine_minutes(run).map(|minutes| minutes - EARLY_MINUTES) } else { Some(model.ready_minutes(run) / 3) };
-    soonest.is_none_or(|soonest| (now_ms - run.ms) / 60_000 < soonest)
+    let ready = model.ready_minutes(run);
+    let soonest = match model.fine_minutes(run) {
+        None if run.fine => return true,
+        Some(fine) if run.fine && fine > ready => fine - EARLY_MINUTES,
+        _ => ready / 3,
+    };
+    (now_ms - run.ms) / 60_000 < soonest
 }
 
 /// Finds the runs worth showing: the newest, those that cover hours it doesn't yet, and always one more to fall back on.
@@ -300,34 +305,40 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
     let (mut found, mut asked, mut waiting): (Vec<Listed>, usize, bool) = (Vec::new(), 0, false);
     let near = started(model, now_ms).enumerate().take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also.ms <= run.ms));
     let is_sought = |run: &Run| also.iter().any(|also| also.ms == run.ms);
-    let near = near.filter(|(i, run)| *i < FURTHEST || is_sought(run)).flat_map(|(_, run)| [run.finer(), run]);
-    for run in near.filter(|run| !is_too_soon(model, *run, now_ms)) {
+    for run in near.filter(|(i, run)| (*i < FURTHEST || is_sought(run)) && !is_too_soon(model, *run, now_ms)).map(|(_, run)| run) {
         let hours = model.hours(run);
         let covered = |hour: &u16| found.iter().any(|l| l.hours.iter().any(|h| l.run.at(*h) == run.at(*hour)));
         let ahead = hours.iter().filter(|hour| run.at(**hour) > now_ms);
-        let is_fallback = found.iter().any(|l| l.run.ms == run.ms) || found.chunk_by(|a, b| a.run.ms == b.run.ms).count() < 2;
+        let is_fallback = found.chunk_by(|a, b| a.run.ms == b.run.ms).count() < 2;
         if if is_fallback || is_sought(&run) { ahead.count() == 0 } else { ahead.filter(|hour| !covered(hour)).count() == 0 } {
             continue;
         }
-        let whole = known.iter().find(|l| l.run == run && l.hours.len() == hours.len());
-        let listed = match whole {
-            Some(listed) => listed.clone(),
-            None if asked == MOST_ASKED => break,
-            None => {
-                asked += 1;
-                let mut out = list(run)?;
-                out.retain(|hour| hours.contains(hour));
-                out.sort();
-                out.dedup();
-                waiting |= out.len() < hours.len() && found.is_empty();
-                Listed { run, hours: out }
+        let is_newest = found.is_empty();
+        let before = found.len();
+        // Finer files never come before the others, so a run without those needs no second look.
+        for run in [run, run.finer()].into_iter().filter(|run| !run.fine || !is_too_soon(model, *run, now_ms)) {
+            let whole = known.iter().find(|l| l.run == run && l.hours.len() == hours.len());
+            let listed = match whole {
+                Some(listed) => listed.clone(),
+                None if asked == MOST_ASKED => break,
+                None => {
+                    asked += 1;
+                    let mut out = list(run)?;
+                    out.retain(|hour| hours.contains(hour));
+                    out.sort();
+                    out.dedup();
+                    waiting |= out.len() < hours.len() && is_newest;
+                    Listed { run, hours: out }
+                }
+            };
+            if listed.hours.is_empty() {
+                break;
             }
-        };
-        if !listed.hours.is_empty() {
-            found.push(listed);
-            if first_time {
-                tell(&found);
-            }
+            found.insert(before, listed);
+        }
+        // Told of together, as the finer files may lack a field that the others have.
+        if first_time && found.len() > before {
+            tell(&found);
         }
     }
     if !first_time || found.is_empty() {
@@ -600,13 +611,16 @@ fn add(before: Option<Message>, (part, mut message): (Part, Message), share: Opt
     Ok(message)
 }
 
-/// Totals from the start of a run, in the field's units, oldest first. Only the last few: each may take 15 MB.
+/// Totals from the start of a run, in the field's units, the last used at the end. Only the last few: each may take 15 MB.
 #[derive(Default)]
 struct Totals(Vec<(Frame, Message)>);
 
 impl Totals {
-    fn get(&self, frame: &Frame) -> Option<Message> {
-        self.0.iter().find(|held| held.0 == *frame).map(|held| held.1.clone())
+    fn get(&mut self, frame: &Frame) -> Option<Message> {
+        // One that several hours go on from stays longest.
+        let at = self.0.iter().position(|held| held.0 == *frame)?;
+        self.0[at..].rotate_left(1);
+        self.0.last().map(|held| held.1.clone())
     }
 
     fn keep(&mut self, frame: Frame, total: Message) {
@@ -853,7 +867,22 @@ mod tests {
         assert_eq!((&runs[..2], pause), (&[(run(12).finer(), 5), (run(12), 84)][..], LOOK), "the rest is on its way");
         let (runs, _, asked) = look_at(600, 99);
         assert_eq!(runs[0], (run(12).finer(), 84));
-        assert_eq!(asked, [run(18), run(12).finer(), run(12), run(6).finer(), run(6)], "nothing more than it needs");
+        assert_eq!(asked, [run(18), run(12), run(12).finer(), run(6), run(6).finer()], "nothing more than it needs");
+    }
+
+    #[test]
+    fn finer_files_that_come_hour_by_hour_are_looked_for_from_the_start() {
+        let gfs = MODELS[model("gfs")];
+        let (mut told, now) = (Vec::new(), run(12).ms + 225 * 60_000);
+        // The last finer hour that's out is one behind.
+        let list = |r: Run| Ok(gfs.hours(r).into_iter().take(if r == run(12).finer() { 19 } else if r == run(12) { 20 } else { 999 }).collect());
+        let tell = |found: &[Listed]| {
+            assert!(found.iter().filter(|l| l.run.fine).all(|fine| found.iter().any(|l| l.run == Run::new(fine.run.ms))), "radar is only in the others");
+            told = found.to_vec();
+        };
+        let pause = look(gfs, &mut Vec::new(), &[], now, list, tell).unwrap();
+        assert_eq!(told[..2].iter().map(|l| (l.run, l.hours.len())).collect::<Vec<_>>(), [(run(12).finer(), 19), (run(12), 20)]);
+        assert_eq!(pause, LOOK, "the rest is on its way");
     }
 
     #[test]
@@ -1023,6 +1052,17 @@ mod tests {
     }
 
     #[test]
+    fn a_total_that_hour_after_hour_goes_on_from_stays() {
+        let mut totals = Totals::default();
+        totals.keep(frame(Field::Precipitation, 36), message(0, 36, 1.0));
+        for hour in 37..=42 {
+            assert!(totals.get(&frame(Field::Precipitation, 36)).is_some(), "hour {hour} needs it");
+            totals.keep(frame(Field::Precipitation, hour), message(0, hour, 1.0));
+        }
+        assert_eq!(totals.0.len(), 4);
+    }
+
+    #[test]
     fn parts_that_do_not_fit_are_refused() {
         let six = || Some(message(0, 6, 1.0));
         assert!(add(six(), (AS_IS, message(6, 12, 1.0)), None).is_ok());
@@ -1049,7 +1089,8 @@ mod tests {
     }
 
     /// Fetches totals as the app does, a few hours in a row so that each is carried on from the last, and writes them out to set
-    /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`.
+    /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`. They're
+    /// from the finer files if `FINE` is set.
     #[test]
     #[ignore = "asks the models' servers"]
     fn feed_answers() {
@@ -1062,7 +1103,8 @@ mod tests {
             let out: Vec<u16> = list.iter().flat_map(|xml| tags(xml, "Key")).filter_map(|key| model.listed(*run, key)).collect();
             hours.iter().all(|hour| out.contains(hour))
         };
-        let run = started(model, now_ms()).take(12).find(out).expect("a run with these hours");
+        let fine = std::env::var("FINE").is_ok();
+        let run = started(model, now_ms()).take(12).map(|run| Run { fine, ..run }).find(out).expect("a run with these hours");
         for hour in hours {
             let frame = Frame { model: id, field, run, hour };
             shared.plan().wanted = vec![frame];

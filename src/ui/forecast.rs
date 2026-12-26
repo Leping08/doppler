@@ -155,7 +155,7 @@ const OLD_RUN: &str = "Newer runs are late or can\u{2019}t be reached";
 /// How far apart the points of a half's forecast are.
 fn detail(s: &State, side: Side, now: &Zoned) -> String {
     let model = model_in(s, side);
-    km(run_in(s, side, now).map_or(model.cell_km(), |run| model.run_km(run)))
+    km(run_in(s, side, now).map_or_else(|| model.field_km(s.forecast.field()), |run| model.run_km(run)))
 }
 
 /// "10 km", or "2.5 km".
@@ -166,7 +166,9 @@ fn km(km: f64) -> String {
 /// What the run and the distance between its points mean, and whether finer ones are still to come.
 fn about_run(s: &State, side: Side, now: &Zoned) -> String {
     let model = model_in(s, side);
-    let finer = run_in(s, side, now).filter(|run| !run.fine).and_then(|run| model.fine_minutes(run)).map(|minutes| {
+    let from = s.forecast.step(now.timestamp().as_millisecond()).and_then(|step| s.forecast.source_in(side, &step));
+    let lacks_finer = from.filter(|from| !from.run.fine && model.has(from.run.finer(), from.hour, s.forecast.field()));
+    let finer = lacks_finer.and_then(|from| model.fine_minutes(from.run)).map(|minutes| {
         format!(". Those {} apart come out about {} hours after the start", km(model.cell_km()), (minutes + 30) / 60)
     });
     format!("When this forecast was started, and how far apart its points are: {}{}", detail(s, side, now), finer.unwrap_or_default())
@@ -176,7 +178,10 @@ fn about_run(s: &State, side: Side, now: &Zoned) -> String {
 fn about_model(model: &dyn Model) -> String {
     let furthest = model.furthest();
     let far = if furthest > 72 { format!("{} days", furthest / 24) } else { format!("{furthest} hours") };
-    format!("{}. {}, {}, up to {far} ahead", model.full_name(), model.covers(), km(model.cell_km()))
+    // Some fields may only come in larger cells.
+    let coarsest = model.fields().iter().map(|field| model.field_km(*field)).fold(model.cell_km(), f64::max);
+    let cells = if coarsest > model.cell_km() { format!("{} to {}", model.cell_km(), km(coarsest)) } else { km(coarsest) };
+    format!("{}. {}, {cells}, up to {far} ahead", model.full_name(), model.covers())
 }
 
 // ---- the strip
@@ -288,7 +293,7 @@ fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
     }
     // Hundreds of hours need thinner marks.
     let thick = if span / steps.len() as f32 > 5.0 { 2.0 } else { 1.0 };
-    let runs = |step: &Step| step.from.map(|from| from.map(|from| from.run));
+    let runs = |step: &Step| step.from.map(|from| from.map(|from| from.run.ms));
     for pair in steps.windows(2).filter(|pair| runs(&pair[0]) != runs(&pair[1])) {
         let x = (place(pair[0].ms) + place(pair[1].ms)) / 2.0;
         track = track.child(still(el().key(format!("run-{}", pair[1].ms)).absolute(x - 1.0, LINE - 7.0).w(2.0).h(14.0).radius(1.0).fill(t.forecast())));
@@ -838,6 +843,25 @@ mod tests {
             assert!(about.contains(cells) && about.contains("Those 10 km apart come out") == more, "{about}");
         }
         assert_eq!([2.5, 3.0, 28.0].map(km), ["2.5 km", "3 km", "28 km"]);
+    }
+
+    #[test]
+    fn a_field_that_only_comes_in_larger_cells_says_so() {
+        let now = Zoned::now();
+        let run = Run::new(now_ms().div_euclid(HOUR_MS) * HOUR_MS);
+        let mut s = State::new();
+        s.show_example_forecast(model("gfs"), run.finer(), vec![6, 60], Vec::new());
+        let mut shown = |field, hour| {
+            s.choose_field(field);
+            s.show_forecast_at(run.at(hour));
+            (detail(&s, Side::Left, &now), about_run(&s, Side::Left, &now).contains("come out"))
+        };
+        assert_eq!(shown(Field::Temperature, 60), ("13 km".to_owned(), false));
+        assert_eq!(shown(Field::Radar, 6), ("25 km".to_owned(), false), "none finer is on its way");
+        assert_eq!(shown(Field::Precipitation, 6), ("13 km".to_owned(), false));
+        assert_eq!(shown(Field::Precipitation, 60), ("25 km".to_owned(), false));
+        assert!(about_model(MODELS[model("gfs")]).contains("The whole world, 13 to 25 km, up to 16 days"));
+        assert!(about_model(MODELS[model("ifs")]).contains("The whole world, 10 km, up to 15 days"));
     }
 
     #[test]

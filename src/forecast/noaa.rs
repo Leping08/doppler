@@ -234,7 +234,7 @@ mod tests {
             let now = jiff::Timestamp::now().as_millisecond().div_euclid(crate::forecast::HOUR_MS);
             let runs = (0..30).map(|back| Run::new((now - back) * crate::forecast::HOUR_MS)).filter(|run| model.runs().contains(&run.hour()));
             let run = { runs }.find(whole).expect("a whole run");
-            let jobs: Vec<(u16, Field)> = hours.iter().flat_map(|hour| model.fields().iter().map(|field| (*hour, *field))).filter(|(hour, field)| model.has(*hour, *field)).collect();
+            let jobs: Vec<(u16, Field)> = hours.iter().flat_map(|hour| model.fields().iter().map(|field| (*hour, *field))).filter(|(hour, field)| model.has(run, *hour, *field)).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
                 while let Some((hour, field)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() {

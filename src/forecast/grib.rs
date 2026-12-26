@@ -192,13 +192,18 @@ fn grid(section: Section<'_>) -> Result<(Grid, bool, bool)> {
         Ok((flags & 0x80 != 0, flags & 0x40 != 0, flags & 0x10 != 0))
     };
     match template {
-        0 => {
+        0 | 40 => {
             if !matches!(section.u32(38)?, 0 | u32::MAX) {
                 return Err("a GRIB2 grid in units of its own".into());
             }
             let (west, _, turns) = scan(71)?;
             let from = [section.degrees(46)?, section.degrees(50)?];
             let to = [section.degrees(55)?, section.degrees(59)?];
+            // A Gaussian grid's rows are a hair off even steps, which suits the sums of the model it's from. Placed evenly, none is
+            // more than a fiftieth of a cell out, so long as they're all there from pole to pole.
+            if template == 40 && (section.u32(67)? as usize * 2 != rows || (from[0] + to[0]).abs() > 1e-3 || 90.0 - from[0].abs() > 180.0 / rows as f64) {
+                return Err(format!("a Gaussian GRIB2 grid of {rows} rows from {} to {}", from[0], to[0]).into());
+            }
             Ok((Grid::lat_lon(cols, rows, from, to, west)?, section.u8(54)? & ALONG_GRID != 0, turns))
         }
         30 => {
@@ -529,6 +534,29 @@ mod tests {
         let wanted = [0, 1, 2, 3, 7, 6, 5, 4, 8, 9, 10, 11].map(|raw| Some(100.0 + 0.2 * raw as f32));
         assert!(close(&turned(0x10).unwrap().values, &wanted));
         assert!(turned(0x20).is_err() && turned(0x01).is_err());
+    }
+
+    #[test]
+    fn a_gaussian_grid_needs_all_its_rows() {
+        let gaussian = |count: u32, from: i32, to: i32| {
+            let mut body = vec![0; 67];
+            let mut put = |octet: usize, value: u32| body[octet - 6..octet - 2].copy_from_slice(&value.to_be_bytes());
+            // Eight columns by four rows, and how many rows there are to each side of the equator.
+            for (octet, value) in [(7, 32), (31, 8), (35, 4), (47, from as u32), (51, 0), (56, to as u32), (60, 315_000_000), (64, 45_000_000), (68, count)] {
+                put(octet, value);
+            }
+            body[7..9].copy_from_slice(&40u16.to_be_bytes());
+            let [five, seven] = plain(32);
+            one(&[section(3, &body), six_hours_on(), five, no_bitmap(), seven])
+        };
+        // South of the equator is a sign bit, not a two's complement.
+        let south = |millionths: i32| (millionths as u32 | 1 << 31) as i32;
+        let grid = gaussian(2, 59_444_408, south(59_444_408)).unwrap().grid;
+        assert_eq!((grid.cols, grid.rows), (8, 4));
+        assert_eq!(grid.cell(crate::geo::Point::from_lat_lon(19.9, 90.0)), Some(10));
+        assert!(gaussian(3, 59_444_408, south(59_444_408)).is_err(), "rows missing");
+        assert!(gaussian(2, 59_444_408, south(19_875_719)).is_err(), "part of the world");
+        assert!(gaussian(2, 19_875_719, south(19_875_719)).is_err(), "far from the poles");
     }
 
     #[test]

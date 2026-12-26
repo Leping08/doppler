@@ -60,6 +60,7 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
     let mut share: Option<([i64; 2], Vec<f32>)> = None;
     let mut values: Option<Vec<f32>> = None;
     let (mut east, mut north) = (None, None);
+    let (mut humidity, mut pressure) = (None, None);
     let mut bearings = Vec::new();
     let mut kinds: Vec<u8> = Vec::new();
     for piece in pieces {
@@ -88,6 +89,9 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
             Part::Share(_) => return Err("a share without its total".into()),
             Part::East => east = Some(message),
             Part::North => north = Some(message),
+            Part::Humidity if field == Field::DewPoint => humidity = Some(message),
+            Part::GroundPressure if field == Field::DewPoint => pressure = Some(message),
+            Part::Humidity | Part::GroundPressure => return Err("a dew point's piece in another field".into()),
             Part::Bearing => {
                 let lean = leans(&message);
                 bearings = message.values.iter().enumerate().map(|(i, from)| bearing(*from as f64 + lean(i))).collect();
@@ -112,6 +116,11 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
             return Err("a total with a gap in it, or for another hour".into());
         }
     }
+    if let (Some(humidity), Some(pressure), None) = (&humidity, &pressure, &values) {
+        values = Some(humidity.values.iter().zip(&pressure.values).map(|(q, p)| dew_point(*q, *p)).collect());
+    } else if humidity.is_some() || pressure.is_some() {
+        return Err("a dew point with a piece missing".into());
+    }
     let values = match (values, east, north) {
         (Some(values), None, None) if bearings.is_empty() == (field != Field::Wind) => values,
         (None, Some(east), Some(north)) if bearings.is_empty() => {
@@ -123,6 +132,17 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
     let kind = |i: usize| kinds.get(i).and_then(|code| Kind::ALL.get(code.checked_sub(1)? as usize)).copied();
     let codes = values.into_iter().enumerate().map(|(i, value)| field.code(value, kind(i))).collect();
     Ok(Picture::new(field, run, hour, grid, codes, bearings))
+}
+
+/// The temperature in degrees Celsius that air would have to cool to for dew, from the share of its weight that is water and its
+/// pressure in pascals.
+fn dew_point(humidity: f32, pressure: f32) -> f32 {
+    /// What water vapour weighs beside dry air.
+    const LIGHTER: f32 = 0.622;
+    // The vapour's own pressure in hPa, then Bolton's formula for it turned about.
+    let vapor = pressure / 100.0 * humidity.max(1e-9) / (LIGHTER + (1.0 - LIGHTER) * humidity);
+    let log = (vapor / 6.112).ln();
+    243.5 * log / (17.67 - log)
 }
 
 /// How much water falls each hour and how much of it is snow, from totals up to the hour. If they started before the step
@@ -392,6 +412,26 @@ mod tests {
         assert!(assemble(Field::Wind, RUN, 6, vec![(AS_IS, still(&[10.0]))]).is_err(), "no bearing");
         assert!(assemble(Field::Wind, RUN, 6, vec![(Part::Bearing, still(&[10.0]))]).is_err(), "no speed");
         assert!(assemble(Field::Gusts, RUN, 6, vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
+    }
+
+    /// Set against NOAA's own dew points for the same places, from `gfs.t06z.pgrb2.0p25.f006` of 26 December 2026.
+    #[test]
+    fn a_dew_point_comes_from_humidity_and_pressure() {
+        // Miami, Denver, Quito, which is high up, and Yakutsk, which is cold and dry.
+        let humidity = [0.009872394, 0.0026012468, 0.010419979, 0.00012094981];
+        let pressure = [102468.47, 83650.87, 71441.27, 99526.07];
+        let wanted = [14.13, -7.47, 9.53, -39.87];
+        let picture = |parts| assemble(Field::DewPoint, RUN, 6, parts);
+        let (humid, press) = ((Part::Humidity, message(small(), 6, 6, &humidity)), (Part::GroundPressure, message(small(), 6, 6, &pressure)));
+        let dew = picture(vec![humid.clone(), press.clone()]).unwrap();
+        for (code, wanted) in dew.codes.iter().zip(wanted) {
+            let value = Field::DewPoint.read(*code).unwrap().0;
+            assert!((value - wanted).abs() < 0.12, "{value} rather than {wanted}");
+        }
+        assert!(picture(vec![humid.clone()]).is_err() && picture(vec![press.clone()]).is_err(), "half of it");
+        assert!(picture(vec![humid.clone(), press.clone(), (AS_IS, message(small(), 6, 6, &[1.0]))]).is_err());
+        assert!(assemble(Field::Temperature, RUN, 6, vec![humid, press]).is_err());
+        assert!(dew_point(f32::NAN, 1e5).is_nan() && dew_point(0.0, 1e5) < -90.0);
     }
 
     #[test]

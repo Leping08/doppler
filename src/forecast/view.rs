@@ -237,7 +237,7 @@ impl Forecast {
         let sources = sources.map(|from| (from.run.at(from.hour), from));
         // The field is worked out once: a run has hundreds of hours, and this runs several times a frame.
         let is_bad = move |from: &Source| self.is_bad(&Frame { model, field, run: from.run, hour: from.hour });
-        sources.filter(move |(ms, from)| *ms > now_ms && MODELS[model].has(from.hour, field) && !is_bad(from))
+        sources.filter(move |(ms, from)| *ms > now_ms && MODELS[model].has(from.run, from.hour, field) && !is_bad(from))
     }
 
     /// Every time to come that one model has the field for, each from the newest run that does.
@@ -666,7 +666,9 @@ impl State {
         self.staged = true;
         self.forecast.on = true;
         (self.forecast.model, self.forecast.links[model]) = (model, Link::Live);
-        self.forecast.runs[model] = vec![Listed { run, hours }];
+        // A run with finer files has the others too.
+        let files = [run, Run { fine: false, ..run }];
+        self.forecast.runs[model] = files[..if run.fine { 2 } else { 1 }].iter().map(|run| Listed { run: *run, hours: hours.clone() }).collect();
         if let Some(first) = pictures.first() {
             (self.forecast.chosen, self.forecast.at) = (first.field, Some(first.valid_ms()));
         }
@@ -776,7 +778,7 @@ mod tests {
         assert_eq!(f.steps(NOON).len(), 12);
         f.at = Some(NOON + 7 * HOUR_MS);
         f.chosen = Field::Precipitation;
-        assert!(f.steps(NOON).iter().all(|step| MODELS[blend].has(step.source(Side::Left).unwrap().hour, Field::Precipitation)) && f.steps(NOON).len() < 12);
+        assert!(f.steps(NOON).iter().all(|step| MODELS[blend].has(run(0), step.source(Side::Left).unwrap().hour, Field::Precipitation)) && f.steps(NOON).len() < 12);
         assert_eq!(hour_shown(&f, NOON), 6);
     }
 

@@ -100,7 +100,8 @@ left.
 - `forecast/nbm.rs` is the National Blend of Models, which weighs many models by how well they've done lately: the lower 48
   states in 2.5 km cells, out to 11 days four times a day. It has no simulated radar, and its rain and snow totals come
   every six hours.
-- `forecast/gfs.rs` is NOAA's GFS: the whole world in quarter-degree cells, out to 16 days four times a day. It gives no
+- `forecast/gfs.rs` is NOAA's GFS: the whole world, out to 16 days four times a day. Temperature, dew point, wind and the
+  first two days' rain are in the model's own 13 km cells, and the rest in 25 km ones. The bar says which. It gives no
   snowfall, so that's worked out from its rain and snow, at ten inches from each inch of water.
 - `forecast/ecmwf.rs` is ECMWF's two models, over the whole world. The Euro (IFS) goes 15 days out twice a day and 6 days
   out twice more, in cells of about 10 km. Those files come about two hours after its 25 km ones, which a new run shows

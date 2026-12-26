@@ -193,6 +193,32 @@ mod tests {
         }
     }
 
+    /// GFS's own rows are where a polynomial of as many degrees crosses nought. See `grib.rs` for why even steps will do.
+    #[test]
+    fn a_gaussian_grids_rows_are_nearly_even() {
+        const ROWS: usize = 1536;
+        // Newton's way to the polynomial's crossings.
+        let latitude = |row: usize| {
+            let mut x = (std::f64::consts::PI * (row as f64 + 0.75) / (ROWS as f64 + 0.5)).cos();
+            for _ in 0..5 {
+                let (mut last, mut now) = (1.0, x);
+                for n in 2..=ROWS {
+                    let n = n as f64;
+                    (last, now) = (now, ((2.0 * n - 1.0) * x * now - (n - 1.0) * last) / n);
+                }
+                x -= now * (x * x - 1.0) / (ROWS as f64 * (x * now - last));
+            }
+            x.asin().to_degrees()
+        };
+        assert!((latitude(0) - 89.910324).abs() < 1e-6 && (latitude(767) - 0.058575).abs() < 1e-6, "as eccodes has them");
+        let grid = Grid::lat_lon(3072, ROWS, [89.910324, 0.0], [-89.910324, 359.882813], false).unwrap();
+        for row in (0..ROWS).step_by(5) {
+            let [col, at] = grid.place(Point::from_lat_lon(latitude(row), -90.0)).unwrap();
+            assert!((at - row as f64).abs() < 0.02 && (col - 2304.0).abs() < 0.02, "row {row} came out as {at}, and column 2304 as {col}");
+        }
+        assert_eq!(grid.cell(Point::from_lat_lon(0.05, -0.01)), Some(767 * 3072), "back round to the first column");
+    }
+
     #[test]
     fn a_part_of_the_world_ends_at_its_edges() {
         let grid = Grid::lat_lon(100, 50, [50.0, 230.0], [25.5, 279.5], false).unwrap();

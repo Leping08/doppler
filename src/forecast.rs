@@ -26,9 +26,9 @@
 //! - **Pressure** needs nothing more: its lines, highs and lows are worked out in `isobars.rs`.
 //! - **Look at it** with `--scene forecast-live`, and scenes like it in `ui.rs`, which wait for a model's own files. Set its
 //!   numbers against another decoder's too, such as `eccodes`.
-//! - **Finer files** that come out later than the rest are the same run with [`Run::fine`] set. Say when they're usually out
-//!   in [`Model::fine_minutes`], and give their addresses and cell size for such a run. The feed looks for both and shows the
-//!   finer once it's there. Everything in one picture comes from one of the two, a total or a rate included.
+//! - **Finer files** beside the rest are the same run with [`Run::fine`] set. Say when they're usually out in
+//!   [`Model::fine_minutes`], and give their addresses and cell size for such a run, and in [`Model::has`] which fields they
+//!   lack. The feed looks for both and shows the finer once it's there. Everything in one picture comes from one of the two, a total or a rate included.
 //! - **NOAA's files** share a list of contents and a kind of bucket: see `noaa.rs`.
 //! - **GRIB2** is read by `grib.rs`, which refuses what it doesn't know. A new projection goes in `grid.rs` and in the
 //!   shader. Check every new grid and packing against eccodes: `cargo test forecast_dump -- --ignored` writes out what
@@ -140,15 +140,23 @@ pub trait Model: Sync {
         self.runs().iter().filter_map(|hour| self.hours(Run::new(*hour as i64 * HOUR_MS)).last().copied()).max().unwrap_or_default()
     }
 
-    /// Whether it has a field at one of its hours. Some come less often than others.
-    fn has(&self, _hour: u16, _: Field) -> bool {
+    /// Whether one run's files have a field at one of its hours. Some come less often than others.
+    fn has(&self, _: Run, _hour: u16, _: Field) -> bool {
         true
+    }
+
+    /// From one cell to the next in the finest files that have a field, in kilometres.
+    fn field_km(&self, field: Field) -> f64 {
+        let run = Run::new(0);
+        let is_fine = self.fine_minutes(run).is_some() && self.hours(run).iter().any(|hour| self.has(run.finer(), *hour, field));
+        self.run_km(if is_fine { run.finer() } else { run })
     }
 
     /// How long after a run's start all of it is usually out, in minutes. A run is late well after that.
     fn ready_minutes(&self, run: Run) -> i64;
 
-    /// How long after a run's start its finer files are usually out, in minutes, if there are any.
+    /// How long after a run's start its finer files are usually out, in minutes, if there are any. No later than the rest means
+    /// that each hour of both comes out together.
     fn fine_minutes(&self, _: Run) -> Option<i64> {
         None
     }
@@ -234,6 +242,10 @@ pub enum Part {
     Share(fn(f32) -> f32),
     /// How much of a [`Field::Rate`]'s value is snow, in millimetres of water.
     Snow(fn(f32) -> f32),
+    /// The share of the air's weight that is water, and the air pressure at the ground in pascals, for a dew point worked out
+    /// here.
+    Humidity,
+    GroundPressure,
 }
 
 impl PartialEq for Part {
@@ -262,9 +274,11 @@ mod tests {
                 let hours = model.hours(run);
                 assert!(model.run_km(run) >= model.cell_km());
                 if let Some(minutes) = model.fine_minutes(run) {
-                    assert!(minutes > model.ready_minutes(run) && model.run_km(run.finer()) == model.cell_km());
+                    assert!(minutes >= model.ready_minutes(run) && model.run_km(run.finer()) == model.cell_km());
                     assert!(model.file(run, hours[0], order[0]) != model.file(run.finer(), hours[0], order[0]) && model.listing(run) != model.listing(run.finer()));
                     assert_eq!(model.hours(run.finer()), hours);
+                    // What they lack, the others fill in.
+                    assert!(order.iter().all(|field| hours.iter().all(|hour| model.has(run, *hour, *field) || !model.has(run.finer(), *hour, *field))));
                 }
                 assert!(hours.first().is_some_and(|first| *first > 0) && hours.is_sorted_by(|a, b| a < b), "{id} has hours out of order");
             }
