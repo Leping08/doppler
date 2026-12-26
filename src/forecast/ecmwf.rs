@@ -326,8 +326,10 @@ mod tests {
                 model.hours(*run).iter().all(|hour| hours.contains(hour))
             };
             const SIX_HOURS: i64 = 6 * crate::forecast::HOUR_MS;
-            let run = (0..6).map(|back| Run { ms: (now / SIX_HOURS - back) * SIX_HOURS }).find(whole).expect("a whole run");
-            for hour in [6, 96, 144] {
+            // One that goes all the way, since steps and names change on the way.
+            let far = |run: &Run| model.hours(*run).last() == Some(&360);
+            let run = (0..6).map(|back| Run { ms: (now / SIX_HOURS - back) * SIX_HOURS }).filter(far).find(whole).expect("a whole run");
+            for hour in [6, 96, 144, 150, 360] {
                 std::thread::scope(|scope| {
                     for field in model.fields() {
                         let (client, get) = (&client, &get);
