@@ -38,14 +38,14 @@ impl State {
     /// Call this before hiding the radar. The rest of the map then shows what's true now, since the loop is out of sight.
     pub fn put_radar_aside(&mut self) {
         if !self.radar_hidden() {
-            self.aside = Aside { at: self.at.take(), playing: self.next_frame.take().is_some(), rotation: self.rotation.take(), section: self.section.take() };
+            self.aside = Aside { at: self.playback.at.take(), playing: self.playback.next_frame.take().is_some(), rotation: self.rotation.take(), section: self.section.take() };
         }
     }
 
     /// The radar as it was left, once nothing hides it.
     pub fn bring_radar_back(&mut self) {
         let aside = std::mem::take(&mut self.aside);
-        (self.at, self.next_frame) = (aside.at, aside.playing.then_some(self.now));
+        (self.playback.at, self.playback.next_frame) = (aside.at, aside.playing.then_some(self.now));
         if !self.is_picking() {
             (self.rotation, self.section) = (aside.rotation, aside.section);
         }
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn a_loop_comes_back_as_it_was_after_rainfall_and_a_forecast_in_turn() {
         let mut s = State::new();
-        s.at = Some(5);
+        s.playback.at = Some(5);
         s.show_rainfall(Period::Day);
         s.show_forecast();
         assert!(s.at_newest() && s.forecast.on && s.rainfall.shown.is_none(), "only one of them shows");
@@ -82,7 +82,7 @@ mod tests {
         assert!(!s.forecast.on);
         s.show_forecast();
         s.hide_forecast();
-        assert!(s.at == Some(5) && !s.radar_hidden());
+        assert!(s.playback.at == Some(5) && !s.radar_hidden());
     }
 
     #[test]

@@ -30,6 +30,7 @@ mod notify;
 mod palette;
 mod panel;
 mod places;
+mod playback;
 mod prefs;
 mod radar;
 mod rainfall;
@@ -64,6 +65,7 @@ use national::Mosaics;
 use notify::{Notifier, Permission, Told};
 use palette::{Moment, Product};
 use places::{Editing, Place};
+use playback::Playback;
 use radar::Radar;
 use recovery::Machine;
 use rotation::{Meter, Reading};
@@ -71,9 +73,6 @@ use theme::{Appearance, Theme};
 use units::Units;
 
 const FADE_SECONDS: f64 = 0.35;
-const LOOP_FRAME_SECONDS: f64 = 0.16;
-/// How long a loop rests on the newest scan before starting over.
-const LOOP_REST_SECONDS: f64 = 1.1;
 const NOTICE_SECONDS: f64 = 7.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -165,12 +164,7 @@ pub struct State {
     pub national: bool,
     mosaics: Mosaics,
 
-    /// The past time on show, in Unix milliseconds; `None` follows the newest.
-    at: Option<i64>,
-    /// The time a paused loop rested on when its feed lost touch.
-    held: Option<i64>,
-    /// When a playing loop moves on.
-    next_frame: Option<f64>,
+    playback: Playback,
 
     pub warnings: Warnings,
     /// A snapshot's made-up warnings stand in for the feed's.
@@ -276,9 +270,7 @@ impl State {
             unfold: prefs.unfold,
             national: prefs.view.is_some_and(|v| v.national),
             mosaics: Mosaics::default(),
-            at: None,
-            held: None,
-            next_frame: None,
+            playback: Playback::default(),
             warnings: Warnings::default(),
             staged: false,
             selected: None,
@@ -327,93 +319,6 @@ impl State {
             zone_finder: None,
             menu: None,
         }
-    }
-
-    // ---- time and tilt
-
-    /// When each frame of the loop began, oldest first, in Unix milliseconds.
-    pub fn times(&self) -> Vec<i64> {
-        if self.national { self.mosaics.list.iter().map(|m| m.ms).collect() } else { self.frames().map(|s| s.start_ms).collect() }
-    }
-
-    pub fn shown_ms(&self) -> Option<i64> {
-        if self.national { self.mosaic().map(|m| m.ms) } else { self.scan().map(|s| s.start_ms) }
-    }
-
-    /// How much of the loop on show has loaded.
-    pub fn history(&self) -> History {
-        if self.national { self.mosaics.history } else { self.radar.history }
-    }
-
-    /// The newest scan is on show, and will keep being.
-    pub fn at_newest(&self) -> bool {
-        self.at.is_none()
-    }
-
-    pub fn is_playing(&self) -> bool {
-        self.next_frame.is_some()
-    }
-
-    pub fn toggle_play(&mut self, tx: &mut Tx) {
-        self.next_frame = if self.is_playing() { None } else { Some(self.now) };
-        tx.request_poll();
-    }
-
-    /// Shows the loop's `index`th frame. The last one goes back to following the newest.
-    pub fn show_frame(&mut self, index: usize) {
-        let times = self.times();
-        self.at = times.get(index).copied().filter(|_| index + 1 < times.len());
-        self.forget_lost_cell();
-    }
-
-    pub fn frame_index(&self) -> usize {
-        let shown = self.shown_ms();
-        self.times().iter().position(|&t| Some(t) == shown).unwrap_or(0)
-    }
-
-    /// Pauses on the frame nearest a point along the timeline, from 0 an hour back to 1 now.
-    pub fn scrub(&mut self, along: f32) {
-        self.next_frame = None;
-        let away = |ms: i64| (self.along(ms) - along).abs();
-        let nearest = self.times().into_iter().enumerate().min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map(|(i, _)| i);
-        self.show_frame(nearest.unwrap_or(0));
-    }
-
-    /// Where a time sits on the timeline.
-    pub fn along(&self, ms: i64) -> f32 {
-        let newest = self.times().last().copied().unwrap_or(ms);
-        1.0 - (newest - ms) as f32 / (feed::HISTORY_SECONDS * 1000) as f32
-    }
-
-    pub fn show_newest(&mut self) {
-        (self.at, self.next_frame) = (None, None);
-        self.forget_lost_cell();
-    }
-
-    /// Pauses, then moves by whole frames.
-    pub fn step(&mut self, by: i32) {
-        self.next_frame = None;
-        let last = self.times().len().saturating_sub(1);
-        self.show_frame(self.frame_index().saturating_add_signed(by as isize).min(last));
-    }
-
-    fn advance(&mut self) {
-        let (index, count) = (self.frame_index(), self.times().len());
-        let next = if index + 1 >= count { 0 } else { index + 1 };
-        self.show_frame(next);
-        let rest = if next + 1 >= count { LOOP_REST_SECONDS } else { LOOP_FRAME_SECONDS };
-        self.next_frame = Some(self.now + rest);
-    }
-
-    /// Goes to the white map, or from it to the dark one. While matching the system that means this
-    /// one from here on, until the user chooses to match again.
-    pub fn toggle_theme(&mut self) {
-        self.set_appearance(self.theme.other());
-    }
-
-    /// Goes round the dark, white and satellite maps.
-    pub fn next_map(&mut self) {
-        self.set_appearance(self.theme.next());
     }
 
     // ---- the product on show
@@ -829,25 +734,17 @@ impl State {
         self.steer_tiles();
         self.steer_forecast();
         let mixing = self.fade_national(dt);
-        let mut turned = self.next_frame.is_some_and(|at| now >= at);
-        if turned {
-            self.advance();
-            tx.instant();
-        }
-        if self.play_on() {
-            turned = true;
-            tx.instant();
-        }
+        let turned = self.play_loop() | self.play_on();
         self.notice = self.notice.filter(|n| now < n.1);
         let fading = self.radar_fading() || self.tiles_fading();
-        if moving || refitted {
+        if moving || refitted || turned {
             tx.instant();
         }
         self.refresh_menu();
         if moving || fading || mixing {
             tx.wake_after(Duration::ZERO);
         } else {
-            let due = [self.next_frame, self.forecast.next_frame.filter(|at| *at > now)].into_iter().flatten();
+            let due = [self.playback.next_frame, self.forecast.next_frame.filter(|at| *at > now)].into_iter().flatten();
             tx.wake_at(due.fold(now.floor() + 1.0, f64::min));
         }
         moving || refitted || fading || mixing || ticked || turned || was_national != self.national
@@ -1155,7 +1052,7 @@ mod tests {
         s.warnings.list = Arc::new(alerts::examples());
         let key = s.warnings.list[0].key.clone();
         s.toggle_section();
-        s.at = Some(5);
+        s.playback.at = Some(5);
         s.show_rainfall(rainfall::Period::Day);
         s.clicked = Some(key.clone());
         s.open_clicked();

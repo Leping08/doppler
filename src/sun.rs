@@ -464,7 +464,7 @@ mod tests {
         let past = now_ms() - 40 * 60_000;
         s.show_example(crate::rotation::example(crate::rotation::Spot { ground_m: 62_000.0, bearing: 228.0 }, past), s.camera);
         assert!((s.sun_ms() - now_ms()).abs() < 5000, "following the newest, it goes by the clock");
-        s.at = Some(past);
+        s.playback.at = Some(past);
         assert_eq!(s.sun_ms(), s.shown_ms().unwrap());
         assert!((s.sun_ms() - now_ms()).abs() > 30 * 60_000);
         s.layers.sun = false;

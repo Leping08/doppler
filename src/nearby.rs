@@ -91,14 +91,14 @@ impl State {
     pub fn show_from(&mut self, site: &'static Site) {
         let Some(mut nearby) = self.nearby.take() else { return };
         if !std::ptr::eq(site, self.site) {
-            let (was, time) = (self.site, (self.at, self.next_frame));
+            let (was, time) = (self.site, (self.playback.at, self.playback.next_frame));
             if let Some(scan) = self.radar.scans.iter().rfind(|s| same_tilt(s.tilt, LOWEST_TILT)) {
                 nearby.left.retain(|l| !std::ptr::eq(l.0, was));
                 nearby.left.push((was, scan.clone()));
             }
             let tools = (self.rotation.take(), self.section.take());
             self.follow(site);
-            (self.at, self.next_frame) = time;
+            (self.playback.at, self.playback.next_frame) = time;
             // They're pointed at the ground, which is still in view.
             (self.rotation, self.section) = tools;
             if let Some((_, scan)) = nearby.left.iter().find(|l| std::ptr::eq(l.0, site)) {

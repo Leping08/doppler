@@ -559,7 +559,7 @@ mod tests {
     fn a_storm_lost_while_paused_is_not_mistaken_for_a_later_one_with_its_id() {
         let now = now_ms();
         let mut s = state(vec![volume(now - 10 * MINUTE)]);
-        (s.cells.selected, s.at) = (Some("J4".into()), Some(now - 10 * MINUTE));
+        (s.cells.selected, s.playback.at) = (Some("J4".into()), Some(now - 10 * MINUTE));
         let mut without = volume(now - 5 * MINUTE);
         without.cells.retain(|c| c.id != "J4");
         s.hear_cells(site(), Update::Volumes(vec![volume(now - 10 * MINUTE), without.clone()], true));

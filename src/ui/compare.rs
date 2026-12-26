@@ -197,7 +197,7 @@ mod tests {
         scan.start_ms = NOW + 60_000;
         scan.id.0 -= 1;
         s.show_example(scan, s.camera);
-        s.at = Some(NOW + 60_000);
+        s.playback.at = Some(NOW + 60_000);
         assert_eq!(lateness(&s, Side::Right).unwrap(), format!("Still from {}", clock(NOW)));
     }
 }

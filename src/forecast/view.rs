@@ -955,7 +955,7 @@ mod tests {
     #[test]
     fn keys_open_and_steer_a_forecast_and_lead_back_to_the_radar() {
         let mut s = State::new();
-        (s.size, s.at) = ([1280.0, 820.0], Some(5));
+        (s.size, s.playback.at) = ([1280.0, 820.0], Some(5));
         let camera = s.camera;
         press(&mut s, Key::Text("f".into()));
         assert!(s.forecast.on && s.at_newest() && s.is_on(Command::Forecast) == Some(true));
@@ -970,7 +970,7 @@ mod tests {
         }
         s.run(Command::HigherTilt, &mut Tx::default());
         press(&mut s, Key::Escape);
-        assert!(!s.forecast.on && s.at == Some(5) && s.camera == camera, "the radar is as it was");
+        assert!(!s.forecast.on && s.playback.at == Some(5) && s.camera == camera, "the radar is as it was");
         press(&mut s, Key::Text("k".into()));
         assert_eq!(s.forecast.model, first + 1, "it does nothing with no forecast on show");
         press(&mut s, Key::Text("f".into()));

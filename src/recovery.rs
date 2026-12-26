@@ -288,16 +288,6 @@ impl State {
             on => Show::of(on),
         });
     }
-
-    /// Keeps a paused loop's frame through the scans that are about to arrive, however old it is.
-    pub fn hold_frame(&mut self) {
-        self.held = self.at.filter(|_| !self.is_playing()).or(self.aside.paused_at());
-    }
-
-    /// The frame a paused loop rests on is being kept past its hour.
-    pub fn holding(&self) -> bool {
-        self.held.is_some() && (self.held == self.at || self.held == self.aside.paused_at())
-    }
 }
 
 /// A made-up outage, for a snapshot: the network went 47 minutes ago, with a warning in force.
@@ -338,12 +328,12 @@ mod tests {
     #[test]
     fn a_paused_frame_is_held_while_rainfall_hides_it() {
         let mut s = State::new();
-        s.at = Some(5);
+        s.playback.at = Some(5);
         s.show_rainfall(rainfall::Period::Day);
         s.hold_frame();
         assert!(s.at_newest() && s.holding());
         s.hide_rainfall();
-        assert!(s.at == Some(5) && s.holding());
+        assert!(s.playback.at == Some(5) && s.holding());
     }
 
     #[test]

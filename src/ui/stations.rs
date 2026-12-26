@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(note(&s, now_ms()), Some(("Station readings taken after this time are hidden", false)));
         s.show_newest();
         assert_eq!((drawn(&s), note(&s, now_ms())), (14, None));
-        s.next_frame = Some(0.0);
+        s.playback.next_frame = Some(0.0);
         assert!(note(&s, now_ms()).is_some(), "it holds through a playing loop's newest frame");
     }
 

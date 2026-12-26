@@ -240,6 +240,17 @@ impl State {
 
     // ---- the look
 
+    /// Goes to the white map, or from it to the dark one. While matching the system that means this
+    /// one from here on, until the user chooses to match again.
+    pub fn toggle_theme(&mut self) {
+        self.set_appearance(self.theme.other());
+    }
+
+    /// Goes round the dark, white and satellite maps.
+    pub fn next_map(&mut self) {
+        self.set_appearance(self.theme.next());
+    }
+
     pub fn set_appearance(&mut self, appearance: Appearance) {
         self.appearance = appearance;
         self.theme = appearance.theme(self.system_dark);

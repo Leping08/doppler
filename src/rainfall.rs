@@ -640,7 +640,7 @@ mod tests {
         let (mut s, mut tx) = (State::new(), Tx::default());
         s.size = [1280.0, 820.0];
         s.product = Product::Velocity;
-        (s.at, s.next_frame, s.rotation) = (Some(5), Some(1.0), Some(Meter::default()));
+        (s.playback.at, s.playback.next_frame, s.rotation) = (Some(5), Some(1.0), Some(Meter::default()));
         let (camera, site) = (s.camera, s.site.id);
         s.run(Command::Rainfall(Period::Day), &mut tx);
         assert!(s.at_newest() && !s.is_playing() && s.metering().is_none());
@@ -652,7 +652,7 @@ mod tests {
         assert_eq!(s.is_on(Command::Rainfall(Period::ThreeDays)), Some(true));
         assert_eq!(s.is_on(Command::Rainfall(Period::Day)), Some(false));
         s.run(Command::Rainfall(Period::ThreeDays), &mut tx);
-        assert!(s.rainfall.shown.is_none() && s.at == Some(5) && s.is_playing() && s.metering().is_some());
+        assert!(s.rainfall.shown.is_none() && s.playback.at == Some(5) && s.is_playing() && s.metering().is_some());
         assert_eq!((s.product, s.camera, s.site.id), (Product::Velocity, camera, site));
     }
 
@@ -684,7 +684,7 @@ mod tests {
         let mut s = State::new();
         s.size = [1280.0, 820.0];
         s.site = crate::geo::site("KTLX").unwrap();
-        (s.at, s.next_frame) = (Some(5), Some(1.0));
+        (s.playback.at, s.playback.next_frame) = (Some(5), Some(1.0));
         s.show_rainfall(Period::Day);
         s.open_site(crate::geo::site("KFWS").unwrap());
         assert!(s.rainfall.shown.is_some());

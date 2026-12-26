@@ -23,7 +23,7 @@ pub struct Mosaics {
 impl State {
     /// The national picture on show.
     pub fn mosaic(&self) -> Option<&Mosaic> {
-        self.at.and_then(|at| self.mosaics.list.iter().find(|m| m.ms >= at)).or(self.mosaics.list.last())
+        self.playback.at.and_then(|at| self.mosaics.list.iter().find(|m| m.ms >= at)).or(self.mosaics.list.last())
     }
 
     /// Goes to the whole country, or back to the radar.

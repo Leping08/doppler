@@ -71,7 +71,7 @@ impl State {
         self.site = site;
         self.fit_products();
         self.radar = Radar { tilt: LOWEST_TILT, feed: self.radar.feed.take(), ..Radar::default() };
-        (self.at, self.next_frame) = (None, None);
+        (self.playback.at, self.playback.next_frame) = (None, None);
         self.aside.forget_radar();
         (self.nearby, self.chosen_for) = (None, None);
         // What it was pointed at may be out of this radar's reach.
@@ -106,7 +106,7 @@ impl State {
 
     /// The scan on show.
     pub fn scan(&self) -> Option<&Scan> {
-        self.at.and_then(|at| self.frames().find(|s| s.start_ms >= at)).or_else(|| self.frames().next_back())
+        self.playback.at.and_then(|at| self.frames().find(|s| s.start_ms >= at)).or_else(|| self.frames().next_back())
     }
 
     /// The sweep on show, in the half in focus while the map is split.
@@ -224,7 +224,7 @@ impl State {
     }
 
     fn prune(&mut self) {
-        let held = self.held.and_then(|at| self.frames().find(|s| s.start_ms >= at)).filter(|_| self.holding()).map(|s| s.id);
+        let held = self.playback.held.and_then(|at| self.frames().find(|s| s.start_ms >= at)).filter(|_| self.holding()).map(|s| s.id);
         self.radar.prune(held);
     }
 
