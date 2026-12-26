@@ -84,7 +84,7 @@ fn dot(size: f32, color: Color) -> El {
 }
 
 /// A group to choose one from. Fill it with [`segment`]s.
-fn segments(t: Theme, key: &'static str, label: &'static str) -> El {
+fn segments(t: Theme, key: &'static str, label: impl Into<String>) -> El {
     row().key(key).role("radiogroup").label(label).padding(2.5).radius(8.0).fill(t.tint(0.05))
 }
 
@@ -1062,7 +1062,7 @@ fn tilt_stepper(s: &State) -> El {
 
 fn products(s: &State) -> El {
     let t = s.theme;
-    let mut group = row().key("products").role("radiogroup").label(if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() }).padding(2.5).radius(8.0).fill(t.tint(0.05));
+    let mut group = segments(t, "products", if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() });
     for product in Product::ALL {
         let on = s.is_on(Command::Show(product)) == Some(true);
         let measured = s.can(Command::Show(product));

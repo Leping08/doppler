@@ -319,27 +319,10 @@ fn is_on_hour(step: &Step) -> bool {
 
 fn fields(s: &State) -> El {
     let t = s.theme;
-    let mut group = row().key("fields").role("radiogroup").label("What to show").padding(2.5).radius(8.0).fill(t.tint(0.05));
-    for field in s.forecast.fields() {
+    let group = s.forecast.fields().into_iter().fold(segments(t, "fields", "What to show"), |group, field| {
         let on = field == s.forecast.field();
-        group = group.child(
-            row()
-                .key(field.name())
-                .role("radio")
-                .label(field.name())
-                .help(field.name())
-                .checked(on)
-                .h(22.0)
-                .px(8.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on { 0.0 } else { 0.04 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| s.choose_field(field))
-                .child(text(field.short_name()).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
-        );
-    }
+        group.child(segment(t, field.short_name(), field.name(), on).help(field.name()).h(22.0).px(8.0).on_press(move |s: &mut State| s.choose_field(field)))
+    });
     row().w_full().h(28.0).items_center().child(group)
 }
 

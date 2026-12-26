@@ -98,22 +98,7 @@ pub fn kinds(s: &State) -> El {
 }
 
 fn choice(s: &State, kind: Kind) -> El {
-    let (t, on) = (s.theme, s.layers.clouds == kind);
-    row()
-        .key(kind.name())
-        .role("radio")
-        .label(kind.name())
-        .checked(on)
-        .h(23.0)
-        .grow(1.0)
-        .justify_center()
-        .items_center()
-        .radius(6.0)
-        .fill(if on { t.chosen() } else { t.tint(0.0) })
-        .hover(t.tint(if on { 0.0 } else { 0.04 }))
-        .focusable(true)
-        .on_press(move |s: &mut State| s.show_clouds(kind))
-        .child(text(kind.name()).font(CONTROL).color(if on { t.ink() } else { t.soft() }))
+    segment(s.theme, kind.name(), kind.name(), s.layers.clouds == kind).h(23.0).grow(1.0).justify_center().on_press(move |s: &mut State| s.show_clouds(kind))
 }
 
 #[cfg(test)]
