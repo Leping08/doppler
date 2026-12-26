@@ -78,8 +78,10 @@ left.
   parts together.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
   four times a day. `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
-- `forecast/ecmwf.rs` knows which runs of ECMWF's two models, IFS and its AI model AIFS, may be out, which
-  hours each covers, and where each field lies in its files. `forecast/aec.rs` unpacks the fields.
+- `forecast/ecmwf.rs` is ECMWF's two models, over the whole world in cells of about 25 km. The Euro (IFS) goes 15 days
+  out twice a day and 6 days out twice more, and Euro AI (AIFS) 15 days out four times a day. Neither has simulated
+  radar, so they show how fast rain and snow fall, averaged since the step before. `forecast/aec.rs` unpacks their
+  fields.
 - `sweep.rs` assembles each pass at each tilt into one byte per gate.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so

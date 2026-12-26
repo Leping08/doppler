@@ -14,6 +14,9 @@
 //!   then only the bytes [`Model::find`] picks from it. A server that ignores the range is refused.
 //! - **Totals** always run from the start of the run. If the file only has what fell since an earlier hour, return
 //!   that with [`Earlier::Rest`] naming the hour, and the feed fetches the hours before it and adds them up.
+//! - **Rain and snow** ([`field::Field::Rate`]) is for models without simulated radar. Return the water that fell, and the
+//!   snow in it as a [`Part::Snow`], both as totals. If they run from the start of the run, name the hour to take away with
+//!   [`Earlier::Before`].
 //! - **Wind** may follow the grid's own rows and columns. The file says so, and [`picture::assemble`] turns it to
 //!   true north.
 //! - **What falls** colours simulated radar. A model that says gives each kind as a [`Part::Falling`].
@@ -26,6 +29,7 @@
 //! Files come from the network, so nothing in them is trusted: lengths are checked and times must match what was asked.
 
 mod aec;
+#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod ecmwf;
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub mod field;
@@ -47,7 +51,7 @@ pub const HOUR_MS: i64 = 3600 * 1000;
 
 /// Every model, in the order they're offered.
 #[allow(dead_code, reason = "the forecast view uses these once it lands")]
-pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr];
+pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
 
 /// One run of a model, known by when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -170,6 +174,8 @@ pub enum Part {
     North,
     /// What reaches the ground, if anything.
     Falling(fn(f32) -> Option<Kind>),
+    /// How much of a [`Field::Rate`]'s value is snow, in millimetres of water.
+    Snow(fn(f32) -> f32),
 }
 
 impl PartialEq for Part {

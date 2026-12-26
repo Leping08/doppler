@@ -162,6 +162,17 @@ impl Units {
         rain(mm, self.distance == Distance::Kilometres)
     }
 
+    /// How fast rain falls, or the water in snow, such as "0.05 in/h". Too little to matter is no number at all.
+    pub fn rate(self, mm: f64) -> String {
+        let (rate, unit) = if self.distance == Distance::Kilometres { (mm, "mm/h") } else { (mm / 25.4, "in/h") };
+        match (mm, unit) {
+            (..0.0999, _) => "Little or none".into(),
+            (_, "in/h") if rate < 0.0095 => "Less than 0.01 in/h".into(),
+            (_, "in/h") => format!("{rate:.2} in/h"),
+            _ => format!("{rate:.1} mm/h"),
+        }
+    }
+
     /// A forecast depth of snow, such as "0.4 in" or "14 in". Kilometres bring centimetres.
     pub fn snow(self, mm: f64) -> String {
         let (depth, unit) = if self.distance == Distance::Kilometres { (mm / 10.0, "cm") } else { (mm / 25.4, "in") };
@@ -206,6 +217,12 @@ mod tests {
         assert_eq!(written, ["Less than 0.01 in", "0.01 in", "0.25 in", "1.0 in", "1.0 in", "2.4 in", "10 in", "33 in"]);
         let millimetres: Vec<String> = [0.1, 0.2, 6.35, 25.4, 837.5].map(|mm| METRIC.rain(mm)).into();
         assert_eq!(millimetres, ["Less than 0.2 mm", "0.2 mm", "6.3 mm", "25 mm", "838 mm"]);
+    }
+
+    #[test]
+    fn rates_are_in_inches_or_millimetres_an_hour() {
+        assert_eq!([0.0, 0.1, 1.27, 25.4].map(|mm| Units::default().rate(mm)), ["Little or none", "Less than 0.01 in/h", "0.05 in/h", "1.00 in/h"]);
+        assert_eq!([0.0, 0.1, 1.27].map(|mm| METRIC.rate(mm)), ["Little or none", "0.1 mm/h", "1.3 mm/h"]);
     }
 
     #[test]

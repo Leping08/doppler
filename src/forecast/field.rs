@@ -13,6 +13,8 @@ pub enum Field {
     /// What a radar would see, in dBZ: the strongest echo at any height.
     #[default]
     Radar,
+    /// How fast rain and snow fall, in millimetres of water an hour: the average since the step before.
+    Rate,
     /// All that falls from the start of the run, in millimetres of water. Snow counts as the water in it.
     Precipitation,
     /// How deep the snow that falls from the start of the run would lie, in millimetres.
@@ -74,8 +76,9 @@ const STEPS: f32 = (VALUE_BITS - 1) as f32;
 pub const COLORS: usize = 1024;
 
 impl Field {
-    pub const ALL: [Field; 10] = [
+    pub const ALL: [Field; 11] = [
         Field::Radar,
+        Field::Rate,
         Field::Precipitation,
         Field::Snowfall,
         Field::Temperature,
@@ -90,6 +93,7 @@ impl Field {
     pub fn name(self) -> &'static str {
         match self {
             Field::Radar => "Simulated radar",
+            Field::Rate => "Rain and snow",
             Field::Precipitation => "Precipitation",
             Field::Snowfall => "Snowfall",
             Field::Temperature => "Temperature",
@@ -110,6 +114,7 @@ impl Field {
     fn scale(self) -> Scale {
         let (least, most, knee) = match self {
             Field::Radar => (-10.0, 85.0, None),
+            Field::Rate => (0.0, 300.0, Some(0.5)),
             Field::Precipitation => (0.0, 6553.5, Some(3.0)),
             Field::Snowfall => (0.0, 20_000.0, Some(10.0)),
             Field::Temperature | Field::DewPoint => (-90.0, 65.0, None),
@@ -157,7 +162,7 @@ impl Field {
     fn stops(self) -> &'static [Stop] {
         match self {
             // The radar's own, rain's depths and snow's are elsewhere.
-            Field::Radar | Field::Precipitation | Field::Snowfall => &[],
+            Field::Radar | Field::Rate | Field::Precipitation | Field::Snowfall => &[],
             // Freezing falls where blue meets green.
             Field::Temperature => &[
                 (-45.0, [236, 214, 246, 225]),
@@ -231,12 +236,15 @@ impl Field {
         }
     }
 
-    /// The colour of a value. Only simulated radar's depends on what falls.
+    /// The colour of a value. Only simulated radar's and the rate's depend on what falls.
     pub fn color(self, value: f32, kind: Option<Kind>) -> [u8; 4] {
         match (self, kind) {
             (Field::Radar, Some(Kind::Snow)) => blend(SNOW_ECHO, value),
             (Field::Radar, Some(Kind::Mix)) => blend(MIX_ECHO, value),
             (Field::Radar, _) => Product::Reflectivity.color(value),
+            (Field::Rate, Some(Kind::Snow)) => blend(SNOW_RATE, value),
+            (Field::Rate, Some(Kind::Mix)) => blend(MIX_RATE, value),
+            (Field::Rate, _) => blend(RAIN_RATE, value),
             (Field::Precipitation, _) => band(&BANDS, value),
             (Field::Snowfall, _) => band(&SNOW_BANDS, value),
             _ => blend(self.stops(), value),
@@ -253,6 +261,7 @@ impl Field {
     pub fn legend(self) -> Option<(f32, f32)> {
         Some(match self {
             Field::Radar => (5.0, 75.0),
+            Field::Rate => (0.0, 20.0),
             Field::Precipitation | Field::Snowfall => return None,
             Field::Temperature => (-35.0, 45.0),
             Field::DewPoint => (-25.0, 28.0),
@@ -268,6 +277,7 @@ impl Field {
         let value = value as f64;
         match self {
             Field::Radar => format!("{value:.0} dBZ"),
+            Field::Rate => units.rate(value),
             Field::Precipitation => units.rain(value),
             Field::Snowfall => units.snow(value),
             Field::Temperature | Field::DewPoint => units.temperature(value),
@@ -299,6 +309,41 @@ const MIX_ECHO: &[Stop] = &[
     (38.0, [170, 44, 138, 255]),
     (48.0, [120, 26, 106, 255]),
     (60.0, [78, 14, 72, 255]),
+];
+
+/// Less than this many millimetres an hour is dry. ECMWF's totals are rounded to steps of up to half a millimetre, so
+/// what fell in six hours can't be told more finely.
+pub const DRY_RATE: f32 = 0.1;
+
+/// Rain in a dull green that only darkens, so that it doesn't pass for radar, with snow in blues and mixes in pinks as in
+/// simulated radar.
+const RAIN_RATE: &[Stop] = &[
+    (DRY_RATE, [176, 190, 146, 0]),
+    (0.2, [172, 188, 140, 130]),
+    (0.5, [152, 168, 116, 205]),
+    (1.0, [130, 146, 94, 235]),
+    (2.5, [102, 118, 72, 250]),
+    (5.0, [76, 90, 56, 255]),
+    (10.0, [54, 66, 44, 255]),
+    (25.0, [34, 42, 32, 255]),
+];
+const SNOW_RATE: &[Stop] = &[
+    (DRY_RATE, [156, 184, 222, 0]),
+    (0.2, [150, 184, 226, 150]),
+    (0.5, [118, 164, 230, 225]),
+    (1.0, [84, 134, 222, 250]),
+    (2.0, [56, 98, 204, 255]),
+    (4.0, [46, 64, 168, 255]),
+    (8.0, [38, 34, 116, 255]),
+];
+const MIX_RATE: &[Stop] = &[
+    (DRY_RATE, [228, 176, 210, 0]),
+    (0.2, [230, 168, 208, 150]),
+    (0.5, [234, 144, 198, 225]),
+    (1.0, [226, 106, 180, 250]),
+    (2.5, [200, 66, 154, 255]),
+    (5.0, [156, 40, 126, 255]),
+    (10.0, [106, 24, 94, 255]),
 ];
 
 /// Bands from each depth of snow, in inches, to the next.
@@ -341,6 +386,7 @@ mod tests {
         // Finer than anyone reads them, and for depths within a thousandth.
         let known = [
             (Field::Radar, 47.3, 0.01),
+            (Field::Rate, 1.2, 0.002),
             (Field::Precipitation, 0.254, 0.002),
             (Field::Precipitation, 812.0, 0.6),
             (Field::Snowfall, 25.4, 0.05),
@@ -370,7 +416,7 @@ mod tests {
 
     #[test]
     fn what_a_model_leaves_out_and_calm_dry_weather_let_the_map_through() {
-        for (field, value) in [(Field::Radar, -10.0), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0)] {
+        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0)] {
             for kind in [None, Some(Kind::Snow), Some(Kind::Mix)] {
                 assert_eq!(field.color(value, kind)[3], 0, "{field:?}");
             }
@@ -386,6 +432,19 @@ mod tests {
             let (snow, mix) = (Field::Radar.color(dbz, Some(Kind::Snow)), Field::Radar.color(dbz, Some(Kind::Mix)));
             assert!(apart(rain, snow) > 60 && apart(rain, mix) > 60 && apart(snow, mix) > 60, "{dbz} dBZ: {rain:?} {snow:?} {mix:?}");
         }
+    }
+
+    #[test]
+    fn rates_never_pass_for_radar_and_mean_the_same_kinds() {
+        let apart = |a: [u8; 4], b: [u8; 4]| a[..3].iter().zip(&b[..3]).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>();
+        for tenths in 2..250 {
+            let rain = Field::Rate.color(tenths as f32 / 10.0, Some(Kind::Rain));
+            // The radar's echoes, from the weakest that isn't see-through.
+            let nearest = (18..75).map(|dbz| apart(rain, Product::Reflectivity.color(dbz as f32))).min().unwrap();
+            assert!(nearest > 50, "{} mm/h is {nearest} from an echo", tenths as f32 / 10.0);
+        }
+        let [_, green, blue, _] = [0, 1, 2, 3].map(|i| Field::Rate.color(1.0, Some(Kind::Snow))[i]);
+        assert!(blue > green && Field::Rate.color(1.0, None) == Field::Rate.color(1.0, Some(Kind::Rain)));
     }
 
     #[test]

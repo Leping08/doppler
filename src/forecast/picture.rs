@@ -1,9 +1,9 @@
 //! One field at one hour, ready for the map: its pieces put together, in the units and codes every model shares.
 
-use super::field::{Field, Kind};
+use super::field::{DRY_RATE, Field, Kind};
 use super::grib::Message;
 use super::grid::Grid;
-use super::{Part, Run};
+use super::{HOUR_MS, Part, Run};
 use crate::geo::Point;
 use crate::net::Result;
 
@@ -38,6 +38,9 @@ pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>)
         return Err("a field in pieces that don't fit together".into());
     }
     let valid = run.at(hour);
+    if field == Field::Rate {
+        return rate(run, hour, grid, pieces);
+    }
     if field.is_total() {
         let mut periods: Vec<[i64; 2]> = pieces.iter().map(|(_, m)| [m.from_ms, m.to_ms]).collect();
         periods.sort();
@@ -65,6 +68,7 @@ pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>)
             }
             Part::East => east = Some(message),
             Part::North => north = Some(message),
+            Part::Snow(_) => return Err("snow in a field that isn't a rate".into()),
             Part::Falling(what) => {
                 kinds.resize(grid.len(), 0);
                 for (held, value) in kinds.iter_mut().zip(message.values) {
@@ -87,6 +91,71 @@ pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>)
     let kind = |i: usize| kinds.get(i).and_then(|code| Kind::ALL.get(code.checked_sub(1)? as usize)).copied();
     let codes = values.into_iter().enumerate().map(|(i, value)| field.code(value, kind(i))).collect();
     Ok(Picture { field, run, hour, grid, codes, bearings })
+}
+
+/// How much water falls each hour and how much of it is snow, from totals up to the hour. If they started before the step
+/// did, the same totals up to its start are taken away.
+fn rate(run: Run, hour: u16, grid: Grid, pieces: Vec<(Part, Message)>) -> Result<Picture> {
+    /// A cell with more than this much of one kind is that kind.
+    const MOSTLY: f32 = 0.8;
+    let valid = run.at(hour);
+    let (mut water, mut snow) = ([None, None], [None, None]);
+    let mut falling = None;
+    let mut period = [None, None];
+    for (part, message) in pieces {
+        let is_earlier = message.to_ms != valid;
+        let (slot, sum) = match part {
+            Part::Value(sum) => (&mut water, sum),
+            Part::Snow(sum) => (&mut snow, sum),
+            // What falls at the end of the step before says nothing of this one.
+            Part::Falling(what) => {
+                if !is_earlier {
+                    falling = Some((what, message.values));
+                }
+                continue;
+            }
+            Part::East | Part::North => return Err("wind in a rate".into()),
+        };
+        // The water and the snow must be for the same time.
+        let held = period[is_earlier as usize].get_or_insert([message.from_ms, message.to_ms]);
+        if *held != [message.from_ms, message.to_ms] {
+            return Err("a rate in pieces that don't fit together".into());
+        }
+        let mut values = message.values;
+        values.iter_mut().for_each(|v| *v = sum(*v));
+        if slot[is_earlier as usize].replace(values).is_some() {
+            return Err("a rate with a piece twice".into());
+        }
+    }
+    let since = match period {
+        [Some([from, _]), None] => from,
+        [Some([from, _]), Some([same, to])] if from == same && to > from && to < valid => to,
+        _ => return Err("a rate without the time it covers".into()),
+    };
+    let hours = (valid - since) as f32 / HOUR_MS as f32;
+    let has_earlier = period[1].is_some();
+    if hours <= 0.0 || [&water, &snow].iter().any(|totals| totals[0].is_none() || totals[1].is_some() != has_earlier) {
+        return Err("a rate with a piece missing".into());
+    }
+    let fell = |totals: &[Option<Vec<f32>>; 2], i: usize| {
+        let [now, before] = [0, 1].map(|t| totals[t].as_ref().map_or(0.0, |values| values[i]));
+        now - before
+    };
+    let code = |i| {
+        let (all, frozen) = (fell(&water, i), fell(&snow, i));
+        let rate = all / hours;
+        if rate < DRY_RATE {
+            return Field::Rate.code(0.0, None);
+        }
+        let ice = falling.as_ref().and_then(|(what, values)| what(values[i]));
+        let kind = ice.unwrap_or(match frozen / all {
+            share if share >= MOSTLY => Kind::Snow,
+            share if share > 1.0 - MOSTLY => Kind::Mix,
+            _ => Kind::Rain,
+        });
+        Field::Rate.code(rate, Some(kind))
+    };
+    Ok(Picture { field: Field::Rate, run, hour, grid, codes: (0..grid.len()).map(code).collect(), bearings: Vec::new() })
 }
 
 /// Where the wind blows from in every cell, turned to true north if it follows the grid.
@@ -168,6 +237,39 @@ mod tests {
         assert!(assemble(Field::Wind, RUN, 6, vec![(Part::East, good())]).is_err(), "half a wind");
         let other = Message { grid: hrrr(), ..message(hrrr(), 6, 6, &[1.0]) };
         assert!(assemble(Field::Radar, RUN, 6, vec![(AS_IS, good()), (Part::Falling(|_| Some(Kind::Rain)), other)]).is_err());
+    }
+
+    #[test]
+    fn a_rate_is_what_fell_since_the_step_before() {
+        let water = |to, values: &[f32]| (AS_IS, message(small(), 0, to, values));
+        let snow = |to, values: &[f32]| (Part::Snow(|v| v), message(small(), 0, to, values));
+        let rate = |parts| assemble(Field::Rate, RUN, 12, parts);
+        let known = |picture: &Picture| -> Vec<_> { picture.codes.iter().map(|c| Field::Rate.read(*c).map(|(v, kind)| ((v * 10.0).round() as i32, kind))).collect() };
+        // Rain, snow, half of each, and less than rounding can tell.
+        let now = || [water(12, &[16.0, 8.0, 9.0, 5.4]), snow(12, &[1.0, 7.0, 4.0, 0.0])];
+        let before = || [water(6, &[10.0, 2.0, 3.0, 5.0]), snow(6, &[1.0, 1.0, 1.0, 0.0])];
+        let picture = rate(now().into_iter().chain(before()).collect()).unwrap();
+        assert_eq!(known(&picture), [Some((10, Some(Kind::Rain))), Some((10, Some(Kind::Snow))), Some((10, Some(Kind::Mix))), Some((0, None))]);
+        // Ice counts only at this hour, and only where something falls.
+        let ice = |to| (Part::Falling(|on| (on > 0.5).then_some(Kind::Mix)), message(small(), to, to, &[1.0]));
+        let icy = rate(now().into_iter().chain(before()).chain([ice(12)]).collect()).unwrap();
+        assert_eq!(known(&icy)[0], Some((10, Some(Kind::Mix))));
+        assert_eq!(known(&icy)[3], Some((0, None)));
+        let past = rate(now().into_iter().chain(before()).chain([ice(6)]).collect()).unwrap();
+        assert_eq!(known(&past), known(&picture));
+        // The first step has none before it.
+        assert_eq!(known(&rate(now().into()).unwrap())[0], Some((13, Some(Kind::Rain))));
+        // A piece missing, or for another time.
+        for drop in 0..4 {
+            let mut parts: Vec<_> = now().into_iter().chain(before()).collect();
+            parts.remove(drop);
+            assert!(rate(parts).is_err(), "without piece {drop}");
+        }
+        assert!(rate(now().into_iter().chain([water(6, &[1.0]), snow(9, &[1.0])]).collect()).is_err());
+        assert!(rate(before().into()).is_err(), "an earlier hour's");
+        // No data stays no data.
+        let gap = rate(vec![water(12, &[f32::NAN]), snow(12, &[f32::NAN])]).unwrap();
+        assert_eq!(known(&gap), [None; 4]);
     }
 
     #[test]

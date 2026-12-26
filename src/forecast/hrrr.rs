@@ -43,7 +43,8 @@ impl Model for Hrrr {
     }
 
     fn fields(&self) -> &'static [Field] {
-        &Field::ALL
+        use Field::*;
+        &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity]
     }
 
     fn runs(&self) -> &'static [u8] {
@@ -87,6 +88,8 @@ impl Model for Hrrr {
         let (total, past_hour) = (Time::Over { from: 0, to: hour, what: "acc" }, Time::Over { from: hour.saturating_sub(1), to: hour, what: "max" });
         let as_is = Part::Value(|value| value);
         let wanted: &[(&str, &str, Time<'_>, Part)] = match field {
+            // Simulated radar shows where rain and snow are in more detail.
+            Field::Rate => return Err("HRRR has simulated radar instead".into()),
             // Each kind is 1 where it falls.
             Field::Radar => &[
                 ("REFC", "entire atmosphere", now, as_is),
