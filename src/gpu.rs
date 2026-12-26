@@ -25,7 +25,7 @@ use crate::State;
 use crate::alerts::Warning;
 use crate::compare::Side;
 use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
-use crate::mosaic::{self, Grid, Mosaic};
+use crate::mosaic::{self, Grid, Mosaic, SHEET_TILES, TILE};
 use crate::palette::{Moment, Product};
 use crate::rainfall;
 use crate::rotation::REACH_M;
@@ -204,17 +204,18 @@ impl Engine {
                 continue;
             }
             let f = sweep.format;
-            let group = self.upload(device, queue, &Product::table_of(sweep.moment), [f.rows, f.gates], &sweep.codes, &sweep.folds);
+            let folds = if sweep.folds.is_empty() { (1, [0].as_slice()) } else { (f.gates, sweep.folds.as_slice()) };
+            let group = self.upload(device, queue, &Product::table_of(sweep.moment), (f.gates, &sweep.codes), (folds.0, TextureFormat::R8Sint, cast_slice(folds.1)));
             self.sweeps.push(SweepTexture { sweep: sweep.clone(), group });
         }
         self.grids.retain(|g| Arc::strong_count(&g.grid) > 1);
         if let Some(grid) = grid.filter(|grid| self.grids.iter().all(|g| !Arc::ptr_eq(&g.grid, grid))) {
-            let group = self.upload(device, queue, &Product::table_of(Moment::Reflectivity), [grid.rows, grid.cols], &grid.codes, &[]);
+            let group = self.upload_grid(device, queue, &Product::table_of(Moment::Reflectivity), grid);
             self.grids.push(GridTexture { grid: grid.clone(), group });
         }
         self.totals.retain(|g| Arc::strong_count(&g.grid) > 1);
         if let Some(grid) = rain.filter(|grid| self.totals.iter().all(|g| !Arc::ptr_eq(&g.grid, grid))) {
-            let group = self.upload(device, queue, &rainfall::table(), [grid.rows, grid.cols], &grid.codes, &[]);
+            let group = self.upload_grid(device, queue, &rainfall::table(), grid);
             self.totals.push(GridTexture { grid: grid.clone(), group });
         }
         if self.shapes.as_ref().is_none_or(|s| !Arc::ptr_eq(&s.of, warnings)) {
@@ -222,9 +223,19 @@ impl Engine {
         }
     }
 
-    /// Bins and what the shader needs to colour them.
-    fn upload(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], [rows, gates]: [usize; 2], codes: &[u8], folds: &[i8]) -> BindGroup {
-        let texture = |label, format, width: usize, height: usize, bytes: &[u8]| -> TextureView {
+    fn upload_grid(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], grid: &Grid) -> BindGroup {
+        self.upload(device, queue, colors, (SHEET_TILES * TILE, &grid.sheet), (grid.cols.div_ceil(TILE), TextureFormat::R16Sint, cast_slice(&grid.index)))
+    }
+
+    /// Bins and what the shader needs to colour them: codes, and their folds or a grid's index, each with its width.
+    fn upload(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], codes: (usize, &[u8]), folds: (usize, TextureFormat, &[u8])) -> BindGroup {
+        let texture = |label, format: TextureFormat, width: usize, bytes: &[u8]| -> TextureView {
+            let row = width * match format {
+                TextureFormat::Rgba8Unorm => 4,
+                TextureFormat::R16Sint => 2,
+                _ => 1,
+            };
+            let height = bytes.len() / row;
             let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
             let descriptor = TextureDescriptor {
                 label: Some(label),
@@ -237,16 +248,13 @@ impl Engine {
                 view_formats: &[],
             };
             let texture = device.create_texture(&descriptor);
-            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((bytes.len() / height) as u32), rows_per_image: None };
+            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: None };
             queue.write_texture(texture.as_image_copy(), bytes, layout, size);
             texture.create_view(&Default::default())
         };
-        let codes = texture("codes", TextureFormat::R8Uint, gates, rows, codes);
-        let colors = texture("colors", TextureFormat::Rgba8Unorm, 256, 1, cast_slice(colors));
-        let folds = match folds {
-            [] => texture("folds", TextureFormat::R8Sint, 1, 1, &[0]),
-            folds => texture("folds", TextureFormat::R8Sint, gates, rows, cast_slice(folds)),
-        };
+        let codes = texture("codes", TextureFormat::R8Uint, codes.0, codes.1);
+        let colors = texture("colors", TextureFormat::Rgba8Unorm, 256, cast_slice(colors));
+        let folds = texture("folds", folds.1, folds.0, folds.2);
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("radar"),
             layout: &self.radar_layout,
@@ -511,9 +519,9 @@ fn pixels_per_cell(scale: f32, grid: &Grid) -> f64 {
     scale as f64 * grid.cell_deg / 360.0
 }
 
-/// The detail of a picture this scale can show.
+/// The detail of a picture this scale can show: all of it, until even cells twice as wide are less than a pixel.
 fn detail(mosaic: &Mosaic, scale: f32) -> &Arc<Grid> {
-    mosaic.full.as_ref().filter(|full| pixels_per_cell(scale, full) > 0.7).unwrap_or(&mosaic.half)
+    if pixels_per_cell(scale, &mosaic.half) < 1.0 { &mosaic.half } else { &mosaic.full }
 }
 
 /// Sets up strokes for the line pipeline.
@@ -803,13 +811,9 @@ impl Compositor<State> for Map {
         let (_, engine) = self.engine.as_mut().expect("made above");
         let state = &f.rt.state;
         let fade = state.national_opacity();
-        // A playing loop keeps to one level of detail, so its last frame doesn't jump out.
         let hidden = state.radar_hidden();
         let rain = state.rainfall.total().map(|t| &t.grid);
-        let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| {
-            let scale = (state.camera.scale() * DENSITY) as f32;
-            if state.is_playing() { m.half.clone() } else { detail(m, scale).clone() }
-        });
+        let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| detail(m, (state.camera.scale() * DENSITY) as f32).clone());
         engine.clouds.prepare(f.device, f.queue, state.clouds(), state.theme);
         engine.forecasts.prepare(f.device, f.queue, Side::BOTH.map(|side| state.forecast_picture(side)));
         engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings);

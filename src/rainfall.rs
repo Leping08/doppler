@@ -250,12 +250,13 @@ impl Total {
         let covered = |p: Point| grid.code_at(p).is_some();
         let (mut dry, mut gaps) = (false, !covered(nw) || !covered(se));
         for row in rows {
-            let codes = &grid.codes[row * grid.cols..][cols.clone()];
-            if codes.iter().any(|&c| c >= FIRST) {
-                return View::Rain;
+            for codes in grid.runs(row, cols.clone()) {
+                if codes.iter().any(|&c| c >= FIRST) {
+                    return View::Rain;
+                }
+                dry = dry || codes.contains(&DRY);
+                gaps = gaps || codes.contains(&NO_DATA);
             }
-            dry = dry || codes.contains(&DRY);
-            gaps = gaps || codes.contains(&NO_DATA);
         }
         match (dry, gaps) {
             (true, false) => View::Dry,
@@ -503,7 +504,7 @@ pub fn example(period: Period, source: Source, center: Point, end_ms: i64) -> To
             _ => code(0.0),
         };
     }
-    Total { period, source, end_ms, grid: Arc::new(Grid { cols, rows, cell_deg: CELL_DEG, codes }) }
+    Total { period, source, end_ms, grid: Arc::new(Grid::pack(cols, CELL_DEG, &codes)) }
 }
 
 #[cfg(test)]
@@ -516,8 +517,7 @@ mod tests {
     use rune::{Key, KeyEvent, Tx};
 
     fn total(period: Period, codes: Vec<u8>, cols: usize) -> Total {
-        let rows = codes.len() / cols;
-        Total { period, source: Source::Gauges, end_ms: now_ms() - HOUR_MS, grid: Arc::new(Grid { cols, rows, cell_deg: 0.01, codes }) }
+        Total { period, source: Source::Gauges, end_ms: now_ms() - HOUR_MS, grid: Arc::new(Grid::pack(cols, 0.01, &codes)) }
     }
 
     #[test]

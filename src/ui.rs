@@ -1144,7 +1144,7 @@ fn beam_m(s: &State, at: geo::Point) -> Option<f64> {
 /// The national reflectivity under the pointer, and the nearest city.
 fn national_probe(s: &State) -> Option<(Option<f32>, &'static str)> {
     let (mosaic, at) = (s.mosaic()?, s.camera.unproject(s.pointer?, s.size));
-    crate::mosaic::covers(at).then(|| (mosaic.half.sample(at), nearest_city(at).name))
+    crate::mosaic::covers(at).then(|| (mosaic.full.sample(at), nearest_city(at).name))
 }
 
 fn nearest_city(at: geo::Point) -> &'static geo::Place {

@@ -126,10 +126,26 @@ fn around(row: i32, rows: i32) -> i32 {
 fn bin_at(row: i32, gate: i32) -> vec2<f32> {
     let rows = i32(view.c.x);
     if gate < 0 || gate >= i32(view.c.y) { return vec2<f32>(0.0); }
+    if view.c.w == 0.0 {
+        if row < 0 || row >= rows { return vec2<f32>(0.0); }
+        return vec2<f32>(f32(cell_code(row, gate)));
+    }
     let at = vec2<i32>(gate, around(row, rows));
     let code = f32(textureLoad(codes, at, 0).r);
     if view.d.z == 0.0 { return vec2<f32>(code); }
     return vec2<f32>(code, code + f32(textureLoad(folds, at, 0).r) * view.d.z);
+}
+
+// A national grid's code. `folds` has an entry for each tile: the one code all of it has, or its place in the sheet of
+// tiles, which is `codes`. As `mosaic.rs` packs them.
+fn cell_code(row: i32, col: i32) -> u32 {
+    let entry = textureLoad(folds, vec2<i32>(col >> 5u, row >> 5u), 0).r;
+    if entry < 256 { return u32(entry); }
+    return textureLoad(codes, in_sheet(entry - 256, row, col), 0).r;
+}
+
+fn in_sheet(place: i32, row: i32, col: i32) -> vec2<i32> {
+    return vec2<i32>((place & 127) * 32 + (col & 31), (place >> 7u) * 32 + (row & 31));
 }
 
 // The storm's motion along a bearing in turns, in colour steps.
@@ -178,9 +194,16 @@ fn folds_at(at: vec2<i32>) -> vec4<f32> {
 // Four bins along a row: their raw codes, then those with their folds undone.
 fn four_at(row: i32, gate: i32) -> mat2x4<f32> {
     let rows = i32(view.c.x);
-    // At the ends of a row they come one by one.
-    if gate < 0 || gate + 3 >= i32(view.c.y) {
+    let packed = view.c.w == 0.0;
+    // At the ends of a row, and where a packed grid's tiles meet, they come one by one.
+    if gate < 0 || gate + 3 >= i32(view.c.y) || packed && ((gate & 31) > 28 || row < 0 || row >= rows) {
         return transpose(mat4x2<f32>(bin_at(row, gate), bin_at(row, gate + 1), bin_at(row, gate + 2), bin_at(row, gate + 3)));
+    }
+    if packed {
+        let entry = textureLoad(folds, vec2<i32>(gate >> 5u, row >> 5u), 0).r;
+        if entry < 256 { return mat2x4<f32>(vec4<f32>(f32(entry)), vec4<f32>(f32(entry))); }
+        let raw = codes_at(in_sheet(entry - 256, row, gate));
+        return mat2x4<f32>(raw, raw);
     }
     let at = vec2<i32>(gate, around(row, rows));
     let raw = codes_at(at);
@@ -285,7 +308,8 @@ fn radar_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
 
 // ---- the national picture: the radar pass with a latitude-longitude grid
 // a, c.xy, d.zw, e: as for a radar. b: the vertices' origin, then the grid's north-west corner, as
-// longitude and latitude in degrees. c.z: a cell in degrees. d.x: cells per pixel.
+// longitude and latitude in degrees. c.z: a cell in degrees. c.w: 0, which says the bins are packed. d.x: cells per
+// pixel.
 
 // The row and column at a pixel, counted from the first cell's centre.
 fn cell_at(px: vec2<f32>) -> vec2<f32> {
@@ -337,7 +361,7 @@ fn rainfall_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn rainfall_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let cell = cell_at(at.xy);
     let near = vec2<i32>(round(cell));
-    if !in_grid(cell) || textureLoad(codes, near.yx, 0).r == 0u {
+    if !in_grid(cell) || cell_code(near.x, near.y) == 0u {
         let from_centre = at.xy - view.slot.xy - view.slot.zw * 0.5;
         let across = abs(fract((from_centre.x + from_centre.y + view.d.z) / view.d.y) - 0.5) * view.d.y / sqrt(2.0);
         let stripe = clamp(view.d.y * 0.07 + 0.5 - across, 0.0, 1.0);
