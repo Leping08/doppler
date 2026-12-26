@@ -74,6 +74,11 @@ impl Client {
         Self { patient: true, ..Self::new() }
     }
 
+    /// One just like it with no connections open yet.
+    pub fn renewed(&self) -> Self {
+        Self { patient: self.patient, ..Self::new() }
+    }
+
     /// Waits while more pressing requests are under way, though never for long: on a slow connection
     /// there may always be one.
     fn turn(&self) -> Turn {

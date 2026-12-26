@@ -92,7 +92,16 @@ pub struct Connection {
 
 impl Connection {
     pub fn new() -> Self {
-        Self { client: Client::new(), watch: Watch::new(), failures: 0 }
+        Self::over(Client::new())
+    }
+
+    /// One that lets every other feed's requests go first.
+    pub fn patient() -> Self {
+        Self::over(Client::patient())
+    }
+
+    fn over(client: Client) -> Self {
+        Self { client, watch: Watch::new(), failures: 0 }
     }
 
     pub fn worked(&mut self) {
@@ -107,7 +116,7 @@ impl Connection {
 
     /// Connections opened before a sleep are dead, but would look young.
     pub fn reconnect(&mut self) {
-        (self.client, self.failures) = (Client::new(), 0);
+        (self.client, self.failures) = (self.client.renewed(), 0);
     }
 
     /// Waits as [`wait`] does, or with no time until there's an ask, then takes every ask at hand. It has already

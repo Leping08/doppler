@@ -22,8 +22,8 @@ use rune::AppHandle;
 use crate::State;
 use crate::feed::parallel;
 use crate::geo::{Camera, Point};
-use crate::net::{Client, Result};
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::net::Result;
+use crate::recovery::{Connection, Woke, now_ms};
 
 use goes::{Bird, Entry, Look, Sector, Squares, StormBox, Window};
 use kind::{DARK, Kind, NO_DATA, Scale};
@@ -590,7 +590,7 @@ pub fn start(app: &AppHandle<State>) {
 
 /// What the feed's thread keeps between requests.
 struct Shelf {
-    client: Client,
+    connection: Connection,
     told: Arc<AtomicU64>,
     showing: Arc<AtomicI64>,
     /// An hour's files, by where they were listed, when that was, and whether the hour was over.
@@ -636,14 +636,14 @@ impl Part {
 }
 
 fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), publish: impl Fn(Update)) {
-    let mut shelf = Shelf { client: Client::patient(), told, showing, files: HashMap::new(), listed: HashMap::new(), squares: Squares::default(), looked: None, held: Vec::new(), bad: Vec::new(), lost: None };
-    let (mut watch, mut failures, mut ask) = (Watch::new(), 0, Ask::Off);
+    let mut shelf = Shelf { connection: Connection::patient(), told, showing, files: HashMap::new(), listed: HashMap::new(), squares: Squares::default(), looked: None, held: Vec::new(), bad: Vec::new(), lost: None };
+    let mut ask = Ask::Off;
     loop {
         let mut pause = POLL;
         if let Ask::Show(want) = &ask {
             match shelf.fetch(want) {
                 Ok(done) => {
-                    failures = 0;
+                    shelf.connection.worked();
                     publish(Update::Pictures(shelf.held.clone(), done.then(|| want.clone())));
                     if !done {
                         pause = Duration::ZERO;
@@ -660,20 +660,22 @@ fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), 
                 Err(error) => {
                     eprintln!("satellite: {error}");
                     publish(Update::Offline);
-                    failures += 1;
-                    pause = retry_after(failures);
+                    pause = shelf.connection.failed();
                 }
             }
         }
-        match wait(asks, &mut watch, pause) {
-            Woke::Asked(first) => {
-                for next in std::iter::once(first).chain(asks.try_iter()) {
-                    if next == Ask::Again { shelf.reconnect() } else { ask = next }
+        match shelf.connection.wait(asks, pause) {
+            Woke::Asked(asked) => {
+                for next in asked {
+                    if next == Ask::Again {
+                        shelf.connection.reconnect();
+                        shelf.look_again();
+                    } else {
+                        ask = next;
+                    }
                 }
-                failures = 0;
             }
-            // Connections opened before the sleep are dead, but would look young.
-            Woke::Slept => shelf.reconnect(),
+            Woke::Slept => shelf.look_again(),
             Woke::Due => {}
             Woke::Quit => return,
         }
@@ -686,8 +688,9 @@ fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), 
 }
 
 impl Shelf {
-    fn reconnect(&mut self) {
-        (self.client, self.lost) = (Client::patient(), None);
+    /// Lists everything that may have changed afresh, and tries the satellites' files first.
+    fn look_again(&mut self) {
+        self.lost = None;
         self.listed.clear();
         self.files.retain(|_, listed| listed.1);
     }
@@ -700,7 +703,7 @@ impl Shelf {
         self.looked = Some(Instant::now());
         let birds: Vec<Bird> = Bird::ALL.into_iter().filter(|b| want.plan.windows.iter().any(|w| w.bird == *b)).collect();
         // Without them there are still the usual pictures.
-        Some(goes::storm_boxes(&self.client, &birds, now_ms()).unwrap_or_else(|error| {
+        Some(goes::storm_boxes(&self.connection.client, &birds, now_ms()).unwrap_or_else(|error| {
             eprintln!("satellite boxes: {error}");
             Vec::new()
         }))
@@ -809,7 +812,7 @@ impl Shelf {
             let mut all = Vec::new();
             for &feed in nowcoast::feeds(kind) {
                 if self.listed.get(&feed).is_none_or(|(at, _)| at.elapsed() >= POLL) {
-                    let times = nowcoast::list(&self.client, feed)?;
+                    let times = nowcoast::list(&self.connection.client, feed)?;
                     self.listed.insert(feed, (Instant::now(), times));
                     self.bad.retain(|b| b.0 != origin);
                 }
@@ -848,7 +851,7 @@ impl Shelf {
         }
         let stale: Vec<_> = stale.into_iter().collect();
         for some in stale.chunks(AT_ONCE) {
-            let lists = parallel(some, |(_, url)| goes::entries(&String::from_utf8(self.client.answer(url, MOST_LISTING_BYTES)?.1)?));
+            let lists = parallel(some, |(_, url)| goes::entries(&String::from_utf8(self.connection.client.answer(url, MOST_LISTING_BYTES)?.1)?));
             for ((hour, url), list) in some.iter().zip(lists) {
                 self.files.insert(url.clone(), (Instant::now(), now_ms() > hour + HOUR_MS + LATE_MS, list?));
             }
@@ -865,7 +868,7 @@ impl Shelf {
                 for (&feed, times) in nowcoast::feeds(plan.kind).iter().zip(times) {
                     // Those that go together are taken a few minutes apart at most.
                     let near = times.iter().copied().min_by_key(|t| (t - ms).abs()).filter(|t| (t - ms).abs() <= LATER_MS).ok_or("a part of the picture is missing")?;
-                    sheets.push(nowcoast::fetch(&self.client, frame, feed, near, sheets.is_empty())?);
+                    sheets.push(nowcoast::fetch(&self.connection.client, frame, feed, near, sheets.is_empty())?);
                 }
                 Origin::NowCoast
             }
@@ -873,7 +876,7 @@ impl Shelf {
                 for window in &plan.windows {
                     let Some(scan) = parts.iter().find(|p| p.window == *window).and_then(|p| p.scan(ms, rough)) else { continue };
                     let window = if rough { window.at_grain(goes::COARSE) } else { *window };
-                    let Some(more) = goes::fetch(&self.client, &scan, window, plan.kind, &self.squares, wanted)? else { return Ok(None) };
+                    let Some(more) = goes::fetch(&self.connection.client, &scan, window, plan.kind, &self.squares, wanted)? else { return Ok(None) };
                     sheets.extend(more);
                 }
                 Origin::Files
