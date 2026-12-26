@@ -1,14 +1,14 @@
 //! Places the user has saved, such as home or a school, kept between launches.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 
 use crate::alerts::Warning;
 use crate::geo::{self, Camera, Point};
-use crate::{Link, State, ui};
+use crate::{Link, State, files, ui};
 
 /// Long enough for "Grandma and Grandpa's house", short enough for a map and a notification.
 pub const NAME_MAX: usize = 30;
@@ -69,7 +69,7 @@ pub fn load(file: &Path) -> (Vec<Place>, bool) {
 }
 
 pub fn store(file: &Path, places: &[Place], unreadable: bool) -> io::Result<()> {
-    replace(file, &to_json(places), unreadable)
+    files::replace(file, &to_json(places), unreadable)
 }
 
 /// Whether two are the same place, even if only one has had its zones looked up.
@@ -91,26 +91,6 @@ pub fn catch_up(file: &Path, saved: &[Place], ours: &[Place]) -> (Vec<Place>, bo
     let kept = ours.iter().filter(|p| among(&theirs, p) || !among(saved, p));
     let gained = theirs.iter().filter(|p| !among(saved, p) && !among(ours, p));
     (kept.chain(gained).cloned().collect(), false)
-}
-
-/// Saves a file, first keeping a copy of the one there if it couldn't be read. Failing to keep the
-/// copy leaves that file alone.
-pub fn replace(file: &Path, json: &str, unreadable: bool) -> io::Result<()> {
-    file.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-    if unreadable {
-        std::fs::copy(file, spare(file))?;
-    }
-    // Moved into place whole, so quitting halfway can't damage it.
-    let whole = file.with_extension(format!("json.new-{}", std::process::id()));
-    std::fs::write(&whole, json)?;
-    std::fs::rename(&whole, file).inspect_err(|_| drop(std::fs::remove_file(&whole)))
-}
-
-/// A name beside `file` that nothing has yet.
-fn spare(file: &Path) -> PathBuf {
-    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-    let name = |i: u32| file.with_file_name(if i == 1 { format!("{stem}-unreadable.json") } else { format!("{stem}-unreadable-{i}.json") });
-    (1..).map(name).find(|f| !f.exists()).expect("some number is free")
 }
 
 /// What the warnings say about a place.
@@ -273,6 +253,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// An empty folder of the test's own.
     fn folder(name: &str) -> PathBuf {

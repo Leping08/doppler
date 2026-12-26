@@ -10,6 +10,7 @@ mod command;
 mod compare;
 mod dealias;
 mod feed;
+mod files;
 mod forecast;
 mod geo;
 mod gpu;
@@ -1449,7 +1450,7 @@ impl State {
 const PLACES_FILE: &str = "places.json";
 
 fn file(name: &str) -> Option<PathBuf> {
-    Some(prefs::folder()?.join(name))
+    Some(files::folder()?.join(name))
 }
 
 fn start_feeds(app: AppHandle<State>) {

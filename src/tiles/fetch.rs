@@ -103,7 +103,7 @@ pub(super) fn start(publish: impl Fn(Heard) + Clone + Send + 'static) -> Feed {
         order: Mutex::new(Order { online: true, ..Order::default() }),
         changed: Condvar::new(),
         client: Mutex::new(Client::patient()),
-        cache: Cache::new(crate::prefs::cache_folder().map(|f| f.join("map"))),
+        cache: Cache::new(crate::files::cache().map(|f| f.join("map"))),
         addresses: Default::default(),
     });
     for source in Source::ALL {

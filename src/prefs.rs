@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rune::{Cx, Tx};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use crate::layers::Layers;
 use crate::palette::Product;
 use crate::theme::Appearance;
 use crate::units::Units;
-use crate::{LOWEST_TILT, State, forecast, places, ui};
+use crate::{LOWEST_TILT, State, files, forecast, ui};
 
 const FILE: &str = "settings.json";
 /// Where versions up to 0.2 kept the radar and the look.
@@ -154,34 +154,6 @@ fn old(folder: &Path) -> Prefs {
     }
 }
 
-/// Where the app keeps its files. Tests have nowhere, and nor does a snapshot unless it's been given
-/// a home of its own, so neither can see or change what the user has saved.
-pub fn folder() -> Option<PathBuf> {
-    own(rune::dirs::AppDirs::new("doppler")?.data())
-}
-
-/// Where it keeps what it can fetch again.
-pub fn cache_folder() -> Option<PathBuf> {
-    own(rune::dirs::AppDirs::new("doppler")?.cache())
-}
-
-fn own(folder: &Path) -> Option<PathBuf> {
-    let users = || home().is_none_or(|home| folder.starts_with(home.join("Library")));
-    (!cfg!(test) && !(rune::is_headless() && users())).then(|| folder.to_path_buf())
-}
-
-/// The user's home folder, whatever `HOME` says.
-#[cfg(target_os = "macos")]
-fn home() -> Option<PathBuf> {
-    use objc2_foundation::{NSHomeDirectoryForUser, NSUserName};
-    Some(NSHomeDirectoryForUser(Some(&NSUserName()))?.to_string().into())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn home() -> Option<PathBuf> {
-    None
-}
-
 /// The settings as last saved, and what stands in the way of saving them again.
 pub struct Kept {
     pub saved: Prefs,
@@ -194,7 +166,7 @@ pub struct Kept {
 
 impl Kept {
     pub fn load() -> Self {
-        let (saved, unreadable) = folder().map(|f| load(&f)).unwrap_or_default();
+        let (saved, unreadable) = files::folder().map(|f| load(&f)).unwrap_or_default();
         Self { saved, changing: None, unreadable, failed: false }
     }
 
@@ -255,7 +227,7 @@ impl State {
         if now == self.kept.saved && !self.kept.failed {
             return;
         }
-        let stored = folder().map(|f| f.join(FILE)).map(|f| places::replace(&f, &to_json(&now, std::fs::read_to_string(&f).ok()), self.kept.unreadable));
+        let stored = files::folder().map(|f| f.join(FILE)).map(|f| files::replace(&f, &to_json(&now, std::fs::read_to_string(&f).ok()), self.kept.unreadable));
         // A failure waits for the next change, or for quitting, before trying again.
         self.kept.saved = now;
         if let Some(Ok(())) = stored {
@@ -314,6 +286,7 @@ mod tests {
     use crate::theme::Theme;
     use crate::units::{Distance, Temperature, Wind};
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
+    use std::path::PathBuf;
 
     fn temporary(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("doppler-settings-{name}-{}", std::process::id()));
@@ -342,7 +315,7 @@ mod tests {
         let folder = temporary("round");
         assert_eq!(load(&folder), (Prefs::default(), false), "a first launch");
         let file = folder.join(FILE);
-        places::replace(&file, &serde_json::to_string(&changed()).unwrap(), false).unwrap();
+        files::replace(&file, &serde_json::to_string(&changed()).unwrap(), false).unwrap();
         assert_eq!(load(&folder), (changed(), false));
         std::fs::remove_dir_all(folder).ok();
     }
@@ -382,7 +355,7 @@ mod tests {
         for (i, damage) in ["", "{\"smooth\": fal", "[]", "null"].into_iter().enumerate() {
             std::fs::write(&file, damage).unwrap();
             assert_eq!(load(&folder), (Prefs::default(), true), "from {damage:?}");
-            places::replace(&file, &serde_json::to_string(&changed()).unwrap(), true).unwrap();
+            files::replace(&file, &serde_json::to_string(&changed()).unwrap(), true).unwrap();
             let kept = folder.join(if i == 0 { "settings-unreadable.json".into() } else { format!("settings-unreadable-{}.json", i + 1) });
             assert_eq!(std::fs::read_to_string(kept).unwrap(), damage);
             assert_eq!(load(&folder), (changed(), false));

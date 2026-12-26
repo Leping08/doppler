@@ -166,7 +166,8 @@ left.
 - `location.rs` asks macOS where you are, only when you choose to go there.
 - `command.rs` lists everything you can do, with its name and key, and `menu.rs` builds the menu bar from
   it.
-- `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement.
+- `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement. `files.rs` saves
+  both your settings and your places without losing a file it couldn't read.
 - `names.rs` holds county names and interstate shields.
 - `ui.rs` lays out the controls and city names, and `ui/` the panels and cards.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
