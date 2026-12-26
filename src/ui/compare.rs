@@ -3,7 +3,7 @@
 
 use super::*;
 
-const HEADER_W: f32 = LEGEND_W + 20.0;
+pub const HEADER_W: f32 = LEGEND_W + 20.0;
 /// Where a half's header is in it, as left, top, right and bottom.
 pub const HEADER: [f32; 4] = [MARGIN, 54.0, MARGIN + HEADER_W, 134.0];
 
@@ -25,8 +25,9 @@ pub fn maps(s: &State) -> El {
             .clip_rounded(0.0)
             .frame_motion(Anim::INSTANT)
             .transition(Transition::none())
+            .children(s.forecast.on.then(|| forecast::shade(s, side)))
             .child(crosshair(s, side))
-            .child(header(s, side))
+            .child(if s.forecast.on { forecast::header(s, side) } else { header(s, side) })
     };
     let line = el().w_full().h_full().fill(s.theme.tint(0.3));
     let divider = el().key("divider").absolute(left + w - 1.0, 0.0).w(2.0).h_full().fill(s.theme.surface()).inert().child(line);
@@ -35,6 +36,9 @@ pub fn maps(s: &State) -> El {
 
 /// What a half is called aloud.
 pub fn name(s: &State, side: Side) -> String {
+    if s.forecast.on {
+        return forecast::name(s, side);
+    }
     format!("{} half, {}", side.pick("Left", "Right"), s.product_in(side).name())
 }
 

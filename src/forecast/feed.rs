@@ -49,6 +49,8 @@ pub struct Listed {
 pub enum Update {
     /// Every run of a model worth showing, newest first.
     Runs(usize, Vec<Listed>),
+    /// Both models' runs have been looked through for those that started together.
+    Matched([usize; 2]),
     /// A model's servers can't be reached. The feed keeps trying.
     Offline(usize),
     Got(Frame, Arc<Picture>),
@@ -63,17 +65,23 @@ struct Plan {
     wanted: Vec<Frame>,
     /// Being fetched, or on their way to the map.
     under_way: Vec<Frame>,
-    /// Failures in a row, and when to try again after the last.
-    failures: u32,
-    resume: Option<Instant>,
+    /// For each model, its failures in a row and when to try again after the last. One's servers never hold up another's.
+    trouble: [Trouble; MODELS.len()],
     /// Grows when connections made before are dead.
     renewed: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Trouble {
+    failures: u32,
+    resume: Option<Instant>,
+}
+
 impl Plan {
-    /// The most wanted frame that nobody is fetching.
-    fn next(&self) -> Option<Frame> {
-        self.wanted.iter().find(|frame| !self.under_way.contains(frame)).copied()
+    /// The frames that nobody is fetching, most wanted first, each with how long its servers need to be left alone.
+    fn waiting(&self) -> impl Iterator<Item = (Frame, Duration)> {
+        let pause = |frame: &Frame| self.trouble[frame.model].resume.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
+        self.wanted.iter().filter(|frame| !self.under_way.contains(frame)).map(move |frame| (*frame, pause(frame)))
     }
 }
 
@@ -82,7 +90,7 @@ struct Shared {
     plan: Mutex<Plan>,
     changed: Condvar,
     contents: Contents,
-    totals: Mutex<Totals>,
+    totals: [Mutex<Totals>; MODELS.len()],
 }
 
 impl Shared {
@@ -94,15 +102,16 @@ impl Shared {
     fn take(&self) -> (Frame, u32) {
         let mut plan = self.plan();
         loop {
-            let pause = plan.resume.map(|at| at.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero());
-            match (plan.next(), pause) {
-                (Some(frame), None) => {
-                    plan.under_way.push(frame);
-                    return (frame, plan.renewed);
-                }
-                (Some(_), Some(left)) => plan = self.changed.wait_timeout(plan, left).unwrap_or_else(|e| e.into_inner()).0,
-                (None, _) => plan = self.changed.wait(plan).unwrap_or_else(|e| e.into_inner()),
+            let ready = plan.waiting().find(|(_, pause)| pause.is_zero());
+            if let Some((frame, _)) = ready {
+                plan.under_way.push(frame);
+                return (frame, plan.renewed);
             }
+            let soonest = plan.waiting().map(|(_, pause)| pause).min();
+            plan = match soonest {
+                Some(pause) => self.changed.wait_timeout(plan, pause).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.changed.wait(plan).unwrap_or_else(|e| e.into_inner()),
+            };
         }
     }
 
@@ -115,32 +124,31 @@ impl Shared {
         self.changed.notify_all();
     }
 
-    fn succeeded(&self) {
-        let mut plan = self.plan();
-        (plan.failures, plan.resume) = (0, None);
+    fn succeeded(&self, model: usize) {
+        self.plan().trouble[model] = Trouble::default();
     }
 
-    fn failed(&self) {
-        let mut plan = self.plan();
+    fn failed(&self, model: usize) {
+        let trouble = &mut self.plan().trouble[model];
         // Those fetched at the same time fail together, which counts once.
-        if plan.resume.is_none_or(|at| at <= Instant::now()) {
-            plan.failures += 1;
-            plan.resume = Some(Instant::now() + retry_after(plan.failures));
+        if trouble.resume.is_none_or(|at| at <= Instant::now()) {
+            trouble.failures += 1;
+            trouble.resume = Some(Instant::now() + retry_after(trouble.failures));
         }
     }
 
     /// Tries now, on fresh connections.
     fn renew(&self) {
         let mut plan = self.plan();
-        (plan.failures, plan.resume) = (0, None);
+        plan.trouble = Default::default();
         plan.renewed += 1;
         self.changed.notify_all();
     }
 }
 
 enum Ask {
-    /// Keep up with a model's runs, or with none.
-    Follow(Option<usize>),
+    /// Keep up with a model's runs, two models' or none.
+    Follow(Vec<usize>),
     Again,
 }
 
@@ -151,15 +159,15 @@ pub struct Feed {
 }
 
 impl Feed {
-    pub fn follow(&self, model: Option<usize>) {
-        self.asks.send(Ask::Follow(model)).ok();
+    pub fn follow(&self, models: Vec<usize>) {
+        self.asks.send(Ask::Follow(models)).ok();
     }
 
     /// Fetches these, most wanted first, and drops whatever else was under way.
     pub fn want(&self, frames: Vec<Frame>) {
         // Nothing is on show, so nothing is worth keeping. A total being added up is dropped by the next call.
-        if let Some(mut totals) = frames.is_empty().then(|| self.shared.totals.try_lock().ok()).flatten() {
-            totals.0.clear();
+        if frames.is_empty() {
+            self.shared.totals.iter().filter_map(|totals| totals.try_lock().ok()).for_each(|mut totals| totals.0.clear());
         }
         self.shared.plan().wanted = frames;
         self.shared.changed.notify_all();
@@ -268,18 +276,20 @@ pub fn is_late(model: &dyn Model, newest: Run, now_ms: i64) -> bool {
 }
 
 /// Finds the runs worth showing: the newest, those that cover hours it doesn't yet, and always one more to fall back on.
-/// `known` holds those found before. Says how long until it's worth looking again.
-fn look(model: &dyn Model, known: &mut Vec<Listed>, now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<u16>>, mut tell: impl FnMut(&[Listed])) -> Result<Duration> {
+/// `known` holds those found before, and `also` more that are wanted if they're there. Says how long until it's worth looking
+/// again.
+fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<u16>>, mut tell: impl FnMut(&[Listed])) -> Result<Duration> {
     const FURTHEST: usize = 16;
     const MOST_ASKED: usize = 8;
     let first_time = known.is_empty();
     let (mut found, mut asked, mut waiting): (Vec<Listed>, usize, bool) = (Vec::new(), 0, false);
-    for run in started(model, now_ms).take(FURTHEST) {
+    let near = started(model, now_ms).enumerate().take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also <= run));
+    for run in near.filter(|(i, run)| *i < FURTHEST || also.contains(run)).map(|(_, run)| run) {
         let hours = model.hours(run);
         let covered = |hour: &u16| found.iter().any(|l| l.hours.iter().any(|h| l.run.at(*h) == run.at(*hour)));
         let ahead = hours.iter().filter(|hour| run.at(**hour) > now_ms);
         // Nothing of a run is out this soon.
-        if (now_ms - run.ms) / 60_000 < model.ready_minutes(run) / 3 || if found.len() < 2 { ahead.count() == 0 } else { ahead.filter(|hour| !covered(hour)).count() == 0 } {
+        if (now_ms - run.ms) / 60_000 < model.ready_minutes(run) / 3 || if found.len() < 2 || also.contains(&run) { ahead.count() == 0 } else { ahead.filter(|hour| !covered(hour)).count() == 0 } {
             continue;
         }
         let whole = known.iter().find(|l| l.run == run && l.hours.len() == hours.len());
@@ -312,45 +322,68 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, now_ms: i64, mut list: impl 
 
 fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update)) {
     const IDLE: Duration = Duration::from_secs(3600);
-    let (mut client, mut watch, mut failures) = (Client::patient(), Watch::new(), 0);
-    let mut following: Option<usize> = None;
+    let (mut client, mut watch) = (Client::patient(), Watch::new());
+    let mut following: Vec<usize> = Vec::new();
     let mut known: Vec<Vec<Listed>> = vec![Vec::new(); MODELS.len()];
-    // When it's worth looking at each model again.
+    // The runs of the model beside it that each was last looked through for.
+    let mut sought: Vec<Vec<Run>> = vec![Vec::new(); MODELS.len()];
+    // When it's worth looking at each model again, and its failures in a row.
     let mut due: Vec<Option<Instant>> = vec![None; MODELS.len()];
+    let mut failures = vec![0; MODELS.len()];
+    let mut matched = false;
     loop {
-        let mut pause = IDLE;
-        if let Some(id) = following {
+        // The first of a pair takes another turn, once it's known when the second's runs started.
+        let turns: Vec<usize> = following.iter().chain(following.get(1).and(following.first())).copied().collect();
+        for id in turns {
             let model = MODELS[id];
-            pause = match due[id].map(|at| at.saturating_duration_since(Instant::now())).filter(|left| !left.is_zero()) {
-                Some(left) => left,
-                None => {
-                    let list = |run| {
-                        from_hosts(id, |host| {
-                            let first = address(host, &model.listing(run));
-                            Ok(pages(&first, |url| client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).filter_map(|key| model.listed(run, key)).collect())
-                        })
-                    };
-                    match look(model, &mut known[id], now_ms(), list, |found| publish(Update::Runs(id, found.to_vec()))) {
-                        Ok(pause) => {
-                            failures = 0;
-                            due[id] = Some(Instant::now() + pause);
-                            pause
-                        }
-                        Err(error) => {
-                            eprintln!("forecast: {} runs: {error}", model.name());
-                            failures += 1;
-                            publish(Update::Offline(id));
-                            retry_after(failures)
-                        }
-                    }
+            let started: Vec<Run> = following.iter().filter(|other| **other != id).flat_map(|other| &known[*other]).map(|listed| listed.run).filter(|run| model.runs().contains(&run.hour())).collect();
+            let more = started.iter().any(|run| !sought[id].contains(run) && !known[id].iter().any(|listed| listed.run == *run));
+            // One that can't be reached is still left alone for a while.
+            if due[id].is_some_and(|at| at > Instant::now()) && (!more || failures[id] > 0) {
+                continue;
+            }
+            let list = |run| {
+                from_hosts(id, |host| {
+                    let first = address(host, &model.listing(run));
+                    Ok(pages(&first, |url| client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).filter_map(|key| model.listed(run, key)).collect())
+                })
+            };
+            let pause = match look(model, &mut known[id], &started, now_ms(), list, |found| publish(Update::Runs(id, found.to_vec()))) {
+                Ok(pause) => {
+                    (failures[id], sought[id]) = (0, started);
+                    pause
+                }
+                Err(error) => {
+                    eprintln!("forecast: {} runs: {error}", model.name());
+                    failures[id] += 1;
+                    publish(Update::Offline(id));
+                    retry_after(failures[id])
                 }
             };
+            due[id] = Some(Instant::now() + pause);
         }
+        if let ([a, b], false) = (&following[..], matched)
+            && failures[*a] == 0
+            && failures[*b] == 0
+        {
+            matched = true;
+            publish(Update::Matched([*a, *b]));
+        }
+        let pause = following.iter().filter_map(|id| due[*id]).map(|at| at.saturating_duration_since(Instant::now())).min().unwrap_or(IDLE);
         match wait(asks, &mut watch, pause) {
-            Woke::Asked(Ask::Follow(model)) => (following, failures) = (model, 0),
+            Woke::Asked(Ask::Follow(models)) => {
+                // Worth a try right away, whatever happened before.
+                for id in models.iter().filter(|id| !following.contains(id)) {
+                    if std::mem::take(&mut failures[*id]) > 0 {
+                        due[*id] = None;
+                    }
+                }
+                (following, matched) = (models, false);
+            }
             // Connections opened before a sleep are dead, but would look young.
             again @ (Woke::Asked(Ask::Again) | Woke::Slept) => {
-                (client, failures) = (Client::patient(), 0);
+                client = Client::patient();
+                failures.fill(0);
                 due.fill(None);
                 if matches!(again, Woke::Slept) {
                     shared.renew();
@@ -404,14 +437,14 @@ fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
         match fetch(&client, shared, &frame) {
             // These stay under way until the map has heard, or it might ask for them again.
             Ok(Some(picture)) => {
-                shared.succeeded();
+                shared.succeeded(frame.model);
                 publish(Update::Got(frame, Arc::new(picture)));
             }
             Ok(None) => shared.finish(&frame),
             Err(error) => {
                 eprintln!("forecast: {} {:?} hour {}: {error}", MODELS[frame.model].name(), frame.field, frame.hour);
                 if is_passing(&*error) {
-                    shared.failed();
+                    shared.failed(frame.model);
                     shared.finish(&frame);
                     publish(Update::Offline(frame.model));
                 } else {
@@ -442,7 +475,7 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
                 read(pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
             },
         };
-        let Some(pieces) = files.gather(frame, &shared.totals)? else { return Ok(None) };
+        let Some(pieces) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
         assemble(field, run, hour, pieces).map(Some)
     })
 }
@@ -482,6 +515,10 @@ impl Files<'_> {
 
     /// A total from the parts that make it up, kept so that the hours after it only need what fell since.
     fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: u16, totals: &mut Totals) -> Result<Option<Read>> {
+        // The hours after it, fetched first, may have needed it.
+        if let Some(sum) = totals.get(frame) {
+            return Ok(Some(vec![(Part::Value(|value| value), sum)]));
+        }
         let (mut parts, mut next, mut sum) = (vec![(frame.hour, last)], Some(before), None);
         while let Some(hour) = next {
             sum = totals.get(&Frame { hour, ..*frame });
@@ -653,7 +690,7 @@ mod tests {
             asked.set(asked.get() + 1);
             Ok(hrrr.hours(run).into_iter().take(out(run)).collect())
         };
-        let pause = look(hrrr, known, now_ms, list, |found| *told.borrow_mut() = found.to_vec()).unwrap();
+        let pause = look(hrrr, known, &[], now_ms, list, |found| *told.borrow_mut() = found.to_vec()).unwrap();
         (told.into_inner(), pause, asked.get())
     }
 
@@ -682,10 +719,24 @@ mod tests {
         let mut told = Vec::new();
         // The run of 12Z is out to 30 hours, that of 06Z ends after six days, and that of 00Z goes on to fifteen.
         let list = |r: Run| Ok(euro.hours(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
-        let pause = look(euro, &mut Vec::new(), now, list, |found| told = found.to_vec()).unwrap();
+        let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
         assert_eq!(told.iter().map(|l| (l.run, *l.hours.last().unwrap())).collect::<Vec<_>>(), [(run(12), 30), (run(6), 144), (run(0), 360)]);
         assert_eq!(pause, LOOK, "the rest is on its way");
         assert!(!is_late(euro, run(12), now));
+    }
+
+    #[test]
+    fn a_run_that_started_with_another_models_is_found_however_far_back() {
+        let (hrrr, now) = (MODELS[model("hrrr")], run(23).ms);
+        let listed = |also: &[Run]| {
+            let mut told = Vec::new();
+            look(hrrr, &mut Vec::new(), also, now, |r| Ok(hrrr.hours(r)), |found| told = found.iter().map(|l| l.run).collect()).unwrap();
+            told
+        };
+        assert!(!listed(&[]).contains(&run(6)));
+        let with = listed(&[run(6), run(-40)]);
+        assert!(with.contains(&run(6)) && !with.contains(&run(-40)), "one that's over is no use");
+        assert!(with.is_sorted_by(|a, b| a > b));
     }
 
     #[test]
@@ -696,7 +747,7 @@ mod tests {
         let (runs, pause, asked) = found(&mut Vec::new(), now, |_| 0);
         assert!(runs.is_empty() && pause == LOOK && asked <= 8, "asked {asked} times");
         let hrrr = MODELS[model("hrrr")];
-        assert!(look(hrrr, &mut Vec::new(), now, |_| Err("no answer".into()), |_| panic!("there's nothing to tell")).is_err());
+        assert!(look(hrrr, &mut Vec::new(), &[], now, |_| Err("no answer".into()), |_| panic!("there's nothing to tell")).is_err());
     }
 
     #[test]
@@ -732,16 +783,20 @@ mod tests {
         shared.plan().wanted = vec![b, a];
         assert_eq!(shared.take().0, b);
         assert_eq!(shared.take().0, a);
-        assert!(shared.plan().next().is_none(), "both are under way");
+        assert_eq!(shared.plan().waiting().count(), 0, "both are under way");
         shared.plan().wanted = vec![c, a];
         assert!(!shared.wants(&b) && shared.wants(&a), "it can stop fetching the first");
         shared.finish(&b);
         assert_eq!(shared.take().0, c);
-        shared.failed();
-        shared.failed();
-        assert_eq!(shared.plan().failures, 1, "failures at the same time count once");
+        shared.failed(0);
+        shared.failed(0);
+        assert_eq!(shared.plan().trouble[0].failures, 1, "failures at the same time count once");
+        // Another model's servers are none the worse for it.
+        let other = Frame { model: 1, ..a };
+        shared.plan().wanted = vec![b, other];
+        assert_eq!(shared.take().0, other);
         shared.renew();
-        assert!(shared.plan().resume.is_none());
+        assert_eq!(shared.take().0, b);
     }
 
     // ---- files

@@ -1,7 +1,8 @@
 //! Two products side by side, over the same ground.
 //!
 //! The halves share the camera, radar, tilt and time. One of them has the focus: `State::product` is
-//! the product there, so the dock and the keys act on it, and the other half's is kept here.
+//! the product there, so the dock and the keys act on it, and the other half's is kept here. A forecast
+//! has halves of its own, for two models, in `forecast/view.rs`. What moves the map is here for both.
 
 use std::sync::Arc;
 
@@ -44,8 +45,6 @@ pub struct Compare {
     focus: Side,
     /// The other half's product, never the same one.
     other: Product,
-    /// The half the pointer is in.
-    over: Option<Side>,
 }
 
 impl Compare {
@@ -56,7 +55,7 @@ impl Compare {
             Product::Reflectivity => (Side::Left, Product::StormRelative),
             _ => (Side::Right, Product::Reflectivity),
         };
-        Self { focus, other, over: None }
+        Self { focus, other }
     }
 }
 
@@ -86,8 +85,12 @@ fn reach(from: Side, [x, y]: [f32; 2], width: f32) -> (Side, [f32; 2]) {
 
 impl State {
     /// Splits the map, going to a radar from the national picture, which has only one product. Or
-    /// goes back to one map, of the product in focus.
+    /// goes back to one map, of the product in focus. Over a forecast it's for two models instead.
     pub fn toggle_compare(&mut self) {
+        if self.forecast.on {
+            self.toggle_beside();
+            return;
+        }
         self.put_away = None;
         if self.is_split() {
             self.compare = None;
@@ -101,9 +104,10 @@ impl State {
     }
 
     /// The map is in two halves. Over the national picture they wait for a radar to come back, or
-    /// to be on its way. Under rainfall or a forecast they wait for the echoes.
+    /// to be on its way. Under rainfall or a forecast, which may have halves of its own, they wait for
+    /// the echoes.
     pub fn is_split(&self) -> bool {
-        self.compare.is_some() && !self.radar_hidden() && !(self.national && self.national_wanted)
+        self.forecast.is_split() || self.compare.is_some() && !self.radar_hidden() && !(self.national && self.national_wanted)
     }
 
     /// The product in each half, left first. They're the same without a split.
@@ -126,7 +130,7 @@ impl State {
         self.scan()?.sweeps[side.pick(left, right).moment() as usize].as_ref()
     }
 
-    /// The half the dock and the keys act on. An unsplit map is a left half.
+    /// The half of the radar's that the dock and the keys act on. An unsplit map is a left half.
     pub fn focus(&self) -> Side {
         self.compare.as_ref().map_or(Side::Left, |c| c.focus)
     }
@@ -138,10 +142,19 @@ impl State {
         }
     }
 
+    /// The half that has the focus, of the radar's or a forecast's, whichever is on show.
+    fn focused_half(&self) -> Side {
+        if self.forecast.on { self.forecast.focus() } else { self.focus() }
+    }
+
+    pub fn focus_half(&mut self, side: Side) {
+        if self.forecast.on { self.forecast.focus_on(side) } else { self.focus_on(side) }
+    }
+
     /// Moves the focus to the half the pointer is in: a measurement dragged there is read there.
     pub fn focus_on_pointer(&mut self) {
-        if let Some(side) = self.compare.as_ref().and_then(|c| c.over).filter(|_| self.is_split()) {
-            self.focus_on(side);
+        if let Some(side) = self.over.filter(|_| self.is_split()) {
+            self.focus_half(side);
         }
     }
 
@@ -195,24 +208,19 @@ impl State {
     // ---- the pointer
 
     pub fn enter(&mut self, side: Side) {
-        if let Some(c) = &mut self.compare {
-            c.over = Some(side);
-        }
+        self.over = Some(side);
     }
 
     /// The pointer has left a half, perhaps for the other, which may have said so first.
     pub fn leave(&mut self, side: Side) {
-        if self.compare.as_ref().is_some_and(|c| c.over != Some(side)) {
+        if self.over.is_some_and(|over| over != side) {
             return;
         }
         self.forget_pointer();
     }
 
     pub fn forget_pointer(&mut self) {
-        (self.pointer, self.hovered_site) = (None, None);
-        if let Some(c) = &mut self.compare {
-            c.over = None;
-        }
+        (self.pointer, self.hovered_site, self.over) = (None, None, None);
     }
 
     /// Where a drag that began in `from` has the pointer, in the half it's now over.
@@ -227,7 +235,7 @@ impl State {
 
     /// Where to mark the pointer in a half it isn't in.
     pub fn mirrored(&self, side: Side) -> Option<[f32; 2]> {
-        let over = self.compare.as_ref().filter(|_| self.is_split())?.over?;
+        let over = self.over.filter(|_| self.is_split())?;
         self.pointer.filter(|_| over != side)
     }
 
@@ -235,8 +243,8 @@ impl State {
     /// with the pointer while a measurement follows it.
     pub fn speaks(&self, side: Side) -> bool {
         let following = self.measure.as_ref().is_some_and(|m| m.to.is_none() || m.grip.is_some());
-        let over = self.compare.as_ref().and_then(|c| c.over).filter(|_| following);
-        !self.is_split() || over.unwrap_or(self.focus()) == side
+        let over = self.over.filter(|_| following);
+        !self.is_split() || over.unwrap_or(self.focused_half()) == side
     }
 
     // ---- room in the window
@@ -446,7 +454,7 @@ mod tests {
                 let mut s = split();
                 s.site = ruskin;
                 s.product = focus.pick(chosen[0], chosen[1]);
-                s.compare = Some(Compare { focus, other: focus.pick(chosen[1], chosen[0]), over: None });
+                s.compare = Some(Compare { focus, other: focus.pick(chosen[1], chosen[0]) });
                 s.open_site(tampa);
                 assert_eq!((s.products(), s.focus()), (stand_in, focus));
                 s.focus_on(focus.across());

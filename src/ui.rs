@@ -1513,6 +1513,12 @@ pub const SCENES: &[Scene] = &[
     ("forecast-world", forecast::scene_world),
     ("forecast-loading", forecast::scene_loading),
     ("forecast-offline", forecast::scene_offline),
+    ("forecast-beside", |s| forecast::scene_beside(s, Field::Temperature)),
+    ("forecast-beside-light", |s| {
+        forecast::scene_beside(s, Field::Radar);
+        s.theme = Theme::Light;
+    }),
+    ("forecast-beside-ended", forecast::scene_beside_ended),
     // These wait for the feed's own.
     ("forecast-live", |s| forecast::scene_live(s, "hrrr", Field::Radar, 7)),
     ("forecast-live-wind", |s| forecast::scene_live(s, "hrrr", Field::Wind, 7)),
@@ -1524,6 +1530,10 @@ pub const SCENES: &[Scene] = &[
     ("forecast-live-euro", |s| forecast::scene_live(s, "ifs", Field::Rate, 60)),
     ("forecast-live-gfs", |s| forecast::scene_live(s, "gfs", Field::Radar, 60)),
     ("forecast-live-rrfs", |s| forecast::scene_live(s, "rrfs", Field::Radar, 7)),
+    ("forecast-live-beside", |s| forecast::scene_live_beside(s, ["hrrr", "gfs"], Field::Radar, 7)),
+    ("forecast-live-beside-snow", |s| forecast::scene_live_beside(s, ["nbm", "gfs"], Field::Snowfall, 60)),
+    ("forecast-live-beside-euro", |s| forecast::scene_live_beside(s, ["gfs", "ifs"], Field::Temperature, 120)),
+    ("forecast-live-beside-ended", |s| forecast::scene_live_beside(s, ["rrfs", "gfs"], Field::Precipitation, 120)),
     ("forecast-live-blend", |s| forecast::scene_live(s, "nbm", Field::Snowfall, 60)),
     ("offline", |s| {
         s.theme = Theme::Dark;

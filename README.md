@@ -31,7 +31,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
 | K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy and rotation |
-| V | See two products side by side. Click a half to choose which one the product bar and keys change |
+| V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Space | Play or pause the past hour, or a forecast |
 | ←, → | Step back or forward one scan, or a forecast's next hour |
 | ↑, ↓ | Go to a higher or lower tilt |
@@ -81,6 +81,9 @@ left.
 - `forecast/feed.rs` finds which runs are out and fetches only the field and hours on show, and a few ahead.
   `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
   come out one by one, so later ones may be from the run before.
+- Two models side by side always show the same field at the same time, and each half names its model, run and cell size.
+  The timeline has only the hours both have, until one of them ends. Rain and snow add up from the start of a run, so
+  those come from the newest runs that started together. Two models that agree can still both be wrong.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind and a line
   every 4 millibars of pressure. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar. Over it,
   warnings are outlines of those in effect now: no forecast says where there will be warnings.
@@ -112,7 +115,8 @@ left.
   rotation, so the card says when a number rests on one.
 - `section.rs` slices the newest scan at each tilt along a line, at each beam's true height. It fills only
   small gaps between beams, and leaves out scans too old to go with the rest.
-- `compare.rs` splits the map in two halves that share the camera, radar, tilt and time.
+- `compare.rs` splits the map in two halves that share the camera, radar, tilt and time. A forecast's halves share the
+  camera too.
 - `nearby.rs` finds the radars that reach the middle of the view, nearest first.
 - `mosaic.rs` fetches NOAA's national MRMS mosaic every two minutes while it's on show, and its past
   hour.

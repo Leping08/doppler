@@ -1,13 +1,16 @@
 //! A forecast's own bar, in place of the radar's: which model and field, the time on show, the timeline ahead, the
 //! colours, and the value at the pointer. Violet says that none of it has happened.
+//!
+//! With two models side by side, each half has a header that says whose it is, from which run, and in how much detail. The
+//! bar has what they share.
 
 use jiff::{Timestamp, ToSpan, Zoned};
 
 use super::*;
 use crate::forecast::field::{Field, Kind as Falls, SNOW_BANDS};
 use crate::forecast::picture::{Picture, Reading};
-use crate::forecast::view::{Status, Step, along_steps};
-use crate::forecast::{HOUR_MS, MODELS, Model};
+use crate::forecast::view::{Source, Status, Step, along_steps};
+use crate::forecast::{Credit, HOUR_MS, MODELS, Model};
 use crate::rainfall::{BANDS, MM_PER_INCH};
 use crate::recovery::now_ms;
 
@@ -95,38 +98,57 @@ fn run_words(ms: i64, now: &Zoned) -> String {
     if time.date() == now.date() { format!("{clock} run") } else { format!("{} {clock} run", time.strftime("%a")) }
 }
 
-/// What the strip says, and whether it's bad news. The model and the word "forecast" are always in it.
-fn headline(s: &State, now: &Zoned) -> (String, bool) {
-    let model = s.forecast.model().name();
-    let time = s.forecast_ms().map(|ms| when(ms, now));
-    let trouble = if s.online() { "Can\u{2019}t connect. Trying again." } else { "Offline" };
-    let (words, bad) = match (s.forecast_status(), time) {
-        (Status::Shown, Some(time)) => (format!("{time} \u{b7} {}", ahead(s.forecast_ms().unwrap_or_default(), now.timestamp().as_millisecond())), false),
-        (Status::Offline, Some(time)) => (format!("{time} isn\u{2019}t loaded \u{b7} {trouble}"), true),
-        (Status::Offline, None) => (trouble.to_owned(), true),
-        (Status::NoRuns, _) => ("No recent run has been published".to_owned(), true),
-        (_, Some(time)) => (format!("{time} \u{b7} Loading"), false),
-        (_, None) => ("Finding the newest run".to_owned(), false),
-    };
-    (format!("{model} forecast \u{b7} {words}"), bad)
+fn model_in(s: &State, side: Side) -> &'static dyn Model {
+    MODELS[s.forecast.model_in(side)]
 }
 
-/// Which run the hour on show comes from and how old that is, and whether that's older than it should be.
-fn source(s: &State, now: &Zoned) -> Option<(String, bool)> {
+fn trouble(s: &State) -> &'static str {
+    if s.online() { "Can\u{2019}t connect. Trying again." } else { "Offline" }
+}
+
+/// What the strip says, and whether it's bad news. The models and the word "forecast" are always in it.
+fn headline(s: &State, now: &Zoned) -> (String, bool) {
     let now_ms = now.timestamp().as_millisecond();
-    let step = s.forecast.step(now_ms)?;
-    let run = s.forecast.picture_of(&step).map_or(step.run, |picture| picture.run);
+    let time = s.forecast_ms().map(|ms| (when(ms, now), ahead(ms, now_ms)));
+    let statuses: Vec<Status> = s.forecast.sides().iter().map(|side| s.forecast.status_in(*side, now_ms)).collect();
+    if s.forecast.is_split() {
+        let [left, right] = Side::BOTH.map(|side| model_in(s, side).name());
+        // The halves' headers say how each of them is doing.
+        let (words, bad) = match time {
+            Some((time, ahead)) => (format!("{time} \u{b7} {ahead}"), false),
+            None if statuses.contains(&Status::Unmatched) => ("No totals that started together".to_owned(), true),
+            None if statuses.contains(&Status::Loading) => ("Finding the newest runs".to_owned(), false),
+            None => (trouble(s).to_owned(), true),
+        };
+        return (format!("{left} and {right} forecasts \u{b7} {words}"), bad);
+    }
+    let (words, bad) = match (statuses[0], time) {
+        (Status::Shown, Some((time, ahead))) => (format!("{time} \u{b7} {ahead}"), false),
+        (Status::Offline, Some((time, _))) => (format!("{time} isn\u{2019}t loaded \u{b7} {}", trouble(s)), true),
+        (Status::Offline, None) => (trouble(s).to_owned(), true),
+        (Status::NoRuns, _) => ("No recent run has been published".to_owned(), true),
+        (_, Some((time, _))) => (format!("{time} \u{b7} Loading"), false),
+        (_, None) => ("Finding the newest run".to_owned(), false),
+    };
+    (format!("{} forecast \u{b7} {words}", s.forecast.model().name()), bad)
+}
+
+/// Which run a half's hour on show comes from and how old that is, and whether that's older than it should be.
+fn source(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
+    let now_ms = now.timestamp().as_millisecond();
+    let run = s.forecast.source_in(side, &s.forecast.step(now_ms)?)?.run;
     let words = run_words(run.ms, now);
-    Some(match s.forecast.link {
+    Some(match s.forecast.link_in(side) {
         Link::Offline => (format!("{words} \u{b7} not updating"), true),
-        _ => (format!("{words} \u{b7} {}", ago((now_ms - run.ms) / 1000)), s.forecast.is_late(now_ms)),
+        _ => (format!("{words} \u{b7} {}", ago((now_ms - run.ms) / 1000)), s.forecast.is_late(side, now_ms)),
     })
 }
 
+const OLD_RUN: &str = "Newer runs are late or can\u{2019}t be reached";
+
 /// What a model is, for its button.
 fn about_model(model: &dyn Model) -> String {
-    let start = |hour: &u8| crate::forecast::Run { ms: *hour as i64 * HOUR_MS };
-    let furthest = model.runs().iter().filter_map(|hour| model.hours(start(hour)).last().copied()).max().unwrap_or_default();
+    let furthest = model.furthest();
     let far = if furthest > 72 { format!("{} days", furthest / 24) } else { format!("{furthest} hours") };
     format!("{}. {}, {:.0} km, up to {far} ahead", model.full_name(), model.covers(), model.cell_km())
 }
@@ -139,8 +161,8 @@ fn strip(s: &State, now: &Zoned) -> El {
     let mut models = row().key("models").role("radiogroup").label("Model").gap(2.0);
     for (i, model) in MODELS.iter().enumerate() {
         let on = i == s.forecast.model;
-        models = models.child(
-            row()
+        let across = s.forecast.is_split() && i == s.forecast.model_in(s.forecast.focus().across());
+        let button = row()
                 .key(model.id())
                 .role("radio")
                 .label(model.name())
@@ -154,8 +176,9 @@ fn strip(s: &State, now: &Zoned) -> El {
                 .hover(white.alpha(if on { 0.0 } else { 0.1 }))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.choose_model(i))
-                .child(text(model.name()).font(CONTROL).color(white.alpha(if on { 1.0 } else { 0.82 }))),
-        );
+                .child(text(model.name()).font(CONTROL).color(white.alpha(if on { 1.0 } else { 0.82 })));
+        // The one in the half that the buttons aren't for.
+        models = models.child(if across { button.border(1.0, white.alpha(0.5)) } else { button });
     }
     let color = if bad { Color::srgb(0xffe08a) } else { white };
     row()
@@ -177,16 +200,17 @@ fn strip(s: &State, now: &Zoned) -> El {
 
 fn timeline(s: &State, now: &Zoned) -> El {
     const PLAY_W: f32 = 28.0;
-    const RUN_W: f32 = 168.0;
+    // Side by side, each half says which run it's from.
+    let run_w: f32 = if s.forecast.is_split() { 0.0 } else { 168.0 };
     const GAP: f32 = 10.0;
     let t = s.theme;
     let steps = s.forecast.steps(now.timestamp().as_millisecond());
-    let mut run = row().key("run").w(RUN_W).justify_end().pr(6.0);
-    if let Some((words, old)) = source(s, now) {
-        let help = if old { "Newer runs are late or can\u{2019}t be reached" } else { "When this forecast was started" };
+    let mut run = row().key("run").w(run_w).justify_end().pr(6.0);
+    if let Some((words, old)) = source(s, Side::Left, now).filter(|_| !s.forecast.is_split()) {
+        let help = if old { OLD_RUN } else { "When this forecast was started" };
         run = run.child(text(words).font(SMALL).color(if old { t.amber() } else { t.soft() }).truncate()).help(help);
     }
-    let track = WIDE - PLAY_W - RUN_W - 2.0 * GAP;
+    let track = WIDE - PLAY_W - run_w - 2.0 * GAP;
     row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(play_button(s).w(PLAY_W)).child(scrubber(s, &steps, track, now)).child(run)
 }
 
@@ -237,7 +261,8 @@ fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
     }
     // Hundreds of hours need thinner marks.
     let thick = if span / steps.len() as f32 > 5.0 { 2.0 } else { 1.0 };
-    for pair in steps.windows(2).filter(|pair| pair[0].run != pair[1].run) {
+    let runs = |step: &Step| step.from.map(|from| from.map(|from| from.run));
+    for pair in steps.windows(2).filter(|pair| runs(&pair[0]) != runs(&pair[1])) {
         let x = (place(pair[0].ms) + place(pair[1].ms)) / 2.0;
         track = track.child(still(el().key(format!("run-{}", pair[1].ms)).absolute(x - 1.0, LINE - 7.0).w(2.0).h(14.0).radius(1.0).fill(t.forecast())));
     }
@@ -254,7 +279,7 @@ fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
 fn fields(s: &State) -> El {
     let t = s.theme;
     let mut group = row().key("fields").role("radiogroup").label("What to show").padding(2.5).radius(8.0).fill(t.tint(0.05));
-    for field in s.forecast.model().fields().iter().copied() {
+    for field in s.forecast.fields() {
         let on = field == s.forecast.field();
         group = group.child(
             row()
@@ -279,14 +304,15 @@ fn fields(s: &State) -> El {
 
 // ---- the colours
 
-/// What the model says where the pointer is. `None` with no pointer or picture, and `Some(None)` off the model's map.
-fn pointed(s: &State) -> Option<Option<Reading>> {
-    Some(s.forecast_picture()?.at(s.camera.unproject(s.pointer?, s.size)))
+/// What a half's model says where the pointer is. `None` with no pointer or picture, and `Some(None)` off the model's map.
+fn pointed(s: &State, side: Side) -> Option<Option<Reading>> {
+    Some(s.forecast_picture(side)?.at(s.camera.unproject(s.pointer?, s.size)))
 }
 
 fn legend(s: &State) -> El {
     let (t, field) = (s.theme, s.forecast.field());
-    let reading = pointed(s).flatten();
+    // Two marks would leave it unsaid which is whose.
+    let reading = pointed(s, Side::Left).flatten().filter(|_| !s.forecast.is_split());
     let depths = match field {
         Field::Precipitation => Some((&BANDS[..], s.units.rain(MM_PER_INCH))),
         Field::Snowfall => Some((&SNOW_BANDS[..], s.units.snow(MM_PER_INCH))),
@@ -330,12 +356,11 @@ fn snow_band(mm: f32) -> Option<usize> {
     SNOW_BANDS.partition_point(|band| band.0 * MM_PER_INCH <= mm as f64).checked_sub(1)
 }
 
-/// What the colours stand for, when a total began, and what's particular to the model.
+/// What the colours stand for, and what's particular to the model. Side by side, the halves say that for themselves.
 fn notes(s: &State, now: &Zoned) -> El {
-    let (t, field) = (s.theme, s.forecast.field());
+    let (t, field, split) = (s.theme, s.forecast.field(), s.forecast.is_split());
     let place = col().key("forecast-notes").grow(1.0).shrink().min_w(0.0).justify_center();
-    let note = s.forecast.model().note(field);
-    let step = s.forecast.step(now.timestamp().as_millisecond());
+    let words = if split { instead(s).unwrap_or_default() } else { particulars(s, Side::Left, now).join(". ") };
     if field.has_kinds() {
         let mut key = row().gap(10.0);
         for kind in Falls::ALL {
@@ -344,23 +369,34 @@ fn notes(s: &State, now: &Zoned) -> El {
             key = key.child(row().gap(5.0).items_center().child(dot(7.0, rgb([r, g, b]))).child(text(kind.name()).font(SMALL).color(t.soft())));
         }
         let place = place.gap(1.0).child(key);
-        let average = step.filter(|_| field == Field::Rate).map(|step| averaged(s, &step, now));
-        let words = average.into_iter().chain(note.map(str::to_owned)).collect::<Vec<_>>().join(". ");
         return if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).w_full().truncate()) };
     }
-    let since = step.filter(|_| field.is_total()).map(|step| {
-        let run = s.forecast.picture_of(&step).map_or(step.run, |picture| picture.run);
-        format!("Total since {} {}", at(run.ms, now).strftime("%a"), hour_of(&at(run.ms, now)))
-    });
-    let words = since.into_iter().chain(note.map(str::to_owned)).collect::<Vec<_>>().join(". ");
     if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).wrap().w_full()) }
 }
 
+/// Why the halves show another field than the one chosen.
+fn instead(s: &State) -> Option<String> {
+    let (model, chosen) = s.forecast.lacks_chosen().filter(|_| s.forecast.field() != s.forecast.chosen())?;
+    let name = if chosen == Field::Rate { "rain and snow rates".to_owned() } else { chosen.name().to_lowercase() };
+    Some(format!("{} has no {name}", MODELS[model].name()))
+}
+
+/// When a half's total began or which hours its rate averages, and what sets its model apart.
+fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
+    let field = s.forecast.field();
+    let from = s.forecast.step(now.timestamp().as_millisecond()).and_then(|step| s.forecast.source_in(side, &step));
+    let since = from.and_then(|from| match field {
+        Field::Rate => Some(averaged(s, side, from, now)),
+        _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.ms, now).strftime("%a"), hour_of(&at(from.run.ms, now)))),
+        _ => None,
+    });
+    since.into_iter().chain(model_in(s, side).note(field).map(str::to_owned)).collect()
+}
+
 /// The hours that a rate is the average of, which grow longer further ahead: "Average from 1 PM to 7 PM".
-fn averaged(s: &State, step: &Step, now: &Zoned) -> String {
-    let (run, hour) = s.forecast.picture_of(step).map_or((step.run, step.hour), |picture| (picture.run, picture.hour));
-    let clock = |hour: u16| hour_of(&at(run.at(hour), now));
-    format!("Average from {} to {}", clock(s.forecast.hour_before(run, hour)), clock(hour))
+fn averaged(s: &State, side: Side, from: Source, now: &Zoned) -> String {
+    let clock = |hour: u16| hour_of(&at(from.run.at(hour), now));
+    format!("Average from {} to {}", clock(s.forecast.hour_before(side, from)), clock(from.hour))
 }
 
 /// A value in words. `None` where there's nothing to speak of.
@@ -388,23 +424,39 @@ fn value_words(field: Field, reading: &Reading, units: Units) -> String {
     }
 }
 
-/// The value under the pointer, what's falling there, and the nearest city.
+/// The value under the pointer, what's falling there, and the nearest city. Side by side, both models' values, each with its
+/// name.
 fn readout(s: &State) -> El {
     let (t, field) = (s.theme, s.forecast.field());
-    let (value, detail) = match pointed(s) {
-        Some(Some(reading)) => {
-            let at = s.pointer.map(|at| s.camera.unproject(at, s.size)).unwrap_or(s.camera.center);
-            let kind = reading.kind.filter(|_| says(field, &reading).is_some()).map(|kind| format!("{} \u{b7} ", kind.name()));
-            (value_words(field, &reading, s.units), format!("{}{}", kind.unwrap_or_default(), whereabouts(at)))
+    let place = || whereabouts(s.pointer.map(|at| s.camera.unproject(at, s.size)).unwrap_or(s.camera.center));
+    let mut width = 142.0;
+    let (value, detail) = if s.forecast.is_split() {
+        width = 262.0;
+        let readings = Side::BOTH.map(|side| pointed(s, side));
+        let value = |side: Side| {
+            let value = match &readings[side as usize] {
+                Some(Some(reading)) => value_words(field, reading, s.units),
+                Some(None) => "outside".to_owned(),
+                None => "\u{2013}".to_owned(),
+            };
+            format!("{} {value}", model_in(s, side).name())
+        };
+        if readings.iter().all(Option::is_none) { (field.name().to_owned(), field.about().to_owned()) } else { (Side::BOTH.map(value).join(" \u{b7} "), place()) }
+    } else {
+        match pointed(s, Side::Left) {
+            Some(Some(reading)) => {
+                let kind = reading.kind.filter(|_| says(field, &reading).is_some()).map(|kind| format!("{} \u{b7} ", kind.name()));
+                (value_words(field, &reading, s.units), format!("{}{}", kind.unwrap_or_default(), place()))
+            }
+            Some(None) => ("No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
+            None => (field.name().to_owned(), field.about().to_owned()),
         }
-        Some(None) => ("No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
-        None => (field.name().to_owned(), field.about().to_owned()),
     };
     col()
         .key("readout")
-        .w(142.0)
+        .w(width)
         .gap(1.0)
-        .child(text(value).font(VALUE).color(t.ink()))
+        .child(text(value).font(VALUE).color(t.ink()).w_full().truncate())
         .child(text(detail).font(SMALL).color(t.soft()).w_full().truncate())
 }
 
@@ -421,6 +473,83 @@ fn whereabouts(at: geo::Point) -> String {
 
 // ---- over the map
 
+/// Whose forecast a half is, how large its cells are, which run it's from, and what's particular to it. If it has nothing for
+/// the time on show, that comes first. The half in focus is ringed, and a press moves the focus.
+pub fn header(s: &State, side: Side) -> El {
+    let (t, model, focused, now) = (s.theme, model_in(s, side), s.forecast.focus() == side, Zoned::now());
+    let small = |words: String, color: Color| text(words).font(SMALL).color(color).w_full();
+    let title = row()
+        .w_full()
+        .items_center()
+        .child(text(model.name()).font(STRONG).color(if focused { t.ink() } else { t.soft() }))
+        .child(spacer())
+        .child(text(cells(model)).font(SMALL).color(t.soft()));
+    let mut words = col()
+        .key("header")
+        .role("radio")
+        .checked(focused)
+        .help("Choose this half\u{2019}s model in the bar below")
+        .w(super::compare::HEADER_W)
+        .px(10.0)
+        .pt(7.0)
+        .pb(8.0)
+        .gap(1.0)
+        .hover(t.tint(0.05))
+        .focusable(true)
+        .on_press(move |s: &mut State| s.focus_half(side))
+        .child(title);
+    let mut spoken = vec![name(s, side), cells(model)];
+    if let Some((run, old)) = source(s, side, &now) {
+        words = words.child(small(run.clone(), if old { t.amber() } else { t.soft() }).truncate());
+        spoken.push(run);
+    }
+    if let Some((status, bad)) = missing(s, side, &now) {
+        words = words.child(small(status.clone(), if bad { t.amber() } else { t.soft() }).wrap());
+        spoken.push(status);
+    } else {
+        let notes = particulars(s, side, &now);
+        if !notes.is_empty() {
+            words = words.children(notes.iter().map(|note| small(note.clone(), t.soft()).truncate())).help(notes.join(". "));
+        }
+        spoken.extend(notes);
+    }
+    let surface = glass(t, words.label(spoken.join(". "))).key("header-surface").radius(11.0);
+    let surface = if focused { surface.border(1.5, t.forecast()) } else { surface };
+    surface.absolute(super::compare::HEADER[0], super::compare::HEADER[1]).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
+}
+
+/// Dims a half that has nothing for the time on show, so that its bare map never looks like a dry forecast.
+pub fn shade(s: &State, side: Side) -> El {
+    let empty = missing(s, side, &Zoned::now()).is_some_and(|(_, bad)| bad);
+    let shade = el().key("shade").absolute(0.0, 0.0).w_full().h_full().inert();
+    if empty { shade.fill(s.theme.surface().alpha(0.6)) } else { shade }
+}
+
+/// What a half is called aloud.
+pub fn name(s: &State, side: Side) -> String {
+    format!("{} half, {} forecast", side.pick("Left", "Right"), model_in(s, side).name())
+}
+
+fn cells(model: &dyn Model) -> String {
+    format!("{} km cells", model.cell_km())
+}
+
+/// Why a half shows no forecast, and whether that's more than a wait.
+fn missing(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
+    let time = s.forecast_ms().map(|ms| when(ms, now));
+    Some(match (s.forecast.status_in(side, now.timestamp().as_millisecond()), time) {
+        (Status::Shown, _) => return None,
+        (Status::Loading, Some(time)) => (format!("Loading {time}"), false),
+        (Status::Loading, None) => ("Finding the newest run".to_owned(), false),
+        (Status::Offline, Some(time)) => (format!("{time} isn\u{2019}t loaded. {}", trouble(s)), true),
+        (Status::Offline, None) => (trouble(s).to_owned(), true),
+        (Status::NoRuns, _) => ("No recent run has been published".to_owned(), true),
+        (Status::Ended(last), Some(time)) => (format!("No forecast for {time}. It ends {}", when(last, now)), true),
+        (Status::Ended(last), None) => (format!("It ends {}", when(last, now)), true),
+        (Status::Unmatched, _) => (format!("No total that started with {}\u{2019}s", model_in(s, side.across()).name()), true),
+    })
+}
+
 /// What needs saying over the map: that the warnings are of now, and where the model stops.
 pub fn map_notes(s: &State) -> Vec<String> {
     let Some(ms) = s.forecast_ms().filter(|_| s.forecast.on) else { return Vec::new() };
@@ -429,7 +558,8 @@ pub fn map_notes(s: &State) -> Vec<String> {
         (Link::Live, _) | (_, None) => format!("Outlined warnings are in effect now, not {then}"),
         (_, Some(checked)) => format!("Outlined warnings are from {}, not {then}", clock(checked)),
     });
-    let outside = s.forecast_picture().filter(|picture| reaches_past(s, picture)).map(|_| format!("Stripes are outside {}\u{2019}s area", s.forecast.model().name()));
+    let outside: Vec<String> = s.forecast.sides().iter().filter(|side| s.forecast_picture(**side).is_some_and(|picture| reaches_past(s, picture))).map(|side| format!("{}\u{2019}s", model_in(s, *side).name())).collect();
+    let outside = (!outside.is_empty()).then(|| format!("Stripes are outside {} area{}", outside.join(" and "), if outside.len() > 1 { "s" } else { "" }));
     warned.into_iter().chain(outside).collect()
 }
 
@@ -439,10 +569,26 @@ fn reaches_past(s: &State, picture: &Picture) -> bool {
     spots.into_iter().any(|[x, y]| picture.grid.place(s.camera.unproject([x * w, y * h], s.size)).is_none())
 }
 
-/// Everything the model's licence asks to have said.
+/// The credits that the models on show ask for, each once, with the models it's for.
+pub fn credits(s: &State) -> Vec<(Credit, Vec<&'static str>)> {
+    let mut credits: Vec<(Credit, Vec<&'static str>)> = Vec::new();
+    for model in s.forecast.models().filter(|_| s.forecast.on).map(|id| MODELS[id]) {
+        let Some(credit) = model.credit() else { continue };
+        match credits.iter_mut().find(|held| held.0.full == credit.full) {
+            Some(held) => held.1.push(model.full_name()),
+            None => credits.push((credit, vec![model.full_name()])),
+        }
+    }
+    credits
+}
+
+/// Everything the models' licences ask to have said.
 pub fn credit_card(s: &State) -> Option<El> {
     let t = s.theme;
-    let credit = s.forecast.model().credit().filter(|_| s.forecast.on && s.forecast.credit_open)?;
+    let credits = credits(s);
+    if credits.is_empty() || !s.forecast.credit_open {
+        return None;
+    }
     let close = row()
         .key("credit-close")
         .role("button")
@@ -456,13 +602,11 @@ pub fn credit_card(s: &State) -> Option<El> {
         .focusable(true)
         .on_press(|s: &mut State| s.forecast.credit_open = false)
         .child(text("Close").font(CONTROL).color(t.ink()));
-    let words = col()
-        .w(420.0)
-        .padding(14.0)
-        .gap(10.0)
-        .child(text(s.forecast.model().full_name()).font(TITLE).color(t.ink()))
-        .child(text(credit.full).font(BODY).color(t.prose()).wrap().w_full())
-        .child(row().w_full().justify_end().child(close));
+    let mut words = col().w(420.0).padding(14.0).gap(10.0);
+    for (credit, models) in credits {
+        words = words.children(models.into_iter().map(|name| text(name).font(TITLE).color(t.ink()))).child(text(credit.full).font(BODY).color(t.prose()).wrap().w_full());
+    }
+    let words = words.child(row().w_full().justify_end().child(close));
     let card = solid(glass(t, words)).key("credit-card");
     let place = col().key("credit-place").absolute(0.0, 0.0).w_full().h((s.window[1] - dock_h(s) - 2.0 * MARGIN).max(0.0)).justify_end().items_center();
     Some(place.frame_motion(Anim::INSTANT).child(card))
@@ -515,11 +659,25 @@ pub fn scene_loading(s: &mut State) {
 pub fn scene_offline(s: &mut State) {
     scene_loading(s);
     crate::recovery::outage(s);
-    s.forecast.link = Link::Offline;
+    s.forecast.links.fill(Link::Offline);
 }
 
 fn model(id: &str) -> usize {
     MODELS.iter().position(|model| model.id() == id).expect("it's in the list")
+}
+
+/// Two models' storms side by side, with the pointer over the left one.
+pub fn scene_beside(s: &mut State, field: Field) {
+    scene_run(s, field, model("hrrr"), 7);
+    s.show_example_beside(model("gfs"));
+    s.enter(Side::Left);
+    s.pointer = Some([330.0, 390.0]);
+}
+
+/// Past the last hour of the one on the left.
+pub fn scene_beside_ended(s: &mut State) {
+    scene_beside(s, Field::Temperature);
+    s.show_forecast_at(now_ms() + 50 * HOUR_MS);
 }
 
 /// The feed's own, over the country.
@@ -529,6 +687,13 @@ pub fn scene_live(s: &mut State, id: &str, field: Field, hours: i64) {
     s.choose_model(model(id));
     s.choose_field(field);
     s.show_forecast_at(now_ms() + hours * HOUR_MS);
+}
+
+pub fn scene_live_beside(s: &mut State, [left, right]: [&str; 2], field: Field, hours: i64) {
+    scene_live(s, left, field, hours);
+    s.toggle_compare();
+    s.focus_half(Side::Right);
+    s.choose_model(model(right));
 }
 
 #[cfg(test)]
@@ -585,15 +750,15 @@ mod tests {
         hear(scene_offline);
         hear(|s| {
             s.forecast.on = true;
-            s.forecast.link = Link::Connecting;
+            s.forecast.links.fill(Link::Connecting);
         });
         hear(|s| {
             s.forecast.on = true;
-            s.forecast.link = Link::Live;
+            s.forecast.links.fill(Link::Live);
         });
         hear(|s| {
             s.forecast.on = true;
-            s.forecast.link = Link::Offline;
+            s.forecast.links.fill(Link::Offline);
         });
         let words = said.join("\n");
         said.sort();
@@ -603,16 +768,33 @@ mod tests {
     }
 
     #[test]
+    fn a_half_says_whose_it_is_and_why_it_is_empty() {
+        let now = Zoned::now();
+        let mut s = State::new();
+        scene_beside(&mut s, Field::Temperature);
+        assert!(headline(&s, &now).0.starts_with("HRRR and GFS forecasts \u{b7} "));
+        assert_eq!(Side::BOTH.map(|side| name(&s, side)), ["Left half, HRRR forecast", "Right half, GFS forecast"]);
+        assert_eq!(Side::BOTH.map(|side| missing(&s, side, &now)), [None, None]);
+        assert!(Side::BOTH.iter().all(|side| source(&s, *side, &now).unwrap().0.contains(" run \u{b7} ")));
+        assert_eq!(MODELS.iter().map(|model| cells(*model)).collect::<Vec<_>>()[2..4], ["2.5 km cells", "25 km cells"]);
+        scene_beside_ended(&mut s);
+        let (words, bad) = missing(&s, Side::Left, &now).unwrap();
+        assert!(bad && words.starts_with("No forecast for ") && words.contains(". It ends "), "{words}");
+        assert_eq!(missing(&s, Side::Right, &now).unwrap().0.split(' ').next(), Some("Loading"));
+        assert!(source(&s, Side::Left, &now).is_none(), "a run that isn't on show goes unnamed");
+    }
+
+    #[test]
     fn an_old_run_says_how_old_and_that_it_is_late() {
         let now = Zoned::now();
         let mut s = State::new();
         scene(&mut s, Field::Radar);
-        let (words, old) = source(&s, &now).unwrap();
+        let (words, old) = source(&s, Side::Left, &now).unwrap();
         assert!(!old && words.contains(" run \u{b7} ") && words.ends_with("ago"), "{words}");
-        s.forecast.link = Link::Offline;
-        assert!(source(&s, &now).unwrap().0.ends_with("not updating"));
+        s.forecast.links.fill(Link::Offline);
+        assert!(source(&s, Side::Left, &now).unwrap().0.ends_with("not updating"));
         scene_late(&mut s);
-        let (words, old) = source(&s, &now).unwrap();
+        let (words, old) = source(&s, Side::Left, &now).unwrap();
         assert!(old && (words.ends_with("9 hr ago") || words.ends_with("10 hr ago")), "{words}");
     }
 
@@ -623,7 +805,7 @@ mod tests {
         let mut s = State::new();
         let mut said = |id, hour| {
             s.show_example_forecast(model(id), run, vec![hour], Vec::new());
-            averaged(&s, &Step { ms: run.at(hour), run, hour }, &now)
+            averaged(&s, Side::Left, Source { run, hour }, &now)
         };
         assert_eq!(said("ifs", 3), "Average from 7 AM to 10 AM", "from the run's start");
         assert_eq!(said("ifs", 144), "Average from 4 AM to 7 AM");

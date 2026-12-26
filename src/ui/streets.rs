@@ -256,13 +256,9 @@ pub fn credits_room(s: &State) -> Option<[f32; 4]> {
         (false, true) => 130.0,
         (true, true) => 410.0,
     };
-    let model = model_credit(s).map_or(0.0, |credit| 16.0 + credit.short.len() as f32 * 5.0);
+    let model: f32 = forecast::credits(s).iter().map(|(credit, _)| 16.0 + credit.short.len() as f32 * 5.0).sum();
     let wide = maps + model;
     (wide > 0.0).then_some([s.size[0] - wide, s.size[1] - 16.0, s.size[0], s.size[1]])
-}
-
-fn model_credit(s: &State) -> Option<crate::forecast::Credit> {
-    s.forecast.model().credit().filter(|_| s.forecast.on)
 }
 
 /// Whose map and photos are on show, which their licences ask for. Under the bar at the bottom.
@@ -275,10 +271,10 @@ pub fn credits(s: &State) -> El {
         row().key(url).role("link").label(url).h(H).items_center().cursor(Cursor::Pointer).on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url)).child(words)
     };
     let mut row = row().key("credits").absolute(0.0, s.window[1] - H - 1.0).w_full().h(H).px(10.0).gap(5.0).justify_end().frame_motion(Anim::INSTANT);
-    if let Some(credit) = model_credit(s) {
+    for (credit, _) in forecast::credits(s) {
         let words = text(credit.short).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
         let open = |s: &mut State| s.forecast.credit_open = !s.forecast.credit_open;
-        row = row.child(rune::row().key("model-credit").role("button").label(credit.short).help("Its licence, and what Doppler changes").h(H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
+        row = row.child(rune::row().key(credit.short).role("button").label(credit.short).help("Its licence, and what Doppler changes").h(H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
     }
     if streets {
         row = row

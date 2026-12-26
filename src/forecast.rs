@@ -113,6 +113,11 @@ pub trait Model: Sync {
     /// The hours a run forecasts, counted from its start, in order. Leave out the start itself.
     fn hours(&self, run: Run) -> Vec<u16>;
 
+    /// The last hour its longest runs forecast.
+    fn furthest(&self) -> u16 {
+        self.runs().iter().filter_map(|hour| self.hours(Run { ms: *hour as i64 * HOUR_MS }).last().copied()).max().unwrap_or_default()
+    }
+
     /// Whether it has a field at one of its hours. Some come less often than others.
     fn has(&self, _hour: u16, _: Field) -> bool {
         true

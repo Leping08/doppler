@@ -139,12 +139,12 @@ impl State {
     }
 
     pub fn on_network(&mut self, status: NetworkStatus, _: &mut Tx) {
-        let failing = self.links().iter().any(|l| **l == Link::Offline);
+        let failing = self.links().any(|l| *l == Link::Offline);
         let was = std::mem::replace(&mut self.machine.network, status);
         if !status.online {
             self.set_links(Link::Offline);
         } else if reconnected(was, status, failing) {
-            self.links().into_iter().filter(|l| **l == Link::Offline).for_each(|l| *l = Link::Connecting);
+            self.links().filter(|l| **l == Link::Offline).for_each(|l| *l = Link::Connecting);
             self.reconnect();
         }
     }
@@ -167,12 +167,12 @@ impl State {
         self.steer_forecast();
     }
 
-    fn links(&mut self) -> [&mut Link; 5] {
-        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.forecast.link, &mut self.warnings_link]
+    fn links(&mut self) -> impl Iterator<Item = &mut Link> {
+        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.warnings_link].into_iter().chain(&mut self.forecast.links)
     }
 
     fn set_links(&mut self, to: Link) {
-        self.links().into_iter().for_each(|l| *l = to);
+        self.links().for_each(|l| *l = to);
     }
 
     /// Nothing on show counts as live until its feed has answered again.
@@ -359,13 +359,13 @@ mod tests {
         s.set_links(Link::Live);
         s.machine.watch.wall_ms -= 3_600_000;
         s.keep_up(true);
-        assert!(s.links().iter().all(|l| **l == Link::Connecting));
+        assert!(s.links().all(|l| *l == Link::Connecting));
 
         s.set_links(Link::Live);
         s.on_network(NONE, &mut Tx::default());
-        assert!(!s.online() && s.links().iter().all(|l| **l == Link::Offline));
+        assert!(!s.online() && s.links().all(|l| *l == Link::Offline));
         s.on_network(WIFI, &mut Tx::default());
-        assert!(s.online() && s.links().iter().all(|l| **l == Link::Connecting));
+        assert!(s.online() && s.links().all(|l| *l == Link::Connecting));
     }
 
     #[test]

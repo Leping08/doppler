@@ -62,12 +62,27 @@ impl Forecasts {
         }
     }
 
-    pub fn prepare(&mut self, device: &Device, queue: &Queue, picture: Option<&Arc<Picture>>) {
-        const MOST: usize = 3;
-        let Some(picture) = picture else { return self.uploaded.retain(|u| Arc::strong_count(&u.picture) > 1) };
-        if self.uploaded.iter().any(|u| Arc::ptr_eq(&u.picture, picture)) {
-            return;
+    /// Uploads what the halves of the map show, if it isn't yet.
+    pub fn prepare(&mut self, device: &Device, queue: &Queue, shown: [Option<&Arc<Picture>>; 2]) {
+        const MOST: usize = 4;
+        let wanted = |u: &Uploaded| shown.iter().flatten().any(|picture| Arc::ptr_eq(&u.picture, picture));
+        if shown.iter().all(Option::is_none) {
+            self.uploaded.retain(|u| Arc::strong_count(&u.picture) > 1);
         }
+        for picture in shown.into_iter().flatten() {
+            if self.uploaded.iter().any(|u| Arc::ptr_eq(&u.picture, picture)) {
+                continue;
+            }
+            if self.uploaded.len() == MOST
+                && let Some(oldest) = self.uploaded.iter().position(|u| !wanted(u))
+            {
+                self.uploaded.remove(oldest);
+            }
+            self.upload(device, queue, picture);
+        }
+    }
+
+    fn upload(&mut self, device: &Device, queue: &Queue, picture: &Arc<Picture>) {
         let size = [picture.grid.cols, picture.grid.rows];
         let codes = texture(device, queue, TextureFormat::R16Uint, size, cast_slice(&picture.codes));
         let table = picture.field.table();
@@ -79,9 +94,6 @@ impl Forecasts {
         let views = [&codes, &colors, &bearings];
         let entries: [BindGroupEntry<'_>; 3] = std::array::from_fn(|i| BindGroupEntry { binding: i as u32, resource: BindingResource::TextureView(views[i]) });
         let group = device.create_bind_group(&BindGroupDescriptor { label: Some("forecast"), layout: &self.layout, entries: &entries });
-        if self.uploaded.len() == MOST {
-            self.uploaded.remove(0);
-        }
         self.uploaded.push(Uploaded { picture: picture.clone(), group });
     }
 

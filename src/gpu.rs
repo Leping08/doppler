@@ -794,8 +794,7 @@ impl Compositor<State> for Map {
             if state.is_playing() { m.half.clone() } else { detail(m, scale).clone() }
         });
         engine.clouds.prepare(f.device, f.queue, state.clouds(), state.theme);
-        let forecast = state.forecast_picture();
-        engine.forecasts.prepare(f.device, f.queue, forecast);
+        engine.forecasts.prepare(f.device, f.queue, Side::BOTH.map(|side| state.forecast_picture(side)));
         engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
@@ -836,7 +835,7 @@ impl Compositor<State> for Map {
                 grid: grid.as_ref(),
                 grid_opacity: fade,
                 rain: state.rainfall.total().map(|t| &t.grid),
-                forecast: state.forecast_picture(),
+                forecast: state.forecast_picture(side),
                 ahead: state.forecast.on,
                 sun: state.sun(),
                 national: state.national,

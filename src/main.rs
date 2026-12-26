@@ -204,6 +204,8 @@ pub struct State {
     pub section: Option<section::Section>,
     /// The map is split in two, with a product in each half.
     pub compare: Option<compare::Compare>,
+    /// The half of the map the pointer is in.
+    pub over: Option<Side>,
     /// What's drawn on the map besides the radar and warnings.
     pub layers: Layers,
     pub layers_open: bool,
@@ -338,6 +340,7 @@ impl State {
             rotation: None,
             section: None,
             compare: None,
+            over: None,
             layers: prefs.layers,
             layers_open: false,
             cells: Default::default(),
@@ -1129,7 +1132,7 @@ impl State {
     pub fn on_drag(&mut self, side: Side, d: &mut Drag, tx: &mut Tx) {
         tx.instant();
         if d.phase == Phase::Down && self.is_split() {
-            self.focus_on(side);
+            self.focus_half(side);
         }
         // Panning goes by the hand's own movement, and everything else by the ground under it.
         let at = [d.x, d.y];
