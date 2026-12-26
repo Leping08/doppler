@@ -376,9 +376,12 @@ impl Engine {
             layer(Layer::Road, line(2.6, halo, 0.3 * roads));
             layer(Layer::Road, line(1.1, paint.road, 0.42 * roads));
         }
-        layer(Layer::Coast, line(1.0, ink, 0.2));
-        layer(Layer::State, line(3.0, halo, 0.32));
-        layer(Layer::State, line(1.1, ink, 0.42));
+        // A forecast fills the map with light colours and dark ones, so its lines need more of both.
+        let (coast, border) = if scene.ahead { ([0.34, 0.36], [0.5, 0.6]) } else { ([0.0, 0.2], [0.32, 0.42]) };
+        layer(Layer::Coast, line(2.6, halo, coast[0]));
+        layer(Layer::Coast, line(1.0, ink, coast[1]));
+        layer(Layer::State, line(3.0, halo, border[0]));
+        layer(Layer::State, line(1.1, ink, border[1]));
 
         if let Some(shapes) = &self.shapes {
             shapes.draw(pass, &pen, scene.selected, scene.ahead);
