@@ -40,6 +40,7 @@
 //! Files come from the network, so nothing in them is trusted: lengths are checked and times must match what was asked.
 
 mod aec;
+mod downloads;
 mod ecmwf;
 pub mod feed;
 pub mod field;

@@ -81,6 +81,7 @@ left.
   their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
   parts together.
 - `forecast/feed.rs` finds which runs are out and fetches only the field and times on show, and a few ahead.
+  `forecast/downloads.rs` gets a field's pieces out of a model's files, and adds up totals that come in parts.
   `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
   come out one by one, so later ones may be from the run before. Where a model has every 15 minutes, those have shorter
   marks, and playing goes through time at one speed as steps change from 15 minutes to an hour.
