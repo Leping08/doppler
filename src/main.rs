@@ -70,7 +70,7 @@ use places::{Editing, Place};
 use playback::Playback;
 use radar::Radar;
 use recovery::Machine;
-use rotation::{Meter, Reading};
+use rotation::Meter;
 use theme::{Appearance, Theme};
 use units::Units;
 
@@ -513,43 +513,6 @@ impl State {
         self.aside.forget_tools();
     }
 
-    // ---- rotation
-
-    /// The rotation meter, if it's in use. The national picture has no velocities, so over that it
-    /// only waits for the radar to come back.
-    pub fn metering(&self) -> Option<&Meter> {
-        self.rotation.as_ref().filter(|_| !self.national)
-    }
-
-    /// Turns the rotation meter on, over a product that shows rotation, or off.
-    pub fn toggle_rotation(&mut self) {
-        if self.metering().is_some() {
-            self.rotation = None;
-            return;
-        }
-        self.end_tools();
-        self.show_velocity();
-        self.rotation = Some(Meter::default());
-    }
-
-    /// What the rotation meter makes of the scan on show, and where it's pointed.
-    pub fn rotation_report(&self) -> Option<(Point, rotation::Report)> {
-        let meter = self.metering()?;
-        let motion = self.storm_motion().map_or([0.0; 2], Motion::velocity);
-        Some((meter.at?, meter.read(self.site.at, self.scan()?, motion)?))
-    }
-
-    /// How high above the radar the velocities on show were measured, this far out.
-    pub fn sweep_height_m(&self, ground_m: f64) -> Option<f64> {
-        Some(self.scan()?.sweeps[Moment::Velocity as usize].as_ref()?.beam_height_m(ground_m))
-    }
-
-    /// The gates the meter measured between, inbound first.
-    pub fn couplet(&self) -> Option<[Point; 2]> {
-        let Reading::Couplet(c) = self.rotation_report()?.1.reading else { return None };
-        Some([c.inbound, c.outbound].map(|spot| geo::destination(self.site.at, spot.ground_m, spot.bearing)))
-    }
-
     fn click(&mut self, at: [f32; 2], clicks: u32) {
         let ground = self.camera.unproject(at, self.size);
         let snapped = self.snap(at);
@@ -828,7 +791,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use sweep::{Format, Scan, Sweep};
 
     #[test]
     fn a_place_goes_where_the_map_was_clicked_even_beside_a_radar() {
@@ -851,55 +813,6 @@ mod tests {
         assert_eq!(s.status(&s.places[0]), places::Status::Outside);
         s.hear_zones("43.6500,-79.3800", Some(vec!["NYC001".into()]));
         assert!(!s.places[0].outside, "the service was wrong");
-    }
-
-    #[test]
-    fn the_rotation_meter_turns_measuring_off_and_shows_a_velocity() {
-        let mut s = State::new();
-        s.size = [1280.0, 820.0];
-        s.toggle_measure();
-        s.toggle_rotation();
-        assert!(s.measure.is_none() && s.product == Product::StormRelative);
-        s.click([400.0, 300.0], 1);
-        assert!(s.rotation.as_ref().unwrap().at.is_some());
-        s.toggle_measure();
-        assert!(s.rotation.is_none());
-        s.toggle_rotation();
-        s.pick_place();
-        assert!(s.rotation.is_none(), "the next click is for the place");
-        s.product = Product::Velocity;
-        s.toggle_rotation();
-        assert!(s.product == Product::Velocity, "either velocity will do");
-        s.toggle_rotation();
-        assert!(s.rotation.is_none());
-        // Over the national picture it's out of sight, so it can only be asked for.
-        s.toggle_rotation();
-        s.national = true;
-        assert!(s.metering().is_none());
-        s.toggle_rotation();
-        assert!(s.rotation.is_some());
-    }
-
-    #[test]
-    fn the_rotation_meter_follows_the_loop_and_forgets_its_point_at_another_radar() {
-        let mut s = State::new();
-        (s.site, s.size) = (geo::site("KTLX").unwrap(), [1280.0, 820.0]);
-        let spot = rotation::Spot { ground_m: 60_000.0, bearing: 215.0 };
-        let still = Format { rows: 720, gates: 400, first_gate_m: 2125.0, gate_m: 250.0, scale: 2.0, offset: 129.0, interval: 126.0 };
-        let calm = Some(Arc::new(Sweep::made_up(Moment::Velocity, still, |_| 60_000, |_, _| Some(5.0))));
-        let storm = rotation::example(spot, 360_000);
-        let calm = Scan { id: (1, 0), tilt: 0.5, start_ms: 60_000, sweeps: [None, calm, None, None, None] };
-        s.hear_radar(s.site, feed::Update::Scans(vec![calm, storm]));
-        s.product = Product::Velocity;
-        s.toggle_rotation();
-        s.rotation = Some(Meter::at(geo::destination(s.site.at, spot.ground_m, spot.bearing)));
-        assert!(s.couplet().is_some());
-        s.step(-1);
-        assert_eq!(s.rotation_report().unwrap().1.reading, Reading::Nothing);
-        s.show_newest();
-        assert!(s.couplet().is_some());
-        s.follow(geo::site("KFWS").unwrap());
-        assert!(s.rotation.as_ref().is_some_and(|r| r.at.is_none()));
     }
 
     #[test]
