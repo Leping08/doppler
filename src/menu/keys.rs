@@ -14,7 +14,7 @@ mod platform {
 
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
-    use objc2::{Encoding, RefEncode, class, msg_send};
+    use objc2::{Encoding, RefEncode, class, msg_send, sel};
 
     /// `NSEventMaskKeyDown`.
     const KEY_DOWN: u64 = 1 << 10;
@@ -23,6 +23,8 @@ mod platform {
     const CONTROL: usize = 1 << 18;
     /// `NSEventModifierFlagFunction`: the Globe key.
     const FUNCTION: usize = 1 << 23;
+    /// Shift, Control, Option and Command.
+    const OTHERS: usize = 0b1111 << 17;
 
     /// An Objective-C block that captures nothing, laid out as the block ABI has it.
     #[repr(C)]
@@ -81,6 +83,14 @@ mod platform {
         unsafe {
             let flags: usize = msg_send![event, modifierFlags];
             let window: *mut AnyObject = msg_send![event, window];
+            // Our own F would take the system's shortcut for full screen, so this stands in for it.
+            if flags & FUNCTION != 0 && flags & OTHERS == 0 && !window.is_null() && key(event).is_some_and(|key| key == u16::from(b'f')) {
+                let again: bool = msg_send![event, isARepeat];
+                if !again {
+                    let () = msg_send![window, performSelector: sel!(toggleFullScreen:), withObject: null_mut::<AnyObject>(), afterDelay: 0.0f64];
+                }
+                return null_mut();
+            }
             if flags & (COMMAND | CONTROL) != 0 || flags & FUNCTION != 0 && key(event).is_some_and(super::is_systems) || window.is_null() {
                 return event;
             }
@@ -107,7 +117,7 @@ mod platform {
     pub fn leave_to_window() {}
 }
 
-/// Whether a key pressed with the Globe key is for AppKit, such as F for full screen. Arrows, F1 and the
+/// Whether a key pressed with the Globe key is for AppKit, such as A for the Dock. Arrows, F1 and the
 /// like say Globe is down even when it isn't. A key our menus have would run its item there, so it
 /// goes to the window, where a text field can have it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -124,10 +134,10 @@ mod tests {
 
     #[test]
     fn globe_shortcuts_are_the_systems_unless_our_menus_would_take_them() {
-        for key in ['f', 'F', 'q', 'a'] {
+        for key in ['a', 'A', 'j'] {
             assert!(is_systems(key as u16), "{key}");
         }
-        for key in ['n', 'N', 'c', 'B', 'e', '0', ' '] {
+        for key in ['n', 'N', 'c', 'B', 'e', 'q', '0', ' '] {
             assert!(!is_systems(key as u16), "{key}");
         }
         // The left arrow, F1 and page up.

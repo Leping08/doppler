@@ -13,7 +13,7 @@ use crate::layers::Layers;
 use crate::palette::Product;
 use crate::theme::Appearance;
 use crate::units::Units;
-use crate::{LOWEST_TILT, NOTICE_SECONDS, State, places, ui};
+use crate::{LOWEST_TILT, NOTICE_SECONDS, State, forecast, places, ui};
 
 const FILE: &str = "settings.json";
 /// Where versions up to 0.2 kept the radar and the look.
@@ -33,6 +33,7 @@ pub struct Prefs {
     pub product: Product,
     pub tilt: f32,
     pub view: Option<View>,
+    pub forecast: forecast::view::Kept,
 }
 
 impl Default for Prefs {
@@ -47,6 +48,7 @@ impl Default for Prefs {
             product: Product::Reflectivity,
             tilt: LOWEST_TILT,
             view: None,
+            forecast: forecast::view::Kept::default(),
         }
     }
 }
@@ -225,6 +227,7 @@ impl State {
                 true => self.kept.saved.view,
                 false => Some(View::of(self.flight.map_or(self.camera, |f| f.to), self.size, self.national)),
             },
+            forecast: self.forecast.to_keep(),
         }
     }
 
@@ -330,6 +333,7 @@ mod tests {
             product: Product::StormRelative,
             tilt: 1.32,
             view: Some(View { lat: 40.5, lon: -124.3, radius_m: 90_000.0, national: false }),
+            forecast: crate::forecast::view::Kept { model: "ifs".into(), field: crate::forecast::field::Field::Wind },
         }
     }
 

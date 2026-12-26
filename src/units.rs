@@ -132,12 +132,25 @@ impl Units {
     }
 
     pub fn wind(self, metres_per_second: f64) -> String {
-        format!("{} {}", whole(metres_per_second * self.wind.per_mps()), self.wind.name())
+        format!("{} {}", whole(self.wind_number(metres_per_second)), self.wind.name())
     }
 
     pub fn temperature(self, celsius: f64) -> String {
-        let degrees = if self.temperature == Temperature::Celsius { celsius } else { celsius * 1.8 + 32.0 };
-        format!("{}\u{b0}", whole(degrees))
+        format!("{}\u{b0}", whole(self.temperature_number(celsius)))
+    }
+
+    // ---- bare numbers, for legends
+
+    pub fn wind_number(self, metres_per_second: f64) -> f64 {
+        metres_per_second * self.wind.per_mps()
+    }
+
+    pub fn temperature_number(self, celsius: f64) -> f64 {
+        if self.temperature == Temperature::Celsius { celsius } else { celsius * 1.8 + 32.0 }
+    }
+
+    pub fn is_metric(self) -> bool {
+        self.distance == Distance::Kilometres
     }
 
     // ---- what the radar measures

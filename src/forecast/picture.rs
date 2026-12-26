@@ -218,6 +218,52 @@ impl Picture {
         Some(Reading { value, kind, bearing: self.bearings.get(cell).map(|b| *b as f64 / 256.0 * 360.0) })
     }
 
+    /// A made-up winter storm over the middle of the country, for snapshots: a low, the front that trails from it, and
+    /// snow in the cold air behind.
+    pub fn example(field: Field, run: Run, hour: u16) -> Self {
+        const COLS: usize = 640;
+        const ROWS: usize = 300;
+        let grid = Grid::lat_lon(COLS, ROWS, [23.0, -128.0], [52.9, -64.1], false).expect("it's sound");
+        let edge = |inside: f32| (inside / 0.8).clamp(0.0, 1.0);
+        let mut bearings = Vec::new();
+        let codes = (0..COLS * ROWS).map(|i| {
+            let (lon, lat) = (-128.0 + (i % COLS) as f32 * 0.1, 23.0 + (i / COLS) as f32 * 0.1);
+            let (x, y) = ((lon + 95.0 - hour as f32 * 0.15) * 0.77, lat - 39.5);
+            let away = x.hypot(y);
+            // How far ahead of the front, which bends back to the southwest.
+            let ahead = if y < 0.0 { x + y * y * 0.08 } else { x + y * 0.3 };
+            let front = (-(ahead / 1.1).powi(2)).exp() * edge(y + 11.0) * edge(1.0 - y);
+            let shield = (-((away - 3.5) / 2.2).powi(2)).exp() * edge(y + 1.0 + x * 0.25);
+            let ripple = 0.86 + 0.14 * (x * 5.0 + y * 2.0).sin() * (y * 3.0 - x * 1.7).cos();
+            let wet = (front.max(shield * 0.7) * ripple).max(0.0);
+            let warm = 16.0 - (lat - 30.0) * 1.1 + 9.0 * (ahead / 2.0).tanh();
+            let kind = if warm > 2.5 { Kind::Rain } else if warm > -1.0 { Kind::Mix } else { Kind::Snow };
+            let deep = (hour as f32 / 6.0).min(6.0);
+            let value = match field {
+                Field::Radar => wet * 62.0 - 6.0,
+                Field::Rate => (wet - 0.15).max(0.0) * 14.0,
+                Field::Precipitation => (wet - 0.1).max(0.0) * 28.0 * deep,
+                Field::Snowfall => if kind == Kind::Snow { (wet - 0.1).max(0.0) * 330.0 * deep } else { 0.0 },
+                Field::Temperature => warm,
+                Field::DewPoint => warm - 3.0 - 9.0 * (1.0 - wet),
+                Field::Wind | Field::Gusts => 24.0 * (away / 4.0) * (1.0 - away / 4.0).exp(),
+                Field::Pressure => 1024.0 - 38.0 * (-(away / 8.0).powi(2)).exp() + (x * 0.2).sin() * 3.0,
+                Field::Cape => {
+                    let humid = if ahead > 0.0 { -(y / 6.0).clamp(-1.0, 0.0) } else { 0.0 };
+                    2600.0 * (-(ahead / 4.0).powi(2)).exp() * humid
+                }
+                Field::Helicity => front * 180.0,
+            };
+            if field == Field::Wind {
+                // Round the low, against the clock and a little inward.
+                let from = (-y).atan2(x).to_degrees() + 160.0;
+                bearings.push((from.rem_euclid(360.0) / 360.0 * 256.0) as u16 as u8);
+            }
+            field.code(value, field.has_kinds().then_some(kind))
+        });
+        Self { field, run, hour, grid, codes: codes.collect(), bearings }
+    }
+
     /// The memory it takes.
     pub fn bytes(&self) -> usize {
         self.codes.len() * 2 + self.bearings.len()

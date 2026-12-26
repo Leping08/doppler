@@ -93,7 +93,7 @@ impl State {
             self.compare = None;
             return;
         }
-        self.hide_rainfall();
+        self.show_radar();
         self.compare.get_or_insert(Compare::with(self.product));
         if self.national {
             self.leave_national();
@@ -101,9 +101,9 @@ impl State {
     }
 
     /// The map is in two halves. Over the national picture they wait for a radar to come back, or
-    /// to be on its way. Under rainfall they wait for the echoes.
+    /// to be on its way. Under rainfall or a forecast they wait for the echoes.
     pub fn is_split(&self) -> bool {
-        self.compare.is_some() && self.rainfall.shown.is_none() && !(self.national && self.national_wanted)
+        self.compare.is_some() && !self.radar_hidden() && !(self.national && self.national_wanted)
     }
 
     /// The product in each half, left first. They're the same without a split.

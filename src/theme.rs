@@ -160,6 +160,11 @@ impl Theme {
         Color::srgb(self.pick(0x5b9dff, 0x1f66e0))
     }
 
+    /// A forecast's own colour, which nothing live has. White is legible on it.
+    pub fn forecast(self) -> Color {
+        Color::srgb(self.pick(0x6b4fd8, 0x6544cf))
+    }
+
     /// Temperatures at weather stations.
     pub fn warm(self) -> Color {
         Color::srgb(self.pick(0xffb09c, 0xb02a1a))

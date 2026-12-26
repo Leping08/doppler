@@ -4,6 +4,7 @@
 //! interface over the map, which `gpu` draws from the same state.
 
 mod alerts;
+mod aside;
 mod cells;
 mod command;
 mod compare;
@@ -210,6 +211,9 @@ pub struct State {
     pub satellite: satellite::Satellite,
     pub stations: stations::Stations,
     pub rainfall: rainfall::Rainfall,
+    pub forecast: forecast::view::Forecast,
+    /// What reads the radar, while either of those hides it.
+    aside: aside::Aside,
     pub sun: sun::Layer,
     pub tiles: tiles::Tiles,
     /// The radars that see the ground in view, while the user steps through them.
@@ -340,6 +344,8 @@ impl State {
             satellite: Default::default(),
             stations: Default::default(),
             rainfall: Default::default(),
+            forecast: forecast::view::Forecast::kept(&prefs.forecast),
+            aside: Default::default(),
             sun: Default::default(),
             tiles: Default::default(),
             nearby: None,
@@ -497,7 +503,7 @@ impl State {
     /// Shows a product. One the national picture lacks goes to a radar that has it: the current
     /// one, or the nearest if that's out of view.
     pub fn choose(&mut self, product: Product) {
-        self.hide_rainfall();
+        self.show_radar();
         self.put(product);
         if self.national && product != Product::Reflectivity {
             self.leave_national();
@@ -874,7 +880,7 @@ impl State {
         self.fit_products();
         (self.scans, self.tilts, self.tilt) = (Vec::new(), Vec::new(), LOWEST_TILT);
         (self.at, self.next_frame) = (None, None);
-        self.rainfall.aside.forget_radar();
+        self.aside.forget_radar();
         self.shown_at = None;
         self.link = Link::Connecting;
         (self.nearby, self.chosen_for) = (None, None);
@@ -886,6 +892,7 @@ impl State {
 
     pub fn open_site(&mut self, site: &'static Site) {
         self.picker = None;
+        self.hide_forecast();
         self.follow(site);
         let home = self.home();
         self.fly(home);
@@ -926,6 +933,10 @@ impl State {
     }
 
     fn site_at(&self, at: [f32; 2]) -> Option<&'static Site> {
+        // A forecast isn't any radar's.
+        if self.forecast.on {
+            return None;
+        }
         let away = |s: &Site| self.away(s.at, at);
         // Over the whole country an airport's is hidden, and would only be in the way of the one beside it.
         SITES.iter().filter(|s| away(s) < 10.0 && !(self.national && s.is_airport())).min_by(|a, b| away(a).total_cmp(&away(b)))
@@ -934,7 +945,7 @@ impl State {
     /// Puts away whatever takes the map's clicks, since only one thing can at a time.
     pub fn end_tools(&mut self) {
         (self.picker, self.editing, self.measure, self.rotation, self.section) = (None, None, None, None, None);
-        self.rainfall.aside.forget_tools();
+        self.aside.forget_tools();
     }
 
     // ---- measuring
@@ -1245,12 +1256,17 @@ impl State {
         self.keep_up(tx.window_visible());
         self.steer_satellite();
         self.steer_tiles();
+        self.steer_forecast();
         let (target, step) = (self.national_target(), (dt / FADE_SECONDS) as f32);
         let mixing = self.national_mix != target;
         self.national_mix += (target - self.national_mix).clamp(-step, step);
-        let turned = self.next_frame.is_some_and(|at| now >= at);
+        let mut turned = self.next_frame.is_some_and(|at| now >= at);
         if turned {
             self.advance();
+            tx.instant();
+        }
+        if self.play_on() {
+            turned = true;
             tx.instant();
         }
         self.notice = self.notice.filter(|n| now < n.1);
@@ -1262,7 +1278,8 @@ impl State {
         if moving || fading || mixing {
             tx.wake_after(Duration::ZERO);
         } else {
-            tx.wake_at(self.next_frame.unwrap_or(f64::INFINITY).min(now.floor() + 1.0));
+            let due = [self.next_frame, self.forecast.next_frame.filter(|at| *at > now)].into_iter().flatten();
+            tx.wake_at(due.fold(now.floor() + 1.0, f64::min));
         }
         moving || refitted || fading || mixing || ticked || turned || was_national != self.national
     }
@@ -1296,7 +1313,8 @@ impl State {
             Key::Escape if self.editing.is_some() => self.editing = None,
             Key::Escape if self.layers_open => self.layers_open = false,
             Key::Escape if self.places_open => self.places_open = false,
-            Key::Escape if self.rainfall.shown.is_some() => self.hide_rainfall(),
+            Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
+            Key::Escape if self.radar_hidden() => self.show_radar(),
             Key::Escape if self.selected_cell().is_some() => self.cells.selected = None,
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape if self.list_open => self.list_open = false,
@@ -1458,6 +1476,7 @@ fn start_feeds(app: AppHandle<State>) {
     satellite::start(&app);
     stations::start(&app);
     rainfall::start(&app);
+    forecast::feed::start(&app);
     tiles::start(&app);
     let located = app.clone();
     let permitted = app.clone();
@@ -1504,6 +1523,7 @@ fn main() {
                     && (!s.layers.stations || s.stations.settled())
                     && s.cells_settled()
                     && s.rainfall.settled()
+                    && s.forecast_settled()
                     && s.tiles_settled()
                     && s.scan().is_some_and(|scan| Product::ALL.map(Product::moment).into_iter().filter(|&m| s.site.measures(m)).all(|m| scan.sweeps[m as usize].as_ref().is_some_and(|s| s.complete())))
         });

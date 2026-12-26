@@ -219,7 +219,7 @@ fn names(s: &State, sun: Sun, card: Option<[f32; 4]>, taken: &mut Vec<[f32; 4]>)
 /// What lies over the map, in its own points. The halves of a split map share one answer.
 fn panels(s: &State, card: Option<[f32; 4]>) -> Vec<[f32; 4]> {
     let [w, h] = s.window;
-    let dock = h - DOCK_H - 2.0 * MARGIN;
+    let dock = h - dock_h(s) - 2.0 * MARGIN;
     let mut over = vec![[0.0, 0.0, w, 56.0], [0.0, above_dock(s, notes_h(s)), if notes_h(s) > 0.0 { NOTES_W } else { 0.0 }, dock]];
     over.extend(card);
     if s.layers_open || s.places_open {
@@ -390,7 +390,7 @@ mod tests {
                     continue;
                 };
                 let card = [left, top, left + W, top + h];
-                let bar = window[1] - DOCK_H - 2.0 * MARGIN;
+                let bar = window[1] - dock_h(&s) - 2.0 * MARGIN;
                 assert!(top >= 52.0 && card[3] <= bar, "{card:?} in {window:?}, {open:b}");
                 if on(0) {
                     assert!(card[2] <= window[0] - PANEL_W - MARGIN, "over the warnings: {open:b}");

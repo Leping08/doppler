@@ -20,8 +20,11 @@
 //!   Hand [`picture::assemble_each`] one piece at a time, since a late total can have dozens.
 //! - **Wind** may follow the grid's own rows and columns. The file says so, and [`picture::assemble`] turns it to
 //!   true north.
+//! - **Credit** goes in [`Model::credit`] if the licence asks for one.
 //! - **What falls** colours simulated radar. A model that says gives each kind as a [`Part::Falling`].
 //!   Where two apply it's a mix. Without any, every echo looks like rain, which a note should mention.
+//! - **Look at it** with `--scene forecast-live`, and scenes like it in `ui.rs`, which wait for a model's own files. Set its
+//!   numbers against another decoder's too, such as `eccodes`.
 //! - **NOAA's files** share a list of contents and a kind of bucket: see `noaa.rs`.
 //! - **GRIB2** is read by `grib.rs`, which refuses what it doesn't know. A new projection goes in `grid.rs` and in the
 //!   shader. Check every new grid and packing against eccodes: `cargo test forecast_dump -- --ignored` writes out what
@@ -30,26 +33,18 @@
 //! Files come from the network, so nothing in them is trusted: lengths are checked and times must match what was asked.
 
 mod aec;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod ecmwf;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
+pub mod feed;
 pub mod field;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod gfs;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
-pub mod grib;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
+mod grib;
 pub mod grid;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod hrrr;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod nbm;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod noaa;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub mod picture;
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 mod rrfs;
+pub mod view;
 
 use crate::net::Result;
 use field::{Field, Kind};
@@ -57,7 +52,6 @@ use field::{Field, Kind};
 pub const HOUR_MS: i64 = 3600 * 1000;
 
 /// Every model, in the order they're offered.
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
 
 /// One run of a model, known by when it starts.
@@ -67,7 +61,6 @@ pub struct Run {
     pub ms: i64,
 }
 
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 impl Run {
     /// The hour of the day it starts, in UTC.
     pub fn hour(self) -> u8 {
@@ -86,7 +79,6 @@ impl Run {
 }
 
 /// What the feed and the map need to know about a model.
-#[allow(dead_code, reason = "the forecast view uses these once it lands")]
 pub trait Model: Sync {
     /// What settings remember it by. Never change it.
     fn id(&self) -> &'static str;
@@ -102,8 +94,8 @@ pub trait Model: Sync {
     /// From one cell to the next, in kilometres.
     fn cell_km(&self) -> f64;
 
-    /// The words its license needs on show.
-    fn credit(&self) -> Option<&'static str> {
+    /// The words its licence needs on show.
+    fn credit(&self) -> Option<Credit> {
         None
     }
 
@@ -149,6 +141,15 @@ pub trait Model: Sync {
     fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found>;
 }
 
+/// Whose work a model is.
+#[derive(Clone, Copy, Debug)]
+pub struct Credit {
+    /// Always on show with the forecast, in a few words.
+    pub short: &'static str,
+    /// Everything the licence asks for, one press away.
+    pub full: &'static str,
+}
+
 /// Everything in one file that makes up a field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
@@ -158,13 +159,20 @@ pub struct Found {
 }
 
 /// An earlier hour of the same run, whose pieces go to [`picture::assemble`] with this hour's.
-#[allow(dead_code, reason = "HRRR needs neither, but other models will")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Earlier {
     /// This is a total since that hour. The rest is the total up to it, which may need earlier hours in turn.
     Rest(u16),
     /// What the field was at that hour, to see how it changed. It needs no hours before that.
     Before(u16),
+}
+
+impl Earlier {
+    pub fn hour(self) -> u16 {
+        match self {
+            Earlier::Rest(hour) | Earlier::Before(hour) => hour,
+        }
+    }
 }
 
 /// One field of one GRIB2 message.

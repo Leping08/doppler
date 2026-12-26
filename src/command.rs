@@ -3,14 +3,19 @@
 use rune::Tx;
 
 use crate::State;
+use crate::forecast::MODELS;
 use crate::palette::Product;
 use crate::rainfall::Period;
+use crate::recovery::now_ms;
 use crate::satellite::kind::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     Show(Product),
     Rainfall(Period),
+    Forecast,
+    NextModel,
+    NextField,
     Play,
     StepBack,
     StepForward,
@@ -59,6 +64,9 @@ impl Command {
         Command::Rainfall(Period::Day),
         Command::Rainfall(Period::TwoDays),
         Command::Rainfall(Period::ThreeDays),
+        Command::Forecast,
+        Command::NextModel,
+        Command::NextField,
         Command::Play,
         Command::StepBack,
         Command::StepForward,
@@ -101,7 +109,10 @@ impl Command {
         match self {
             Command::Show(product) => product.name(),
             Command::Rainfall(period) => period.name(),
-            Command::Play => "Play the past hour",
+            Command::Forecast => "Forecast",
+            Command::NextModel => "Next forecast model",
+            Command::NextField => "Next forecast field",
+            Command::Play => "Play",
             Command::StepBack => "Step back",
             Command::StepForward => "Step forward",
             Command::HigherTilt => "Higher tilt",
@@ -150,6 +161,9 @@ impl Command {
             Command::Rainfall(Period::Day) => "7",
             Command::Rainfall(Period::TwoDays) => "8",
             Command::Rainfall(Period::ThreeDays) => "9",
+            Command::Forecast => "f",
+            Command::NextModel => "k",
+            Command::NextField => "q",
             Command::Play => " ",
             Command::Dealias => "d",
             Command::Smooth => "s",
@@ -197,6 +211,12 @@ impl State {
         match command {
             Command::Show(product) => self.choose(product),
             Command::Rainfall(period) => self.toggle_rainfall(period),
+            Command::Forecast => self.toggle_forecast(),
+            Command::NextModel => self.next_model(),
+            Command::NextField => self.next_field(),
+            Command::Play if self.forecast.on => self.play_forecast(),
+            Command::StepBack if self.forecast.on => self.step_forecast(-1),
+            Command::StepForward if self.forecast.on => self.step_forecast(1),
             Command::Play => self.toggle_play(tx),
             Command::StepBack => self.step(-1),
             Command::StepForward => self.step(1),
@@ -217,7 +237,7 @@ impl State {
             Command::Measure => self.toggle_measure(),
             Command::Rotation => self.toggle_rotation(),
             Command::Section => {
-                self.end_rainfall_for_tool();
+                self.show_radar_for_tool();
                 self.toggle_section();
             }
             Command::FindRadar => self.open_picker(tx),
@@ -240,9 +260,10 @@ impl State {
     /// Whether a command that turns something on has. `None` for one that only does something.
     pub fn is_on(&self, command: Command) -> Option<bool> {
         Some(match command {
-            Command::Show(product) => self.rainfall.shown.is_none() && self.shown_product() == product,
+            Command::Show(product) => !self.radar_hidden() && self.shown_product() == product,
             Command::Rainfall(period) => self.rainfall.shown == Some(period),
-            Command::Play => self.is_playing(),
+            Command::Forecast => self.forecast.on,
+            Command::Play => self.is_playing() || self.forecast.is_playing(),
             Command::Dealias => self.unfold,
             Command::Smooth => self.smooth,
             Command::Compare => self.is_split(),
@@ -269,9 +290,14 @@ impl State {
     /// Whether a command would do anything now.
     pub fn can(&self, command: Command) -> bool {
         match command {
+            Command::NextModel => self.forecast.on && MODELS.len() > 1,
+            Command::NextField => self.forecast.on,
+            // These are of now, or of the past.
+            Command::Cells | Command::Satellite | Command::Clouds(_) | Command::NextClouds | Command::Stations if self.forecast.on => false,
+            Command::Play | Command::StepBack | Command::StepForward if self.forecast.on => self.forecast.steps(now_ms()).len() > 1,
             // The radar and its loop are out of sight.
             Command::Play | Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::NextRadar | Command::PreviousRadar
-                if self.rainfall.shown.is_some() => false,
+                if self.radar_hidden() => false,
             Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.tilts.len()),
             Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
             Command::Play => self.is_playing() || self.times().len() > 1,
@@ -307,6 +333,6 @@ mod tests {
             assert!(Command::ALL.contains(&Command::Show(product)));
         }
         assert_eq!(Command::for_key("+"), Some(Command::ZoomIn));
-        assert_eq!(Command::for_key("q"), None);
+        assert_eq!(Command::for_key("j"), None);
     }
 }

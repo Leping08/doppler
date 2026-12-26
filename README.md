@@ -29,9 +29,11 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | Click a warning | Read it, see the storm's path, and when it comes near your places |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
+| F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
+| K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy and rotation |
 | V | See two products side by side. Click a half to choose which one the product bar and keys change |
-| Space | Play or pause the past hour |
-| ←, → | Step back or forward one scan |
+| Space | Play or pause the past hour, or a forecast |
+| ←, → | Step back or forward one scan, or a forecast's next hour |
 | ↑, ↓ | Go to a higher or lower tilt |
 | D | Dealias velocity, or show it as measured |
 | B, ⇧B | See the same spot from the next or previous radar that reaches it |
@@ -72,10 +74,17 @@ left.
   comes about every six minutes, and the lowest about every minute with storms near the airport. Not every
   airport's radar is always on the air.
 - `level3.rs` opens those files, and the storm cells'.
-- `forecast.rs` says what every weather model has to provide, with a guide to adding one at the top. Nothing shows
-  them yet. `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
+- `forecast.rs` says what every weather model has to provide, with a guide to adding one at the top.
+  `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
   their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
   parts together.
+- `forecast/feed.rs` finds which runs are out and fetches only the field and hours on show, and a few ahead.
+  `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
+  come out one by one, so later ones may be from the run before.
+- `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind and a line
+  every 4 millibars of pressure. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar. Over it,
+  warnings are outlines of those in effect now: no forecast says where there will be warnings.
+- `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
   four times a day. `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
 - `forecast/rrfs.rs` is NOAA's RRFS, which took over from NAM in November 2026: the lower 48 states in 3 km cells, out to

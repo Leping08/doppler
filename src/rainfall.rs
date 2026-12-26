@@ -14,8 +14,6 @@ use crate::geo::{Camera, Point};
 use crate::mosaic::{BUCKET, Grid, NORTH, WEST, decode, time_of};
 use crate::net::{Client, Result};
 use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
-use crate::rotation::Meter;
-use crate::section::Section;
 use crate::{Link, State};
 
 const HOUR_MS: i64 = 3600 * 1000;
@@ -109,37 +107,10 @@ pub enum View {
     NoData,
 }
 
-/// What reads the radar, put aside while rainfall hides it.
-#[derive(Default)]
-pub struct Aside {
-    at: Option<i64>,
-    playing: bool,
-    rotation: Option<Meter>,
-    section: Option<Section>,
-}
-
-impl Aside {
-    /// Where a paused loop will come back to.
-    pub fn paused_at(&self) -> Option<i64> {
-        self.at.filter(|_| !self.playing)
-    }
-
-    /// Another radar has other scans.
-    pub fn forget_radar(&mut self) {
-        *self = Self { section: self.section.take(), rotation: self.rotation.take().map(|_| Meter::default()), ..Self::default() };
-    }
-
-    /// Another tool has taken the map's clicks.
-    pub fn forget_tools(&mut self) {
-        (self.rotation, self.section) = (None, None);
-    }
-}
-
 pub struct Rainfall {
     /// The period on the map, in place of the radar.
     pub shown: Option<Period>,
     pub link: Link,
-    pub aside: Aside,
     /// The one on show, and the one before it.
     totals: Vec<Total>,
     feed: Option<Sender<Ask>>,
@@ -147,7 +118,7 @@ pub struct Rainfall {
 
 impl Default for Rainfall {
     fn default() -> Self {
-        Self { shown: None, link: Link::Connecting, aside: Aside::default(), totals: Vec::new(), feed: None }
+        Self { shown: None, link: Link::Connecting, totals: Vec::new(), feed: None }
     }
 }
 
@@ -195,34 +166,26 @@ impl State {
     }
 
     pub fn show_rainfall(&mut self, period: Period) {
-        if self.rainfall.shown.is_none() {
-            // The rest of the map shows what's true now, since the loop is out of sight.
-            self.rainfall.aside =
-                Aside { at: self.at.take(), playing: self.next_frame.take().is_some(), rotation: self.rotation.take(), section: self.section.take() };
-        }
+        self.put_radar_aside();
+        self.drop_forecast();
         self.rainfall.shown = Some(period);
         self.ask_rainfall();
     }
 
     /// Brings back the radar as it was left.
     pub fn hide_rainfall(&mut self) {
-        if self.rainfall.shown.take().is_none() {
-            return;
-        }
-        self.rainfall.tell(Ask::Show(None));
-        let aside = std::mem::take(&mut self.rainfall.aside);
-        (self.at, self.next_frame) = (aside.at, aside.playing.then_some(self.now));
-        if !self.is_picking() {
-            (self.rotation, self.section) = (aside.rotation, aside.section);
+        if self.drop_rainfall() {
+            self.bring_radar_back();
         }
     }
 
-    /// Makes way for a tool that reads the radar, in place of any put aside.
-    pub fn end_rainfall_for_tool(&mut self) {
-        if self.rainfall.shown.is_some() {
-            self.end_tools();
-            self.hide_rainfall();
+    /// Takes rainfall off the map. Says whether it was there.
+    pub fn drop_rainfall(&mut self) -> bool {
+        let was_shown = self.rainfall.shown.take().is_some();
+        if was_shown {
+            self.rainfall.tell(Ask::Show(None));
         }
+        was_shown
     }
 
     /// Has the feed follow what's on show.
@@ -549,6 +512,7 @@ mod tests {
     use crate::Measure;
     use crate::command::Command;
     use crate::palette::Product;
+    use crate::rotation::Meter;
     use rune::{Key, KeyEvent, Tx};
 
     fn total(period: Period, codes: Vec<u8>, cols: usize) -> Total {

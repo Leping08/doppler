@@ -148,7 +148,7 @@ pub fn panel(s: &State, cx: &Cx<State>) -> Option<El> {
     let left = sun::right(s).map_or(left, |card| card + MARGIN);
     // Layers' notes keep their corner unless there's room beside them.
     let lifted = if right - left < MOST_W + 2.0 * NOTES_W { notes_h(s) } else { 0.0 };
-    let clear = [left, clear_top(s), right, s.window[1] - DOCK_H - 2.0 * MARGIN - lifted];
+    let clear = [left, clear_top(s), right, s.window[1] - dock_h(s) - 2.0 * MARGIN - lifted];
     let tall = (s.window[1] * 0.25).clamp(124.0, 220.0).floor();
     // Placed with room for the usual notes, so that one coming or going doesn't move it.
     let around = 2.0 * PAD + TITLE_H + 6.0 + DISTANCES_H + 4.0;

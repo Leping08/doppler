@@ -294,6 +294,11 @@ impl State {
         self.show_clouds(if self.layers.satellite { kind.next() } else { kind });
     }
 
+    /// The layer is on. Over a forecast it stays hidden: no satellite has seen the hours to come.
+    fn clouds_wanted(&self) -> bool {
+        self.layers.satellite && !self.forecast.on
+    }
+
     /// The time the clouds should match.
     fn clouds_ms(&self) -> i64 {
         self.shown_ms().unwrap_or_else(now_ms)
@@ -308,7 +313,7 @@ impl State {
 
     /// The clouds to draw under what's on show.
     pub fn clouds(&self) -> Option<&Arc<Picture>> {
-        if !self.layers.satellite {
+        if !self.clouds_wanted() {
             return None;
         }
         choose(&self.satellite.pictures, self.layers.clouds, self.clouds_ms(), Area::of(self.camera, self.size), self.satellite_plan())
@@ -324,7 +329,7 @@ impl State {
         /// While more may come, a picture can miss some of the view. Once all has, a gap is there to
         /// stay, and looks like clear sky.
         const MOST_MISSING: [f32; 2] = [0.15, 0.02];
-        if !self.layers.satellite {
+        if !self.clouds_wanted() {
             return None;
         }
         let view = Area::of(self.camera, self.size);
@@ -377,7 +382,7 @@ impl State {
     }
 
     fn satellite_ask(&mut self) -> Ask {
-        if !self.layers.satellite {
+        if !self.clouds_wanted() {
             return Ask::Off;
         }
         if self.resting() || !self.online() || self.size[0] == 0.0 {

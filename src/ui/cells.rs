@@ -60,7 +60,7 @@ fn card_place(s: &State, cell: &Cell, [w, h]: [f32; 2]) -> [f32; 2] {
     const CLEAR: f32 = 22.0;
     let [x, y] = s.camera.project(cell.at, s.size);
     let highest = clear_top(s);
-    let lowest = (s.size[1] - DOCK_H - 2.0 * MARGIN - h).max(highest);
+    let lowest = (s.size[1] - dock_h(s) - 2.0 * MARGIN - h).max(highest);
     let widest = (s.size[0] - w).max(0.0);
     let own: Vec<[f32; 4]> = marks(s, cell).collect();
     let others: Vec<[f32; 4]> = s.shown_cells().iter().filter(|c| c.id != cell.id).flat_map(|c| marks(s, c).skip(1)).collect();

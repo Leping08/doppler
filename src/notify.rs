@@ -279,7 +279,7 @@ impl State {
         if let Some(key) = found.map(|w| w.key.clone()) {
             // It's about what's happening now, so nothing may be left hiding the newest radar.
             self.end_tools();
-            self.hide_rainfall();
+            self.show_radar();
             self.show_newest();
             self.select(&key);
         } else if self.warnings_link == Link::Live {

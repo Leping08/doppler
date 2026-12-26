@@ -189,13 +189,13 @@ impl State {
         }
     }
 
-    /// `None` while the layer is off.
+    /// `None` while the layer is off, or a forecast is on: these are the radar's, and of now.
     pub fn showing_cells(&self) -> Option<Showing<'_>> {
         self.showing_cells_at(now_ms())
     }
 
     fn showing_cells_at(&self, now_ms: i64) -> Option<Showing<'_>> {
-        if !self.layers.cells {
+        if !self.layers.cells || self.forecast.on {
             return None;
         }
         if self.national {

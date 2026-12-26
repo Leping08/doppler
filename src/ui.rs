@@ -2,6 +2,7 @@
 
 mod cells;
 mod compare;
+mod forecast;
 mod layers;
 mod nearby;
 mod names;
@@ -25,6 +26,7 @@ use rune::{Anim, Color, Cursor, Cx, El, LineCap, ScrollSpec, Shape, Transition, 
 use crate::alerts::{Kind, Warning};
 use crate::command::Command;
 use crate::compare::Side;
+use crate::forecast::field::Field;
 use crate::geo::{self, PLACES, RANGE_M, Site};
 use crate::palette::{Moment, Product};
 use crate::places::Place;
@@ -60,6 +62,11 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
     Color::srgb((r as u32) << 16 | (g as u32) << 8 | b as u32)
 }
 
+/// How tall the bar at the bottom is.
+fn dock_h(s: &State) -> f32 {
+    if s.forecast.on { forecast::H } else { DOCK_H }
+}
+
 /// The surface every control sits on.
 fn glass(t: Theme, content: El) -> El {
     // Clear enough to look like glass, and solid enough to read small print on over the strongest echoes.
@@ -81,6 +88,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
     root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
+    if s.forecast.on {
+        root = root.child(forecast::frame(s));
+    }
     root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar(s, cx)).child(dock(s));
     if let Some(panel) = section::panel(s, cx) {
         root = root.child(panel);
@@ -96,6 +106,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.places_open {
         root = root.child(places::panel(s, cx));
+    }
+    if let Some(card) = forecast::credit_card(s) {
+        root = root.child(card);
     }
     if let Some(card) = sun::card(s) {
         root = root.child(card);
@@ -139,19 +152,20 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     };
     let key = satellite::key(s).map(|key| (key, satellite::KEY_H + 6.0));
     let notes = [cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), streets::note(s).map(|n| line("streets", n))];
-    notes.into_iter().flatten().collect()
+    let ahead = forecast::map_notes(s).into_iter().zip(["forecast-warnings", "forecast-area"]).map(|(words, key)| line(key, (words, false)));
+    ahead.chain(notes.into_iter().flatten()).collect()
 }
 
 /// Where a stack of cards `height` tall goes above the dock at the left, and above the rainfall.
 fn above_dock(s: &State, height: f32) -> f32 {
     let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 8.0 } else { 0.0 };
-    (s.window[1] - DOCK_H - 2.0 * MARGIN - 2.0 - rainfall - height).max(56.0)
+    (s.window[1] - dock_h(s) - 2.0 * MARGIN - 2.0 - rainfall - height).max(56.0)
 }
 
 /// How tall a panel under the top bar at the left may be: down to the dock, or to the rainfall.
 fn side_h(s: &State) -> f32 {
     let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 2.0 } else { 0.0 };
-    s.window[1] - 52.0 - DOCK_H - 2.0 * MARGIN - rainfall
+    s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN - rainfall
 }
 
 /// How much of the corner above the dock the layers' notes take.
@@ -176,7 +190,7 @@ fn map(s: &State, side: Side) -> El {
     };
     effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
         .key("map")
-        .label(if s.is_split() { compare::name(s, side) } else { "Radar map".to_owned() })
+        .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else { "Radar map".to_owned() })
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -326,7 +340,7 @@ fn storm_lines(s: &State, alerts: &[&Warning]) -> Vec<[[f32; 2]; 2]> {
     for ring in alerts.iter().flat_map(|w| &w.rings) {
         paths.push(ring.iter().chain(ring.first()).copied().collect());
     }
-    if let Some((w, track)) = s.selected_warning().and_then(|w| Some((w, w.track.as_ref()?))) {
+    if let Some((w, track)) = selected_path(s) {
         paths.push(track.marks(w.expires, s.camera.scale()).into_iter().map(|time| track::middle(&track.at(time))).collect());
     }
     paths.extend(s.shown_cells().iter().map(|c| std::iter::once(c.at).chain(c.ahead.iter().copied()).collect()));
@@ -345,11 +359,17 @@ fn name_room(place: &geo::Place, [x, y]: [f32; 2]) -> (f32, f32, [f32; 4]) {
     (size, half, [x - half - 16.0, y - size - 5.0, x + half + 16.0, y + size + 5.0])
 }
 
+/// The selected storm's path, which a forecast hides.
+fn selected_path(s: &State) -> Option<(&Warning, &track::Track)> {
+    let w = s.selected_warning().filter(|_| !s.forecast.on)?;
+    Some((w, w.track.as_ref()?))
+}
+
 /// Where to write the time beside each mark on the selected storm's path, as many as have room.
 fn path_times(s: &State) -> Vec<(jiff::Timestamp, [f32; 2])> {
     const ROOM: f32 = 40.0;
     const BESIDE: f64 = 26.0;
-    let Some((w, track)) = s.selected_warning().and_then(|w| Some((w, w.track.as_ref()?))) else { return Vec::new() };
+    let Some((w, track)) = selected_path(s) else { return Vec::new() };
     let [dx, dy] = track.direction();
     // A line of storms runs through its mark, so its time goes ahead of that.
     let ahead = if track.points.len() > 1 { 14.0 } else { 0.0 };
@@ -386,7 +406,7 @@ fn measure_pill(s: &State) -> El {
     }
     let top = if y >= from_y { y + CLEAR } else { y - CLEAR - H };
     let highest = clear_top(s);
-    let top = top.clamp(highest, (s.size[1] - DOCK_H - 2.0 * MARGIN - H).max(highest));
+    let top = top.clamp(highest, (s.size[1] - dock_h(s) - 2.0 * MARGIN - H).max(highest));
     let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
     let words = col()
         .role("status")
@@ -416,7 +436,7 @@ fn rotation_card(s: &State) -> El {
     let marks = s.couplet().map_or([y, y], |ends| ends.map(|end| s.camera.project(end, s.size)[1]));
     let (above, below) = (marks[0].min(marks[1]) - CLEAR - h, marks[0].max(marks[1]) + CLEAR);
     let highest = clear_top(s);
-    let lowest = (s.size[1] - DOCK_H - 2.0 * MARGIN - h).max(highest);
+    let lowest = (s.size[1] - dock_h(s) - 2.0 * MARGIN - h).max(highest);
     let top = if below <= lowest || above < highest { below.min(lowest) } else { above };
     let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
     let mut words = col().role("status").h(h).px(14.0).items_center().justify_center();
@@ -479,11 +499,12 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .window_drag()
         .gap(8.0)
-        .child(site_button(s).on_layout(|s: &mut State, [x, ..]| s.lead = x))
+        .child(if s.forecast.on { forecast::back_button(s) } else { site_button(s) }.on_layout(|s: &mut State, [x, ..]| s.lead = x))
         .child(locate_button(s))
         .child(national_button(s))
         .child(measure_button(s))
-        .child(rotation_button(s))
+        // It reads the radar.
+        .children((!s.forecast.on).then(|| rotation_button(s)))
         .child(places::button(s))
         .child(layers::button(s))
         .child(theme_button(s))
@@ -534,7 +555,11 @@ fn locate_button(s: &State) -> El {
 /// A globe: out to the whole country, and back.
 fn national_button(s: &State) -> El {
     let globe = "M7 1A6 6 0 1 1 7 13A6 6 0 1 1 7 1ZM7 1A2.7 6 0 1 1 7 13A2.7 6 0 1 1 7 1ZM1 7H13";
-    let name = if s.national { "Back to the radar" } else { "Show the whole country" };
+    let name = match (s.national, s.forecast.on) {
+        (true, true) => "Zoom back in",
+        (true, false) => "Back to the radar",
+        (false, _) => "Show the whole country",
+    };
     round_button(s.theme, "national", name, icon(s.theme, globe, s.national), |s, _| s.toggle_national())
 }
 
@@ -631,14 +656,14 @@ fn warning_button(s: &State) -> El {
         .on_press(|s: &mut State| s.list_open = !s.list_open);
     let fetched = s.warnings_ms.is_some();
     let doubtful = s.warnings_link == Link::Offline || s.warnings_link == Link::Connecting && fetched || s.warnings_incomplete;
-    let (counts, words) = panel::button(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings);
+    let (counts, words) = panel::button(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings, s.forecast.on);
     for (kind, count) in counts {
         button = button.child(row().gap(5.0).items_center().child(mark(kind)).child(text(count.to_string()).font(STRONG).color(t.ink())));
     }
     if !words.is_empty() {
         button = button.child(text(words).font(BODY).color(if doubtful { t.amber() } else { t.soft() }));
     }
-    glass(t, button.label(panel::button_spoken(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings))).radius(17.0)
+    glass(t, button.label(panel::button_spoken(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings, s.forecast.on))).radius(17.0)
 }
 
 /// A dot for a warning, and a ring for a watch.
@@ -672,6 +697,9 @@ fn warning_panel(s: &State) -> El {
     if let Some((note, color)) = note {
         list = list.child(say(note, color));
     }
+    if s.forecast.on {
+        list = list.child(say("This list is for now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
+    }
     let watched = s.watched();
     let parts = panel::sections(&s.warnings, &watched);
     let is_open = |w: &Warning| Some(&w.key) == s.selected.as_ref();
@@ -699,7 +727,7 @@ fn warning_panel(s: &State) -> El {
             list = list.child(warning_row(s, warning, None, is_open(warning)));
         }
     }
-    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(s.window[1] - 52.0 - DOCK_H - 2.0 * MARGIN).clip_rounded(13.0);
+    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN).clip_rounded(13.0);
     el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 
@@ -801,18 +829,25 @@ fn remaining(w: &Warning) -> String {
 
 fn dock(s: &State) -> El {
     let t = s.theme;
+    if s.forecast.on {
+        return docked(s, forecast::dock(s));
+    }
     let raining = s.rainfall.shown.is_some();
     let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(
         switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth),
     );
-    let bar = col().key("dock").w(DOCK_W).h(DOCK_H).px(DOCK_PAD).pt(6.0).gap(3.0).child(if raining { rainfall::instead_of_timeline(t) } else { timeline(s) }).child(controls);
+    let bar = col().key("dock").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(if raining { rainfall::instead_of_timeline(t) } else { timeline(s) }).child(controls);
+    docked(s, bar)
+}
+
+fn docked(s: &State, bar: El) -> El {
     row()
         .key("dock-place")
-        .absolute(0.0, (s.window[1] - DOCK_H - MARGIN - 2.0).max(0.0))
+        .absolute(0.0, (s.window[1] - dock_h(s) - MARGIN - 2.0).max(0.0))
         .frame_motion(Anim::INSTANT)
         .w_full()
         .justify_center()
-        .child(solid(glass(t, bar).radius(14.0)).key("dock-surface").on_wheel(|_: &mut State, _, _| true))
+        .child(solid(glass(s.theme, bar).radius(14.0)).key("dock-surface").on_wheel(|_: &mut State, _, _| true))
 }
 
 /// The products, and what they show. A split map keeps each half's scale in its header.
@@ -875,9 +910,10 @@ fn timeline(s: &State) -> El {
 
 fn play_button(s: &State) -> El {
     let t = s.theme;
-    let ready = s.times().len() > 1;
+    let ready = s.can(Command::Play);
+    let playing = s.is_on(Command::Play) == Some(true);
     let color = if ready { t.ink() } else { t.soft().alpha(0.5) };
-    let icon = if s.is_playing() {
+    let icon = if playing {
         Shape::new().rounded_rect([1.5, 1.0, 3.2, 10.0], 1.0, color).rounded_rect([7.3, 1.0, 3.2, 10.0], 1.0, color)
     } else {
         Shape::new().fill(vec![[2.0, 0.8], [11.0, 6.0], [2.0, 11.2]], color)
@@ -885,7 +921,7 @@ fn play_button(s: &State) -> El {
     row()
         .key("play")
         .role("button")
-        .label(if s.is_playing() { "Pause" } else { "Play the past hour" })
+        .label(if playing { "Pause" } else if s.forecast.on { "Play the forecast" } else { "Play the past hour" })
         .disabled(!ready)
         .h(28.0)
         .items_center()
@@ -894,7 +930,7 @@ fn play_button(s: &State) -> El {
         .hover(t.tint(0.06))
         .press(t.tint(0.1))
         .focusable(true)
-        .on_press(|s: &mut State, tx: &mut Tx| s.toggle_play(tx))
+        .on_press(|s: &mut State, tx: &mut Tx| s.run(Command::Play, tx))
         .child(canvas(icon).size(12.0, 12.0))
 }
 
@@ -1083,17 +1119,20 @@ fn probe(s: &State, product: Product) -> Option<Probe> {
 fn beam_m(s: &State, at: geo::Point) -> Option<f64> {
     let metres = geo::distance_bearing(s.site.at, at).0;
     // Either half's will do: they're scanned at the same tilt.
-    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && s.rainfall.shown.is_none() && metres < RANGE_M)?;
+    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && !s.radar_hidden() && metres < RANGE_M)?;
     Some(sweep.beam_height_m(metres) + s.site.elevation_m as f64)
 }
 
 /// The national reflectivity under the pointer, and the nearest city.
 fn national_probe(s: &State) -> Option<(Option<f32>, &'static str)> {
-    const CITY: u32 = 40_000;
     let (mosaic, at) = (s.mosaic()?, s.camera.unproject(s.pointer?, s.size));
+    crate::mosaic::covers(at).then(|| (mosaic.half.sample(at), nearest_city(at).name))
+}
+
+fn nearest_city(at: geo::Point) -> &'static geo::Place {
+    const CITY: u32 = 40_000;
     let away = |p: &geo::Place| (p.at.x - at.x).hypot(p.at.y - at.y);
-    let city = PLACES.iter().take_while(|p| p.population >= CITY).min_by(|a, b| away(a).total_cmp(&away(b)))?;
-    crate::mosaic::covers(at).then(|| (mosaic.half.sample(at), city.name))
+    PLACES.iter().take_while(|p| p.population >= CITY).min_by(|a, b| away(a).total_cmp(&away(b))).expect("some are embedded")
 }
 
 fn readout(s: &State) -> El {
@@ -1447,6 +1486,45 @@ pub const SCENES: &[Scene] = &[
         (s.national, s.camera) = (true, geo::country(s.size));
         s.show_rainfall(Period::ThreeDays);
     }),
+    ("forecast", |s| forecast::scene(s, Field::Radar)),
+    ("forecast-light", |s| {
+        forecast::scene(s, Field::Radar);
+        s.theme = Theme::Light;
+    }),
+    ("forecast-satellite", |s| {
+        forecast::scene(s, Field::Radar);
+        s.theme = Theme::Satellite;
+    }),
+    ("forecast-wind", |s| forecast::scene(s, Field::Wind)),
+    ("forecast-pressure", |s| {
+        forecast::scene(s, Field::Pressure);
+        s.theme = Theme::Light;
+    }),
+    ("forecast-snow", |s| {
+        forecast::scene(s, Field::Snowfall);
+        s.layers_open = true;
+    }),
+    ("forecast-warned", forecast::scene_warned),
+    ("forecast-warned-light", |s| {
+        forecast::scene_warned(s);
+        s.theme = Theme::Light;
+    }),
+    ("forecast-late", forecast::scene_late),
+    ("forecast-world", forecast::scene_world),
+    ("forecast-loading", forecast::scene_loading),
+    ("forecast-offline", forecast::scene_offline),
+    // These wait for the feed's own.
+    ("forecast-live", |s| forecast::scene_live(s, "hrrr", Field::Radar, 7)),
+    ("forecast-live-wind", |s| forecast::scene_live(s, "hrrr", Field::Wind, 7)),
+    ("forecast-live-temperature", |s| forecast::scene_live(s, "hrrr", Field::Temperature, 7)),
+    ("forecast-live-pressure", |s| forecast::scene_live(s, "hrrr", Field::Pressure, 7)),
+    ("forecast-live-rain", |s| forecast::scene_live(s, "hrrr", Field::Precipitation, 16)),
+    ("forecast-live-snow", |s| forecast::scene_live(s, "hrrr", Field::Snowfall, 16)),
+    ("forecast-live-energy", |s| forecast::scene_live(s, "hrrr", Field::Cape, 7)),
+    ("forecast-live-euro", |s| forecast::scene_live(s, "ifs", Field::Rate, 60)),
+    ("forecast-live-gfs", |s| forecast::scene_live(s, "gfs", Field::Radar, 60)),
+    ("forecast-live-rrfs", |s| forecast::scene_live(s, "rrfs", Field::Radar, 7)),
+    ("forecast-live-blend", |s| forecast::scene_live(s, "nbm", Field::Snowfall, 60)),
     ("offline", |s| {
         s.theme = Theme::Dark;
         crate::recovery::outage(s);

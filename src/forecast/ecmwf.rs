@@ -7,7 +7,7 @@
 use serde::Deserialize;
 
 use super::field::{Field, Kind};
-use super::{Earlier, Found, Model, Part, Piece, Run};
+use super::{Credit, Earlier, Found, Model, Part, Piece, Run};
 use crate::net::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,13 +82,14 @@ impl Model for Ecmwf {
         25.0
     }
 
-    fn credit(&self) -> Option<&'static str> {
-        Some(
-            "This service is based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF), www.ecmwf.int. \
+    fn credit(&self) -> Option<Credit> {
+        Some(Credit {
+            short: "Based on data and products of ECMWF",
+            full: "This service is based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF), www.ecmwf.int. \
              Doppler converts units, works out rates and snow depths, and smooths between points. This ECMWF data is published under a \
              Creative Commons Attribution 4.0 International (CC BY 4.0) licence, creativecommons.org/licenses/by/4.0. ECMWF does not accept any \
              liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use.",
-        )
+        })
     }
 
     fn fields(&self) -> &'static [Field] {

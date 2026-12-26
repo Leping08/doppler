@@ -116,7 +116,7 @@ fn third_line(r: &Reading) -> Option<(f64, bool)> {
 /// Draws the stations, marking where they are as `taken`, and the card for the one under the pointer.
 pub fn plots(s: &State, taken: &mut Vec<[f32; 4]>) -> (El, Option<El>) {
     let mut layer = el().key("stations").absolute(0.0, 0.0).w_full().h_full().inert();
-    if !s.layers.stations {
+    if !s.layers.stations || s.forecast.on {
         return (layer, None);
     }
     let now = now_ms();
@@ -205,7 +205,7 @@ fn card(s: &State, plot: &Plot, now_ms: i64) -> El {
     let [left, _, right, _] = plot.rect;
     let x = if right + CLEAR + W <= s.size[0] { right + CLEAR } else { left - CLEAR - W };
     let highest = clear_top(s);
-    let lowest = (s.size[1] - DOCK_H - 2.0 * MARGIN - h).max(highest);
+    let lowest = (s.size[1] - dock_h(s) - 2.0 * MARGIN - h).max(highest);
     let y = (plot.at[1] - h / 2.0).clamp(highest, lowest);
     el().key("station-card").inert().absolute(x.round(), y.round()).frame_motion(Anim::INSTANT).child(content)
 }
@@ -242,7 +242,7 @@ fn words(s: &State, r: &Reading, now_ms: i64) -> Vec<(String, Color)> {
 
 /// Why the layer is on but shows little or nothing, and whether that's trouble.
 pub fn note(s: &State, now_ms: i64) -> Option<(&'static str, bool)> {
-    if !s.layers.stations {
+    if !s.layers.stations || s.forecast.on {
         return None;
     }
     // A playing loop is judged by its first frame throughout, so that this doesn't come and go.

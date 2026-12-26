@@ -127,6 +127,11 @@ impl State {
         self.machine.resting()
     }
 
+    /// Someone may be looking at the window.
+    pub fn in_sight(&self) -> bool {
+        self.machine.visible && !self.machine.resting
+    }
+
     pub fn on_power(&mut self, event: PowerEvent, _: &mut Tx) {
         if let PowerEvent::DidWake { .. } = event {
             self.wake();
@@ -159,10 +164,11 @@ impl State {
     pub fn count_hidden(&mut self, now_ms: i64) {
         self.rest(self.machine.visible, now_ms);
         self.steer_satellite();
+        self.steer_forecast();
     }
 
-    fn links(&mut self) -> [&mut Link; 4] {
-        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.warnings_link]
+    fn links(&mut self) -> [&mut Link; 5] {
+        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.forecast.link, &mut self.warnings_link]
     }
 
     fn set_links(&mut self, to: Link) {
@@ -187,6 +193,9 @@ impl State {
             self.stations.tell(Show::Again);
             self.retry_cells();
             self.rainfall.tell(rainfall::Ask::Again);
+            if let Some(feed) = &self.forecast.feed {
+                feed.again();
+            }
         }
         if let Some(feed) = &self.warnings_feed {
             feed.send(()).ok();
@@ -250,12 +259,12 @@ impl State {
 
     /// Keeps a paused loop's frame through the scans that are about to arrive, however old it is.
     pub fn hold_frame(&mut self) {
-        self.held = self.at.filter(|_| !self.is_playing()).or(self.rainfall.aside.paused_at());
+        self.held = self.at.filter(|_| !self.is_playing()).or(self.aside.paused_at());
     }
 
     /// The frame a paused loop rests on is being kept past its hour.
     pub fn holding(&self) -> bool {
-        self.held.is_some() && (self.held == self.at || self.held == self.rainfall.aside.paused_at())
+        self.held.is_some() && (self.held == self.at || self.held == self.aside.paused_at())
     }
 }
 

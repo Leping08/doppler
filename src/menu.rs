@@ -17,6 +17,7 @@ const MENUS: &[(&str, &[&[Command]])] = &[
         &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunCard, Command::SunRing, Command::Names],
         &[Command::Clouds(Kind::Infrared), Command::Clouds(Kind::WaterVapor), Command::Clouds(Kind::Visible), Command::NextClouds],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
+        &[Command::Forecast, Command::NextModel, Command::NextField],
         &[Command::Compare],
         &[Command::NextMap, Command::Theme],
         &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],
@@ -195,7 +196,7 @@ mod tests {
     fn titles_are_written_as_mac_menus_are() {
         let titles = [Command::Locate, Command::Recentre, Command::Section, Command::National, Command::FindRadar].map(|c| title(c, None));
         assert_eq!(titles, ["Go to My Location", "Recentre on the Radar", "Cross-Section", "The Whole Country", "Find a Radar\u{2026}"]);
-        assert_eq!(title(Command::Play, Some(false)), "Play the Past Hour");
+        assert_eq!(title(Command::Play, Some(false)), "Play");
         assert_eq!(title(Command::Play, Some(true)), "Pause");
     }
 

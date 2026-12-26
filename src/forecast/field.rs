@@ -106,6 +106,42 @@ impl Field {
         }
     }
 
+    /// For the button that shows it.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Field::Radar => "Radar",
+            Field::Precipitation => "Total rain",
+            Field::Snowfall => "Total snow",
+            Field::Temperature => "Temp",
+            Field::Gusts => "Gusts",
+            Field::Cape => "Energy",
+            Field::Helicity => "Rotation",
+            other => other.name(),
+        }
+    }
+
+    /// What it is, in a few words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Field::Radar => "What radar may see",
+            Field::Rate => "How fast it falls",
+            Field::Precipitation => "Rain, and water in snow",
+            Field::Snowfall => "New snow\u{2019}s depth",
+            Field::Temperature => "Near the ground",
+            Field::DewPoint => "How humid it is",
+            Field::Wind => "Near the ground",
+            Field::Gusts => "Strongest gusts",
+            Field::Pressure => "At sea level",
+            Field::Cape => "Fuel for storms",
+            Field::Helicity => "In storms\u{2019} updrafts",
+        }
+    }
+
+    /// Its colours depend on what falls.
+    pub fn has_kinds(self) -> bool {
+        matches!(self, Field::Radar | Field::Rate)
+    }
+
     /// Adds up from the start of the run, rather than being true at one time.
     pub fn is_total(self) -> bool {
         matches!(self, Field::Precipitation | Field::Snowfall)
@@ -124,6 +160,12 @@ impl Field {
             Field::Helicity => (0.0, 1500.0, None),
         };
         Scale { least, most, knee }
+    }
+
+    /// The values at the ends of the scale that codes run along.
+    pub fn ends(self) -> (f32, f32) {
+        let Scale { least, most, .. } = self.scale();
+        (least, most)
     }
 
     /// NaN is no data. Anything past the ends of the scale is at them.
@@ -270,6 +312,46 @@ impl Field {
             Field::Cape => (0.0, 6000.0),
             Field::Helicity => (0.0, 300.0),
         })
+    }
+
+    /// Where a value sits along the legend, from 0 to 1.
+    pub fn along_legend(self, value: f32) -> f32 {
+        let (lo, hi) = self.legend().unwrap_or(self.ends());
+        let along = match self.scale().knee {
+            Some(knee) => (value.max(0.0) / knee).ln_1p() / (hi / knee).ln_1p(),
+            None => (value - lo) / (hi - lo),
+        };
+        along.clamp(0.0, 1.0)
+    }
+
+    /// The value at a place along the legend.
+    pub fn on_legend(self, along: f32) -> f32 {
+        let (lo, hi) = self.legend().unwrap_or(self.ends());
+        match self.scale().knee {
+            Some(knee) => (along * (hi / knee).ln_1p()).exp_m1() * knee,
+            None => lo + along * (hi - lo),
+        }
+    }
+
+    /// The legend's marks, in the user's units: each one's value, and what it says.
+    pub fn ticks(self, units: Units) -> Vec<(f32, String)> {
+        if self == Field::Rate {
+            let marks: &[f64] = if units.is_metric() { &[0.2, 1.0, 2.0, 5.0, 10.0] } else { &[0.01, 0.05, 0.1, 0.2, 0.5] };
+            let per = if units.is_metric() { 1.0 } else { MM_PER_INCH };
+            return marks.iter().map(|mark| ((mark * per) as f32, mark.to_string())).collect();
+        }
+        let Some((lo, hi)) = self.legend() else { return Vec::new() };
+        let shown = |value: f32| match self {
+            Field::Temperature | Field::DewPoint => units.temperature_number(value as f64),
+            Field::Wind | Field::Gusts => units.wind_number(value as f64),
+            _ => value as f64,
+        };
+        let (from, to) = (shown(lo), shown(hi));
+        // Longer numbers need more room.
+        let most = if to >= 1000.0 { 6.0 } else { 8.0 };
+        let step = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0].into_iter().find(|step| (to - from) / step <= most).unwrap_or(5000.0);
+        let marks = (1..).map(|i| ((from / step).floor() + i as f64) * step).take_while(|mark| *mark < to - step * 0.2);
+        marks.map(|mark| (lo + ((mark - from) / (to - from)) as f32 * (hi - lo), if self == Field::Cape { crate::units::thousands(mark as i64) } else { format!("{mark}") })).collect()
     }
 
     /// A value as the user reads it.

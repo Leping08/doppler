@@ -2,6 +2,7 @@
 
 mod cells;
 mod clouds;
+mod forecast;
 mod ground;
 mod sun;
 
@@ -134,6 +135,7 @@ struct Engine {
     sweeps: Vec<SweepTexture>,
     grids: Vec<GridTexture>,
     clouds: clouds::Clouds,
+    forecasts: forecast::Forecasts,
     /// The rainfall on show, and the one before it.
     totals: Vec<GridTexture>,
     shapes: Option<Shapes>,
@@ -181,6 +183,7 @@ impl Engine {
             sweeps: Vec::new(),
             grids: Vec::new(),
             clouds: clouds::Clouds::new(device),
+            forecasts: forecast::Forecasts::new(device),
             totals: Vec::new(),
             shapes: None,
             ruler: None,
@@ -331,6 +334,7 @@ impl Engine {
         if let Some(texture) = scene.rain.and_then(|grid| self.totals.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.rainfall(pass, texture, pipelines, scene, base);
         }
+        self.forecasts.draw(pass, format, scene, &base);
         self.ground.lay_roads(pass, format, place, lines.over * laid);
 
         let half = [base.slot[2] / base.scale / 2.0, base.slot[3] / base.scale / 2.0];
@@ -368,7 +372,7 @@ impl Engine {
         layer(Layer::State, line(1.1, ink, 0.42));
 
         if let Some(shapes) = &self.shapes {
-            shapes.draw(pass, &pen, scene.selected);
+            shapes.draw(pass, &pen, scene.selected, scene.ahead);
         }
         // Over the warnings' shapes and under the selected storm's path.
         if let Some(tracks) = &self.tracks {
@@ -385,9 +389,9 @@ impl Engine {
             pen.pick(pass, &Stroke { width, color, round: true });
             pass.draw(0..4, range);
         };
-        // The airports' come last. They'd crowd the whole country.
-        let count = SITES.partition_point(|s| !s.is_airport()) as u32;
-        if !scene.national {
+        // The airports' come last. They'd crowd the whole country. A forecast isn't any radar's.
+        let count = if scene.ahead { 0 } else { SITES.partition_point(|s| !s.is_airport()) as u32 };
+        if !scene.national && !scene.ahead {
             let airports = count..SITES.len() as u32;
             dots(5.5, line(0.0, halo, 0.8).color, airports.clone());
             dots(3.0, line(0.0, paint.site, 0.9).color, airports);
@@ -397,7 +401,7 @@ impl Engine {
         if let Some(i) = hovered {
             dots(9.0, opaque(paint.current_site), i..i + 1);
         }
-        if !scene.national {
+        if !scene.national && !scene.ahead {
             dots(12.0, line(0.0, halo, 0.85).color, current..current + 1);
             dots(8.0, opaque(paint.current_site), current..current + 1);
         }
@@ -546,22 +550,25 @@ impl Shapes {
         }
     }
 
-    /// Least urgent first, so a tornado warning is never under a thunderstorm's; the selected one on top.
-    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, selected: Option<&str>) {
+    /// Least urgent first, so a tornado warning is never under a thunderstorm's; the selected one on top. Over a forecast
+    /// they're only outlines, since they say what's in effect now rather than then.
+    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, selected: Option<&str>, ahead: bool) {
         if self.of.is_empty() {
             return;
         }
         let (rest, top): (Vec<_>, Vec<_>) = self.of.iter().zip(&self.ranges).rev().partition(|(w, _)| Some(w.key.as_str()) != selected);
         for (chosen, (warning, (fill, outline))) in rest.into_iter().map(|w| (false, w)).chain(top.into_iter().map(|w| (true, w))) {
             let [r, g, b] = warning.kind.color().map(|c| c as f32 / 255.0);
-            pen.fill(pass, [r, g, b, if chosen { 0.16 } else { 0.05 }]);
-            pass.set_vertex_buffer(0, self.vertices.slice(..));
-            pass.draw(fill.clone(), 0..1);
+            if !ahead {
+                pen.fill(pass, [r, g, b, if chosen { 0.16 } else { 0.05 }]);
+                pass.set_vertex_buffer(0, self.vertices.slice(..));
+                pass.draw(fill.clone(), 0..1);
+            }
             pass.set_vertex_buffer(0, self.segments.slice(..));
-            let width = if chosen { 3.0 } else { 1.8 };
-            pen.pick(pass, &Stroke { width: width + 2.4, color: [0.02, 0.03, 0.05, 1.0], round: true });
+            let (width, solid) = (if chosen { 3.0 } else { 1.8 }, if ahead && !chosen { 0.75 } else { 1.0 });
+            pen.pick(pass, &Stroke { width: width + 2.4, color: [0.02, 0.03, 0.05, solid], round: true });
             pass.draw(0..4, outline.clone());
-            pen.pick(pass, &Stroke { width, color: [r, g, b, 1.0], round: true });
+            pen.pick(pass, &Stroke { width, color: [r, g, b, solid], round: true });
             pass.draw(0..4, outline.clone());
         }
     }
@@ -742,6 +749,10 @@ struct Scene<'a> {
     grid_opacity: f32,
     /// Rainfall, which takes the radar's place.
     rain: Option<&'a Arc<Grid>>,
+    /// A forecast, which takes it too.
+    forecast: Option<&'a Arc<crate::forecast::picture::Picture>>,
+    /// The map is of a time to come, whether or not its forecast has loaded.
+    ahead: bool,
     sun: Option<crate::sun::Sun>,
     national: bool,
     product: Product,
@@ -776,17 +787,20 @@ impl Compositor<State> for Map {
         let state = &f.rt.state;
         let fade = state.national_opacity();
         // A playing loop keeps to one level of detail, so its last frame doesn't jump out.
-        let raining = state.rainfall.shown.is_some();
+        let hidden = state.radar_hidden();
         let rain = state.rainfall.total().map(|t| &t.grid);
-        let grid = state.mosaic().filter(|_| fade > 0.0 && !raining).map(|m| {
+        let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| {
             let scale = (state.camera.scale() * DENSITY) as f32;
             if state.is_playing() { m.half.clone() } else { detail(m, scale).clone() }
         });
         engine.clouds.prepare(f.device, f.queue, state.clouds(), state.theme);
-        engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !raining)), grid.as_ref(), rain, &state.warnings);
+        let forecast = state.forecast_picture();
+        engine.forecasts.prepare(f.device, f.queue, forecast);
+        engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
-        engine.path = state.selected_warning().and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
+        // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
+        engine.path = state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
         engine.ground.load(f.device, f.queue, &state.tiles, state.detailed_ground());
         f.prepare_ui();
@@ -806,6 +820,7 @@ impl Compositor<State> for Map {
             let product = side.pick(left, right);
             engine.pipelines(device, site.format);
             engine.clouds.pipeline(device, site.format);
+            engine.forecasts.pipeline(device, site.format);
             engine.ground.ready(device, site.format);
             let [x, y, w, h] = site.instance.rect;
             let slot = [x - site.origin[0], y - site.origin[1], w, h];
@@ -817,10 +832,12 @@ impl Compositor<State> for Map {
                 hovered_site: state.hovered_site,
                 selected: state.selected.as_deref(),
                 clouds: state.clouds(),
-                sweep: state.sweep_in(side).filter(|_| !raining),
+                sweep: state.sweep_in(side).filter(|_| !hidden),
                 grid: grid.as_ref(),
                 grid_opacity: fade,
                 rain: state.rainfall.total().map(|t| &t.grid),
+                forecast: state.forecast_picture(),
+                ahead: state.forecast.on,
                 sun: state.sun(),
                 national: state.national,
                 product,

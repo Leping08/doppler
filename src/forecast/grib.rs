@@ -13,7 +13,7 @@ const MOST_POINTS: usize = 8_000_000;
 /// A message usually holds one field. Winds may come as two.
 const MOST_FIELDS: usize = 4;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Message {
     pub grid: Grid,
     /// When the run began, in Unix milliseconds.

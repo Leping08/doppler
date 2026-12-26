@@ -196,10 +196,10 @@ pub struct Layer {
 }
 
 impl State {
-    /// The time the sun is shown for: now, or a past scan's while that's on show.
+    /// The time the sun is shown for: now, or that of a past scan or a forecast while one is on show.
     pub fn sun_ms(&self) -> i64 {
         let past = self.shown_ms().filter(|_| !self.at_newest());
-        self.sun.staged_ms.or(past).unwrap_or_else(now_ms)
+        self.sun.staged_ms.or(self.forecast_ms()).or(past).unwrap_or_else(now_ms)
     }
 
     pub fn sun(&self) -> Option<Sun> {

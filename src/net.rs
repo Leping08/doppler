@@ -11,6 +11,16 @@ pub fn is_refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
     matches!(error.downcast_ref(), Some(ureq::Error::StatusCode(400..500)))
 }
 
+/// The network or the server is in trouble, so the same request may well work in a while. Anything else that goes wrong
+/// is wrong with the file.
+pub fn is_passing(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    match error.downcast_ref::<ureq::Error>() {
+        Some(ureq::Error::StatusCode(code)) => matches!(code, 408 | 429 | 500..),
+        Some(_) => true,
+        None => error.is::<std::io::Error>(),
+    }
+}
+
 /// Requests under way that nothing may hold up.
 static PRESSING: AtomicUsize = AtomicUsize::new(0);
 /// The server was reached, and has nothing there.
@@ -89,6 +99,33 @@ impl Client {
             return Err("the server didn't send the part asked for".into());
         }
         Ok(answer.body_mut().with_config().limit(len as u64 + 1).read_to_vec()?)
+    }
+
+    /// Part of a file, from one byte up to another or to its end, of at most `most` bytes. It's given up as soon as
+    /// `wanted` says no.
+    pub fn range_while(&self, url: &str, from: u64, to: Option<u64>, most: u64, mut wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
+        let _turn = self.turn();
+        let to_end = from.saturating_add(most);
+        let last = to.unwrap_or(to_end).saturating_sub(1);
+        if last < from || last >= to_end {
+            return Err(format!("a part of a file from {from} to {last}").into());
+        }
+        let mut answer = self.agent.get(url).header("Range", format!("bytes={from}-{last}")).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
+        let place = answer.headers().get("Content-Range").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        // A server may ignore the range and send the whole file.
+        if answer.status().as_u16() != 206 || !place.starts_with(&format!("bytes {from}-")) {
+            return Err("the server didn't send the part asked for".into());
+        }
+        let mut body = answer.body_mut().with_config().limit(most + 1).reader();
+        let (mut bytes, mut chunk) = (Vec::new(), vec![0; 64 << 10]);
+        while wanted() {
+            match body.read(&mut chunk)? {
+                0 if to.is_some_and(|to| bytes.len() as u64 != to - from) => return Err("a part of a file that was cut off".into()),
+                0 => return Ok(Some(bytes)),
+                n => bytes.extend_from_slice(&chunk[..n]),
+            }
+        }
+        Ok(None)
     }
 
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>> {
