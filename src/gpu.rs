@@ -1,6 +1,7 @@
 //! Draws the map at its slot in Rune's scene: land, the radar sweep, borders and warnings.
 
 mod cells;
+mod sun;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -97,6 +98,7 @@ struct Pipelines {
     national: RenderPipeline,
     clouds: RenderPipeline,
     rainfall: RenderPipeline,
+    sun: RenderPipeline,
 }
 
 struct SweepTexture {
@@ -302,6 +304,7 @@ impl Engine {
             national: build("national", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             clouds: build("clouds", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             rainfall: build("rainfall", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
+            sun: build("sun", &[], PrimitiveTopology::TriangleStrip, &[]),
         };
         self.pipelines.insert(format, pipelines);
     }
@@ -321,6 +324,10 @@ impl Engine {
 
         if let Some(texture) = scene.clouds.and_then(|picture| self.clouds.iter().find(|c| Arc::ptr_eq(&c.picture, picture))) {
             self.clouds(pass, texture, pipelines, scene, base);
+        }
+        // Under every echo, so that none changes colour.
+        if let Some(sun) = scene.sun {
+            sun::draw(pass, &pipelines.sun, sun, scene, base);
         }
         if let Some(texture) = scene.grid.and_then(|grid| self.grids.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.national(pass, texture, pipelines, scene, base);
@@ -749,6 +756,7 @@ struct Scene<'a> {
     grid_opacity: f32,
     /// Rainfall, which takes the radar's place.
     rain: Option<&'a Arc<Grid>>,
+    sun: Option<crate::sun::Sun>,
     national: bool,
     product: Product,
     unfold: bool,
@@ -815,6 +823,7 @@ impl Compositor<State> for Map {
                 grid: grid.as_ref(),
                 grid_opacity: fade,
                 rain: state.rainfall.total().map(|t| &t.grid),
+                sun: state.sun(),
                 national: state.national,
                 product,
                 unfold: state.unfold,

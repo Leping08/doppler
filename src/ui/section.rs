@@ -145,6 +145,7 @@ pub fn panel(s: &State, cx: &Cx<State>) -> Option<El> {
     let right = s.window[0] - MARGIN - if s.list_open { PANEL_W + MARGIN } else { 0.0 };
     let beside = lead(cx) + 320.0 + MARGIN;
     let left = if (s.layers_open || s.places_open) && right - beside > 420.0 { beside } else { MARGIN };
+    let left = sun::right(s).map_or(left, |card| card + MARGIN);
     // Layers' notes keep their corner unless there's room beside them.
     let lifted = if right - left < MOST_W + 2.0 * NOTES_W { notes_h(s) } else { 0.0 };
     let clear = [left, clear_top(s), right, s.window[1] - DOCK_H - 2.0 * MARGIN - lifted];

@@ -30,6 +30,7 @@ mod rotation;
 mod satellite;
 mod section;
 mod stations;
+mod sun;
 mod sweep;
 mod theme;
 mod track;
@@ -207,6 +208,7 @@ pub struct State {
     pub satellite: satellite::Satellite,
     pub stations: stations::Stations,
     pub rainfall: rainfall::Rainfall,
+    pub sun: sun::Layer,
     /// The radars that see the ground in view, while the user steps through them.
     pub nearby: Option<nearby::Nearby>,
     /// The ground the radar was stepped to for.
@@ -335,6 +337,7 @@ impl State {
             satellite: Default::default(),
             stations: Default::default(),
             rainfall: Default::default(),
+            sun: Default::default(),
             nearby: None,
             chosen_for: None,
             appearance: prefs.appearance,
@@ -1203,6 +1206,7 @@ impl State {
         self.now = now;
         if ticked {
             self.find_zones();
+            self.find_sun_zone();
             self.keep_prefs();
         }
         let mut moving = false;
@@ -1432,7 +1436,14 @@ fn start_feeds(app: AppHandle<State>) {
         s.refresh_menu();
     }));
     let zoned = app.clone();
-    let zone_finder = zones::Finder::start(move |at, found| zoned.update(move |s, _| s.hear_zones(&at, found)));
+    let zone_finder = zones::Finder::start(move |at, found, time_zone| {
+        zoned.update(move |s, _| {
+            if found.is_some() || time_zone.is_some() {
+                s.hear_time_zone(&at, time_zone.as_deref());
+            }
+            s.hear_zones(&at, found);
+        })
+    });
     cells::start(&app);
     satellite::start(&app);
     stations::start(&app);

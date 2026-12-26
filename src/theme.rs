@@ -64,6 +64,12 @@ pub struct Paint {
     pub rotation: [f32; 3],
     /// The coldest cloud tops, and how strongly they show.
     pub cloud: [f32; 4],
+    /// Laid over land and water where it's fully night, and where it's day.
+    pub night: [f32; 4],
+    pub day: [f32; 4],
+    /// The line where the sun is rising, and where it's setting.
+    pub sunrise: [f32; 3],
+    pub sunset: [f32; 3],
 }
 
 impl Theme {
@@ -114,6 +120,15 @@ impl Theme {
     /// Dew points at weather stations.
     pub fn damp(self) -> Color {
         Color::srgb(self.pick(0x8ce8b4, 0x0b6b3a))
+    }
+
+    /// Where and when the sun rises, and the sun itself. Paler than a severe thunderstorm's gold.
+    pub fn sunrise(self) -> Color {
+        Color::srgb(self.pick(0xffe8a3, 0xa87900))
+    }
+
+    pub fn sunset(self) -> Color {
+        Color::srgb(self.pick(0xff945a, 0xc24a0c))
     }
 
     /// A wash over a surface, for fills, borders and hovers.
@@ -168,6 +183,10 @@ impl Theme {
                 measure: [0.36, 0.74, 1.0],
                 rotation: [0.95, 0.68, 1.0],
                 cloud: [0.74, 0.8, 0.9, 0.36],
+                night: [0.0, 0.004, 0.02, 0.62],
+                day: [0.9, 0.93, 1.0, 0.07],
+                sunrise: [1.0, 0.91, 0.64],
+                sunset: [1.0, 0.56, 0.3],
             },
             Paint {
                 land: [1.0, 1.0, 1.0],
@@ -179,6 +198,10 @@ impl Theme {
                 measure: [0.05, 0.36, 0.86],
                 rotation: [0.52, 0.08, 0.72],
                 cloud: [0.47, 0.46, 0.47, 0.36],
+                night: [0.13, 0.17, 0.36, 0.36],
+                day: [1.0, 1.0, 1.0, 0.0],
+                sunrise: [0.86, 0.66, 0.1],
+                sunset: [0.88, 0.36, 0.08],
             },
         )
     }

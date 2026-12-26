@@ -43,6 +43,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
 | I | Satellite clouds under the radar |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
+| U | Sunrise and sunset: day, twilight and night on the map, the line where the sun is rising or setting, and the sun's direction, height and times at a place |
 | H | County and highway names, which appear as you zoom in |
 | Y | Show every layer and view in one panel |
 | N, or zoom out | Show the whole country. Zoom in anywhere to return to live radar |
@@ -91,13 +92,19 @@ left.
 - `satellite.rs` fetches infrared pictures from NOAA nowCOAST. Infrared shows cold cloud tops, so low
   cloud and fog may not show, and very cold ground can look like thin cloud. Alaska isn't covered.
 - `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
+- `sun.rs` works out where the sun is on your Mac, with NOAA's solar equations. Rising and setting times are for
+  a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
+  minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
+  is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
+  is straight up. While a past scan is on show, the sun is where it was then. `ui/sun.rs` draws the card and the ring.
 - `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches.
 - `track.rs` projects a warned storm in a straight line from where the Weather Service last located
   it, until the warning ends. Arrival times are estimates: storms turn, speed up and slow down.
 - `places.rs` keeps your saved places, and `ui/places.rs` draws their pins and panel.
 - `zones.rs` looks up the county and forecast zone of each of your places, since watches name zones
-  rather than draw a shape. This sends the place's coordinates to the Weather Service.
+  rather than draw a shape. This sends the place's coordinates to the Weather Service. While sunrise and sunset
+  are on, it looks up time zones too: for the place shown, or for the middle of the view to about a kilometre.
 - `notify.rs` posts a notification when a warning or watch covers a saved place, and again only if it
   gets worse or reaches another one. Watches come without a sound.
 - `panel.rs` decides what the warnings list and its button say.

@@ -301,3 +301,35 @@ fn clouds_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     if alpha < 0.004 { discard; }
     return output(vec4<f32>(view.b.rgb, alpha));
 }
+
+// ---- day and night, and the line between them
+// a.x: pixels per point. b: sin and cos of the sun's declination, how far east of it the vertices'
+// origin is in radians, and that origin's mercator latitude. c and ink: the washes over night and day.
+// d and e: the line's colour where the sun is rising and where it's setting.
+
+@vertex
+fn sun_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return radar_corner(i);
+}
+
+@fragment
+fn sun_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    // As in `sun.rs`: where the sun's edge meets the horizon, and how far down full night is.
+    const HORIZON = -0.833;
+    const NIGHT = 18.0;
+    let m = view.center + (at.xy - view.slot.xy - view.slot.zw * 0.5) / view.scale;
+    let y = view.b.w - m.y * TAU;
+    let past_noon = m.x * TAU + view.b.z;
+    let up = degrees(asin(clamp(tanh(y) * view.b.x + view.b.y * cos(past_noon) / cosh(y), -1.0, 1.0)));
+    let down = HORIZON - up;
+    // Points past the line, on the night side.
+    let past = down / max(length(vec2<f32>(dpdx(up), dpdy(up))), 1e-6) / view.a.x;
+    let left = 1.0 - clamp(down / (NIGHT + HORIZON), 0.0, 1.0);
+    let night = smoothstep(-1.0, 1.0, past) * (1.0 - 0.72 * left * left);
+    let wash = mix(vec4<f32>(view.ink.rgb * view.ink.a, view.ink.a), vec4<f32>(view.c.rgb * view.c.a, view.c.a), night);
+    let line = 0.62 * exp(-past * past / 2.2) + 0.26 * exp(-abs(past) / 9.0);
+    let color = mix(view.d.rgb, view.e.rgb, smoothstep(-0.05, 0.05, sin(past_noon)));
+    let c = wash * (1.0 - line) + vec4<f32>(color, 1.0) * line;
+    if c.a < 0.002 { discard; }
+    return output(vec4<f32>(c.rgb / c.a, c.a));
+}

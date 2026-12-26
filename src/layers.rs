@@ -10,13 +10,15 @@ pub struct Layers {
     pub cells: bool,
     pub satellite: bool,
     pub stations: bool,
+    /// Day and night, and the sun at a place.
+    pub sun: bool,
     /// County names and highway shields, once the map is close enough for them.
     pub names: bool,
 }
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { cells: false, satellite: false, stations: false, names: true }
+        Self { cells: false, satellite: false, stations: false, sun: false, names: true }
     }
 }
 

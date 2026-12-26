@@ -11,6 +11,7 @@ mod satellite;
 mod section;
 pub mod settings;
 mod stations;
+mod sun;
 
 pub use cells::cell_at;
 pub use places::place_at;
@@ -93,6 +94,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if s.places_open {
         root = root.child(places::panel(s, cx));
+    }
+    if let Some(card) = sun::card(s) {
+        root = root.child(card);
     }
     if let Some(round) = s.nearby_card() {
         root = root.child(nearby::card(s, round));
@@ -240,6 +244,7 @@ fn labels(s: &State, side: Side) -> El {
     }
     let pins = taken.len();
     layer = layer.child(places::pins(s, &mut taken));
+    layer = layer.child(sun::marks(s, &mut taken));
     layer = layer.child(cells::names(s, &mut taken));
     let (plots, station_card) = stations::plots(s, &mut taken);
     layer = layer.child(plots).child(names::shields(s, &mut taken));
@@ -1257,6 +1262,30 @@ pub const SCENES: &[Scene] = &[
         stations::scene_past(s);
     }),
     ("stations-live", |s| s.layers.stations = true),
+    ("sun", sun::scene),
+    ("sun-light", |s| {
+        sun::scene(s);
+        s.theme = Theme::Light;
+    }),
+    ("sun-national", sun::scene_national),
+    ("sun-national-light", |s| {
+        sun::scene_national(s);
+        s.theme = Theme::Light;
+    }),
+    ("sun-rising", sun::scene_sunrise),
+    ("sun-alaska", sun::scene_alaska),
+    ("sun-winter", sun::scene_winter),
+    ("sun-overhead", sun::scene_overhead),
+    ("sun-compare", |s| {
+        sun::scene(s);
+        s.toggle_compare();
+    }),
+    ("sun-storm", sun::scene_storm),
+    ("sun-storm-light", |s| {
+        sun::scene_storm(s);
+        s.theme = Theme::Light;
+    }),
+    ("sun-crowded", sun::scene_crowded),
     ("tilt", |s| s.tilt = 1.8),
     ("names", |s| {
         s.size = [1280.0, 820.0];

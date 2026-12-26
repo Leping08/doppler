@@ -13,7 +13,7 @@ use crate::rainfall::Period;
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
-        &[Command::Cells, Command::Satellite, Command::Stations, Command::Names],
+        &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::Names],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
         &[Command::Compare, Command::Theme],
         &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],

@@ -1,5 +1,5 @@
 //! Looks up which National Weather Service zones a place lies in, for alerts that name zones rather
-//! than draw a shape.
+//! than draw a shape, and which time zone.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
@@ -28,18 +28,20 @@ pub struct Finder {
 
 impl Finder {
     /// `publish` hears the coordinates asked about and their zones: none for a place the service
-    /// doesn't cover, and `None` when it can't be asked.
-    pub fn start(publish: impl Fn(String, Option<Vec<String>>) + Send + 'static) -> Self {
+    /// doesn't cover, and `None` when it can't be asked. Then their time zone, such as `America/Chicago`.
+    pub fn start(publish: impl Fn(String, Option<Vec<String>>, Option<String>) + Send + 'static) -> Self {
         let (ask, asked) = channel::<String>();
         let answer = move || {
             let client = Client::new();
             for at in asked {
-                let found = client.text(&format!("https://api.weather.gov/points/{at}")).and_then(|json| parse(&json));
+                let answer = client.text(&format!("https://api.weather.gov/points/{at}"));
+                let time_zone = answer.as_ref().ok().and_then(|json| time_zone(json));
+                let found = answer.and_then(|json| parse(&json));
                 let found = found.or_else(|error| if is_outside(&*error) { Ok(Vec::new()) } else { Err(error) });
                 if let Err(error) = &found {
                     eprintln!("zones: {error}");
                 }
-                publish(at, found.ok());
+                publish(at, found.ok(), time_zone);
             }
         };
         std::thread::Builder::new().name("zone-finder".into()).spawn(answer).expect("spawn the zone thread");
@@ -94,6 +96,12 @@ fn parse(json: &str) -> Result<Vec<String>> {
     if zones.is_empty() { Err("no zones given".into()) } else { Ok(zones) }
 }
 
+/// Apart from the zones, since alerts mustn't depend on it.
+fn time_zone(json: &str) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_str(json).ok()?;
+    Some(answer.pointer("/properties/timeZone")?.as_str()?.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +123,24 @@ mod tests {
             "",
         ] {
             assert!(parse(json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_time_zone_is_read_even_where_the_zones_are_not() {
+        assert_eq!(time_zone(r#"{"properties":{"type":"land","county":null,"timeZone":"America/Anchorage"}}"#).unwrap(), "America/Anchorage");
+        assert!([r#"{"properties":{"timeZone":null}}"#, r#"{"status":404}"#, ""].iter().all(|json| time_zone(json).is_none()));
+    }
+
+    #[test]
+    #[ignore = "asks the Weather Service"]
+    fn the_service_gives_time_zones() {
+        let (tell, told) = channel();
+        let mut finder = Finder::start(move |at, zones, time_zone| tell.send((at, zones.is_some(), time_zone)).unwrap());
+        // Anchorage, to two decimals as for the middle of the view, then the Gulf and Toronto.
+        for (at, zones, time_zone) in [("61.20,-149.90", true, Some("America/Anchorage")), ("27.0000,-90.0000", true, Some("America/Chicago")), ("43.6500,-79.3800", true, None)] {
+            finder.find(at.into(), Instant::now());
+            assert_eq!(told.recv_timeout(Duration::from_secs(40)).unwrap(), (at.to_owned(), zones, time_zone.map(str::to_owned)));
         }
     }
 

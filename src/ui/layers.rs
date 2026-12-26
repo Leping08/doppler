@@ -2,7 +2,7 @@
 
 use super::*;
 
-const LAYERS: [Command; 4] = [Command::Cells, Command::Satellite, Command::Stations, Command::Names];
+const LAYERS: [Command; 5] = [Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::Names];
 const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
 const VIEWS: [Command; 2] = [Command::Compare, Command::Section];
 
