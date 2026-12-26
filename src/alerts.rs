@@ -10,12 +10,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::Link;
-use crate::geo::Point;
+use crate::geo::{self, Camera, Point};
 use crate::net::Result;
 use crate::places::Place;
 use crate::recovery::{Connection, Woke, now_ms};
 use crate::track::Track;
+use crate::{Link, State, panel, ui};
 
 const POLL: Duration = Duration::from_secs(20);
 /// A request gives up after 20 seconds and the next follows 20 later, so slow answers can be 60 apart.
@@ -310,8 +310,67 @@ impl Warnings {
     }
 }
 
+impl State {
+    pub fn selected_warning(&self) -> Option<&Warning> {
+        self.warnings.list.iter().find(|w| Some(&w.key) == self.selected.as_ref())
+    }
+
+    pub fn select(&mut self, key: &str) {
+        let Some(warning) = self.warnings.list.iter().find(|w| w.key == key) else { return };
+        let shape = warning.bounds().zip(warning.center());
+        (self.selected, self.cells.selected) = (Some(key.into()), None);
+        self.list_open = true;
+        // Without a shape there's nowhere to go: its details open where the map is.
+        let Some(((min, max), center)) = shape else { return };
+        let radius = ((max.x - min.x).max(max.y - min.y) / center.per_metre()).max(70_000.0);
+        // Watch it from a radar that sees it well.
+        if geo::distance_bearing(self.site.at, center).0 > self.site.reach_m().min(150_000.0) {
+            self.follow(geo::nearest_site(center));
+        }
+        let mut to = Camera::around(center, radius, self.size);
+        // Centre it in the part of the map the list leaves clear. Halves make room for the list.
+        if !self.is_split() {
+            to.pan(-ui::PANEL_W / 2.0, 0.0);
+        }
+        self.fly(to);
+    }
+
+    /// Shows or hides the watches that cover none of the user's places, closing any that's open.
+    pub fn show_elsewhere(&mut self, open: bool) {
+        self.elsewhere_open = open;
+        let watched = self.watched();
+        if !open && panel::sections(&self.warnings.list, &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
+            self.selected = None;
+        }
+    }
+
+    /// Takes the alerts asked for at `asked_ms`, or that they couldn't be had. An answer that sat through a
+    /// sleep is dropped: it's old, and the feed asks again on waking.
+    pub fn hear_alerts(&mut self, asked_ms: i64, answer: Option<List>) {
+        if is_overdue(asked_ms, now_ms()) {
+            return;
+        }
+        self.warnings.hear(asked_ms, answer);
+        if self.selected_warning().is_none() {
+            self.selected = None;
+        }
+        self.alert_places();
+        self.open_clicked();
+        // The user can turn alerts on or off in System Settings at any time.
+        self.check_alerts();
+        // The window's clock may stop while it's hidden, but these keep coming.
+        self.find_zones();
+        self.count_hidden(now_ms());
+    }
+
+    /// Takes a list that was asked for just now, with nothing missing.
+    pub fn hear_warnings(&mut self, warnings: Option<Vec<Warning>>) {
+        self.hear_alerts(now_ms(), warnings.map(|warnings| List { warnings, incomplete: false }));
+    }
+}
+
 /// Whether what was asked for then is too old to go by.
-pub fn is_overdue(asked_ms: i64, now_ms: i64) -> bool {
+fn is_overdue(asked_ms: i64, now_ms: i64) -> bool {
     (now_ms - asked_ms).abs() > OVERDUE_MS
 }
 
@@ -707,5 +766,34 @@ mod tests {
     fn zones_come_from_area_codes_when_there_are_no_links() {
         let json = alert("Tornado Watch", "null", "NEW.KJAX.TO.A.0740", r#","geocode":{"UGC":["GAC001"]}"#).replace(r#""affectedZones":["https://api.weather.gov/zones/county/GAC069"],"#, "");
         assert_eq!(list(&[json]).unwrap()[0].zones, ["GAC001"]);
+    }
+
+    #[test]
+    fn an_alert_without_a_shape_opens_without_moving_the_map() {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        s.warnings.list = Arc::new(examples());
+        s.site = geo::site("KJAX").unwrap();
+        s.camera = Camera::around(Point::from_lat_lon(30.0, -80.0), 60_000.0, s.size);
+        let site = s.site;
+        let watch = s.warnings.list.iter().find(|w| w.kind.is_watch()).unwrap().key.clone();
+        s.select(&watch);
+        assert_eq!(s.selected, Some(watch));
+        assert!(s.list_open && s.moving.flight.is_none() && std::ptr::eq(s.site, site));
+        s.click([640.0, 410.0], 1);
+        assert_eq!(s.selected, None, "nowhere on the map belongs to it");
+    }
+
+    #[test]
+    fn hiding_the_other_watches_closes_the_one_being_read() {
+        let mut s = State::new();
+        s.places.clear();
+        s.warnings.list = Arc::new(examples());
+        s.selected = Some("KCHS.TO.A.0740".into());
+        s.show_elsewhere(false);
+        assert_eq!(s.selected, None);
+        s.selected = Some(s.warnings.list[0].key.clone());
+        s.show_elsewhere(false);
+        assert!(s.selected.is_some(), "a warning isn't among them");
     }
 }
