@@ -80,6 +80,7 @@ impl Command {
         Command::Clouds(Kind::Visible),
         Command::NextClouds,
         Command::Layer(Layer::Stations),
+        Command::Layer(Layer::Fires),
         Command::Layer(Layer::Sun),
         Command::Layer(Layer::SunCard),
         Command::Layer(Layer::SunRing),

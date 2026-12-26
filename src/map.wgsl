@@ -51,7 +51,7 @@ fn fill_fs() -> @location(0) vec4<f32> {
     return output(view.b);
 }
 
-// ---- lines and dots: a segment per instance; a.x is the width, a.y is 1 for round ends
+// ---- lines and dots: a segment per instance; a.x is the width, a.y is 1 for round ends, 2 for a flame
 
 struct Line {
     @builtin(position) position: vec4<f32>,
@@ -64,15 +64,37 @@ fn line_vs(@builtin(vertex_index) i: u32, @location(0) s: vec4<f32>) -> Line {
     let a = place(s.xy);
     let b = place(s.zw);
     let length = distance(a, b);
-    let dir = select(vec2<f32>(1.0, 0.0), (b - a) / max(length, 1e-6), length > 1e-6);
+    // A flame stands upright, even if its two ends come out a hair apart.
+    let dir = select(vec2<f32>(1.0, 0.0), (b - a) / max(length, 1e-6), length > 1e-6 && view.a.y < 1.5);
     let reach = view.a.x * 0.5 + 1.0;
     let ends = select(0.0, reach, view.a.y > 0.5);
     let corner = vec2<f32>(select(-ends, length + ends, (i & 1u) == 1u), select(-reach, reach, (i >> 1u) == 1u));
     return Line(clip(a + dir * corner.x + vec2<f32>(-dir.y, dir.x) * corner.y), corner, length);
 }
 
+// How far a point is outside a flame of this half height: a circle that tapers to a tip.
+fn flame(p: vec2<f32>, half: f32) -> f32 {
+    let round = half * 0.64;
+    let tip = half * 0.05;
+    let tall = 2.0 * half - round - tip;
+    let q = vec2<f32>(abs(p.x), half - round - p.y);
+    let b = (round - tip) / tall;
+    let a = sqrt(1.0 - b * b);
+    let k = dot(q, vec2<f32>(-b, a));
+    if k < 0.0 {
+        return length(q) - round;
+    }
+    if k > a * tall {
+        return length(q - vec2<f32>(0.0, tall)) - tip;
+    }
+    return dot(q, vec2<f32>(a, b)) - round;
+}
+
 @fragment
 fn line_fs(in: Line) -> @location(0) vec4<f32> {
+    if view.a.y > 1.5 {
+        return output(vec4<f32>(view.b.rgb, view.b.a * clamp(0.5 - flame(in.along, view.a.x * 0.5), 0.0, 1.0)));
+    }
     let past = max(max(-in.along.x, in.along.x - in.length), 0.0);
     let away = length(vec2<f32>(past, in.along.y));
     let cover = clamp(view.a.x * 0.5 + 0.5 - away, 0.0, 1.0);

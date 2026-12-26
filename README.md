@@ -48,6 +48,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | I | Satellite clouds under the radar: infrared, water vapor, storm tops, true color or visible |
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
+| A | Wildfires burning now in the US, and the ground they've burned. Click one for its size, containment and latest report. Smaller ones appear as you zoom in |
 | U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. The layers panel can add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
 | H | Road and county names, which appear as you zoom in |
 | Y | Show every layer and view in one panel |
@@ -177,6 +178,12 @@ left.
   the satellite saw it, so they line up with the map at ground level. High cloud leans away from the satellite,
   though: the top of a tall storm can show 10 miles or more beyond its rain.
 - `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
+- `fires.rs` reads the National Interagency Fire Center's public list of wildfires every 15 minutes, and their burned
+  areas every hour or when there's a new fire. A fire counts as burning if it was found or reported on in the past two
+  weeks, isn't fully contained, and is at least a tenth of an acre. Planned burns are left out. Not every fire has a burned
+  area, and one can be weeks older than the fire's latest report, so the card dates both. If the list can't be had, the
+  map says so rather than showing no fires. `gpu/fires.rs` draws the burned ground under the radar and smoke, with a thin
+  outline and a flame over them, and `ui/fires.rs` has the names and the card. Fires are of now, even over a forecast.
 - `sun.rs` works out where the sun is on your Mac, with NOAA's solar equations. Rising and setting times are for
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
   minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
@@ -207,7 +214,7 @@ left.
 - `names.rs` holds county names and interstate shields.
 - `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
   `ui/dock.rs` along the bottom, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
-  cells and stations share, and `ui/scenes.rs` has the made-up states that pictures start from.
+  cells, stations and wildfires share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it

@@ -19,6 +19,11 @@ pub struct Point {
 /// The basemap stores offsets from this point (98°W 39°N), which keeps `f32` near a metre.
 pub static ORIGIN: LazyLock<Point> = LazyLock::new(|| Point::from_lat_lon(39.0, -98.0));
 
+/// The part of the world that US stations and fires are in.
+pub fn on_map(p: Point) -> bool {
+    (-180.0..=-50.0).contains(&p.lon()) && (5.0..=75.0).contains(&p.lat())
+}
+
 impl Point {
     pub fn from_lat_lon(lat: f64, lon: f64) -> Self {
         Self { x: (lon + 180.0) / 360.0, y: 0.5 - lat.to_radians().tan().asinh() / TAU }

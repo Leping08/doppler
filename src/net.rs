@@ -45,7 +45,11 @@ pub struct Client {
     agent: ureq::Agent,
     /// Lets every other feed's requests go first.
     patient: bool,
+    /// What it calls itself.
+    name: &'static str,
 }
+
+const NAME: &str = concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)");
 
 /// Held while a request that others wait for is under way.
 struct Turn(bool);
@@ -58,15 +62,24 @@ impl Drop for Turn {
 
 impl Client {
     pub fn new() -> Self {
+        Self::called(NAME)
+    }
+
+    /// For a service that has no need to know which app is asking.
+    pub fn unnamed() -> Self {
+        Self::called("desktop weather map")
+    }
+
+    fn called(name: &'static str) -> Self {
         let config = ureq::Agent::config_builder()
             // Without a way through, find out well before giving up on a slow answer.
             .timeout_resolve(Some(Duration::from_secs(5)))
             .timeout_connect(Some(Duration::from_secs(8)))
             .timeout_global(Some(Duration::from_secs(20)))
-            .user_agent(concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)"))
+            .user_agent(name)
             .max_idle_connections_per_host(16)
             .build();
-        Self { agent: config.into(), patient: false }
+        Self { agent: config.into(), patient: false, name }
     }
 
     /// For pictures under the radar, which are large and can wait for it.
@@ -76,7 +89,7 @@ impl Client {
 
     /// One just like it with no connections open yet.
     pub fn renewed(&self) -> Self {
-        Self { patient: self.patient, ..Self::new() }
+        Self { patient: self.patient, ..Self::called(self.name) }
     }
 
     /// Waits while more pressing requests are under way, though never for long: on a slow connection
@@ -164,6 +177,11 @@ impl Client {
 
     /// As [`Self::bytes_unless`], with what the server says about keeping it.
     pub fn fetch(&self, url: &str, tag: Option<&str>) -> Result<Answer> {
+        self.fetch_at_most(url, tag, 32 << 20)
+    }
+
+    /// The same for a file that's never larger than this many bytes.
+    pub fn fetch_at_most(&self, url: &str, tag: Option<&str>, most: u64) -> Result<Answer> {
         let _turn = self.turn();
         let mut ask = self.agent.get(url);
         if let Some(tag) = tag {
@@ -174,7 +192,7 @@ impl Client {
         let (tag, (fresh_seconds, private)) = (header("ETag"), keeping(&header("Cache-Control").unwrap_or_default()));
         let bytes = match answer.status().as_u16() {
             304 => None,
-            _ => Some(answer.body_mut().with_config().limit(32 << 20).read_to_vec()?),
+            _ => Some(answer.body_mut().with_config().limit(most).read_to_vec()?),
         };
         Ok(Answer { bytes, tag, fresh_seconds, private })
     }

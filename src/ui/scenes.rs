@@ -108,6 +108,12 @@ pub const SCENES: &[Scene] = &[
         s.size = [1280.0, 820.0];
         s.step_radar(1);
     }),
+    ("fires", fires::scene),
+    ("fires-smoke", fires::scene_smoke),
+    ("fires-national", fires::scene_national),
+    ("fires-old", |s| fires::scene_lost(s, Some(200))),
+    ("fires-lost", |s| fires::scene_lost(s, None)),
+    ("fires-live", |s| (s.layers.fires, s.national, s.camera) = (true, true, geo::country(s.size))),
     ("cells", cells),
     ("cells-none", State::show_no_cells),
     ("cells-live", |s| s.layers.cells = true),

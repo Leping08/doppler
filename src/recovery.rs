@@ -99,6 +99,11 @@ impl Connection {
         Self::over(Client::patient())
     }
 
+    /// One that doesn't tell the service which app it is.
+    pub fn unnamed() -> Self {
+        Self::over(Client::unnamed())
+    }
+
     fn over(client: Client) -> Self {
         Self { client, watch: Watch::new(), failures: 0 }
     }
@@ -264,6 +269,7 @@ impl State {
                 self.tell_radar(Want::Newest);
                 self.tell_national(Show::of(self.mosaics.wanted));
                 self.tend_stations();
+                self.tend_fires();
                 self.ask_rainfall();
             }
         } else if now_ms - *self.machine.hidden_ms.get_or_insert(now_ms) > REST_AFTER_MS && !self.machine.resting {
@@ -277,16 +283,23 @@ impl State {
                 self.tell_national(Show::Paused);
             }
             self.tend_stations();
+            self.tend_fires();
         }
         self.follow_cells(self.machine.resting);
     }
 
     /// Runs the stations' feed only while they're on the map and someone may be looking.
     pub fn tend_stations(&mut self) {
-        self.stations.tell(match self.layers.stations {
-            true if self.machine.resting => Show::Paused,
-            on => Show::of(on),
-        });
+        self.stations.tell(self.wanted(self.layers.stations));
+    }
+
+    /// The same for wildfires.
+    pub fn tend_fires(&mut self) {
+        self.fires.tell(self.wanted(self.layers.fires));
+    }
+
+    fn wanted(&self, on: bool) -> Show {
+        if on && self.machine.resting { Show::Paused } else { Show::of(on) }
     }
 }
 

@@ -2,6 +2,7 @@
 
 mod cells;
 mod clouds;
+mod fires;
 mod forecast;
 mod ground;
 mod sun;
@@ -142,6 +143,7 @@ struct Engine {
     shapes: Option<Shapes>,
     ruler: Option<Ruler>,
     tracks: Option<cells::Tracks>,
+    fires: Option<fires::Fires>,
     path: Option<Path>,
     couplet: Option<Couplet>,
     ground: ground::Ground,
@@ -189,6 +191,7 @@ impl Engine {
             shapes: None,
             ruler: None,
             tracks: None,
+            fires: None,
             path: None,
             couplet: None,
             ground: ground::Ground::new(device),
@@ -334,6 +337,9 @@ impl Engine {
         if let Some(sun) = scene.sun {
             sun::draw(pass, &pipelines.sun, sun, scene, base);
         }
+        if let Some(fires) = &self.fires {
+            fires.draw_ground(pass, &pen, &paint);
+        }
         if let Some(texture) = scene.grid.and_then(|grid| self.grids.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.national(pass, texture, pipelines, scene, base);
         }
@@ -383,6 +389,9 @@ impl Engine {
         layer(Layer::State, line(3.0, halo, border[0]));
         layer(Layer::State, line(1.1, ink, border[1]));
 
+        if let Some(fires) = &self.fires {
+            fires.draw_marks(pass, &pen, &paint, scene.fires, scene.fire);
+        }
         if let Some(shapes) = &self.shapes {
             shapes.draw(pass, &pen, scene.selected, scene.ahead);
         }
@@ -539,6 +548,12 @@ impl Pen<'_> {
         pass.set_pipeline(&self.pipelines.line);
         let view = View { a: [stroke.width * self.density, stroke.round as u32 as f32], b: stroke.color, ..self.base };
         pass.set_immediates(0, bytemuck::bytes_of(&view));
+    }
+
+    /// Sets up a flame this wide and tall for each instance, whose ends are in one place.
+    fn flame(&self, pass: &mut RenderPass<'_>, width: f32, color: [f32; 4]) {
+        pass.set_pipeline(&self.pipelines.line);
+        pass.set_immediates(0, bytemuck::bytes_of(&View { a: [width * self.density, 2.0], b: color, ..self.base }));
     }
 
     /// A dot at `at`, drawn by shifting the camera so that `anchor`, the first instance in the
@@ -771,6 +786,9 @@ struct Scene<'a> {
     site: &'static crate::geo::Site,
     hovered_site: Option<&'static crate::geo::Site>,
     selected: Option<&'a str>,
+    /// How many wildfires have a mark, and the one selected.
+    fires: usize,
+    fire: Option<&'a str>,
     sweep: Option<&'a Arc<Sweep>>,
     clouds: Option<&'a Arc<Picture>>,
     grid: Option<&'a Arc<Grid>>,
@@ -822,6 +840,7 @@ impl Compositor<State> for Map {
         engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings.list);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
+        engine.fires = fires::Fires::prepare(engine.fires.take(), f.device, state.layers.fires.then_some(&state.fires));
         // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
         engine.path = state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
@@ -854,6 +873,8 @@ impl Compositor<State> for Map {
                 site: state.site,
                 hovered_site: state.hovered_site,
                 selected: state.selected.as_deref(),
+                fires: state.fires.marked(state.camera).len(),
+                fire: state.fires.selected.as_deref(),
                 clouds: state.clouds(),
                 sweep: state.sweep_in(side).filter(|_| !hidden),
                 grid: grid.as_ref(),

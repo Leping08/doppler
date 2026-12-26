@@ -4,10 +4,11 @@ use super::*;
 use crate::layers::Layer;
 use crate::theme::Appearance;
 
-const LAYERS: [Command; 7] = [
+const LAYERS: [Command; 8] = [
     Command::Layer(Layer::Cells),
     Command::Layer(Layer::Satellite),
     Command::Layer(Layer::Stations),
+    Command::Layer(Layer::Fires),
     Command::Layer(Layer::Sun),
     Command::Layer(Layer::SunCard),
     Command::Layer(Layer::SunRing),

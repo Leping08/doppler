@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rune::AppHandle;
 
 use crate::State;
-use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM, PLACES, Point};
+use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM, PLACES, Point, on_map};
 use crate::mosaic::Show;
 use crate::net::{Client, Result};
 use crate::recovery::{Connection, Woke, now_ms};
@@ -330,11 +330,6 @@ fn reading<'a>(field: impl Fn(&str) -> &'a str) -> Option<Reading> {
         rank: (false, automatic, 0),
         from_zoom: f64::INFINITY,
     })
-}
-
-/// The part of the world the map can show.
-fn on_map(p: Point) -> bool {
-    (-180.0..=-50.0).contains(&p.lon()) && (5.0..=75.0).contains(&p.lat())
 }
 
 /// The largest town within a short drive, and how many live there.

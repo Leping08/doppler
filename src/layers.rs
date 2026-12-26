@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mosaic::Show;
 use crate::satellite::kind::Kind;
-use crate::{State, cells, satellite, stations};
+use crate::{State, cells, fires, satellite, stations};
 
 /// Something to turn on over the map. A new one starts here: every `match` in this file covers them all, so the compiler
 /// asks for the rest, and tests ask for its place in the menus and the panel.
@@ -14,6 +14,7 @@ pub enum Layer {
     Cells,
     Satellite,
     Stations,
+    Fires,
     Sun,
     SunCard,
     SunRing,
@@ -22,13 +23,14 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 8] = [Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
+    pub const ALL: [Layer; 9] = [Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Fires, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
 
     pub fn name(self) -> &'static str {
         match self {
             Layer::Cells => "Storm cells",
             Layer::Satellite => "Satellite clouds",
             Layer::Stations => "Weather stations",
+            Layer::Fires => "Wildfires",
             Layer::Sun => "Sunrise and sunset",
             Layer::SunCard => "Sun times card",
             Layer::SunRing => "Sun direction ring",
@@ -42,6 +44,7 @@ impl Layer {
             Layer::Cells => Some("c"),
             Layer::Satellite => Some("i"),
             Layer::Stations => Some("o"),
+            Layer::Fires => Some("a"),
             Layer::Sun => Some("u"),
             Layer::Names => Some("h"),
             Layer::Values => Some("z"),
@@ -55,6 +58,7 @@ impl Layer {
             Layer::Cells => cells::start(app),
             Layer::Satellite => satellite::feed::start(app),
             Layer::Stations => stations::start(app),
+            Layer::Fires => fires::start(app),
             Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
         }
     }
@@ -68,6 +72,8 @@ pub struct Layers {
     /// The kind of picture the satellite layer shows.
     pub clouds: Kind,
     pub stations: bool,
+    /// Wildfires burning now, and the ground they've burned.
+    pub fires: bool,
     /// Day and night, and the sun at a place.
     pub sun: bool,
     /// The card with the sun's times at a place, while the sun is on show.
@@ -82,7 +88,7 @@ pub struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
+        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, fires: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
     }
 }
 
@@ -92,6 +98,7 @@ impl Layers {
             Layer::Cells => &mut self.cells,
             Layer::Satellite => &mut self.satellite,
             Layer::Stations => &mut self.stations,
+            Layer::Fires => &mut self.fires,
             Layer::Sun => &mut self.sun,
             Layer::SunCard => &mut self.sun_card,
             Layer::SunRing => &mut self.sun_ring,
@@ -116,6 +123,10 @@ impl State {
             }
             Layer::Satellite => self.steer_satellite(),
             Layer::Stations => self.tend_stations(),
+            Layer::Fires => {
+                self.fires.selected = None;
+                self.tend_fires();
+            }
             Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
         }
     }
@@ -123,7 +134,7 @@ impl State {
     pub fn is_layer_on(&self, layer: Layer) -> bool {
         match layer {
             Layer::SunCard | Layer::SunRing => self.layers.sun && self.layers.has(layer),
-            Layer::Cells | Layer::Satellite | Layer::Stations | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
+            Layer::Cells | Layer::Satellite | Layer::Stations | Layer::Fires | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
         }
     }
 
@@ -135,7 +146,8 @@ impl State {
             // They add to what the sun's layer shows.
             Layer::SunCard | Layer::SunRing => self.layers.sun,
             Layer::Values => self.forecast.on,
-            Layer::Sun | Layer::Names => true,
+            // Smoke is worth seeing beside the fires it's from.
+            Layer::Fires | Layer::Sun | Layer::Names => true,
         }
     }
 
@@ -145,6 +157,7 @@ impl State {
             Layer::Cells => self.retry_cells(),
             Layer::Satellite => self.retry_satellite(),
             Layer::Stations => self.stations.tell(Show::Again),
+            Layer::Fires => self.fires.tell(Show::Again),
             Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
         }
     }
@@ -155,8 +168,14 @@ impl State {
             Layer::Cells => self.cells_settled(),
             Layer::Satellite => self.satellite_settled(),
             Layer::Stations => !self.layers.stations || self.stations.settled(),
+            Layer::Fires => !self.layers.fires || self.fires.settled(),
             Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => true,
         }
+    }
+
+    /// The fire with its card open, while fires are on the map.
+    pub fn selected_fire(&self) -> Option<&fires::Fire> {
+        self.fires.selected().filter(|_| self.layers.fires)
     }
 
     pub fn toggle_layers(&mut self) {

@@ -11,6 +11,7 @@ mod compare;
 mod dealias;
 mod feed;
 mod files;
+mod fires;
 mod forecast;
 mod geo;
 mod gpu;
@@ -149,6 +150,7 @@ pub struct State {
     pub cells: cells::Cells,
     pub satellite: satellite::Satellite,
     pub stations: stations::Stations,
+    pub fires: fires::Fires,
     pub rainfall: rainfall::Rainfall,
     pub forecast: forecast::view::Forecast,
     /// What reads the radar, while either of those hides it.
@@ -243,6 +245,7 @@ impl State {
             cells: Default::default(),
             satellite: Default::default(),
             stations: Default::default(),
+            fires: Default::default(),
             rainfall: Default::default(),
             forecast: forecast::view::Forecast::kept(&prefs.forecast),
             aside: Default::default(),
@@ -354,13 +357,17 @@ impl State {
             self.open_places();
             self.visit(index);
         } else if let Some(id) = ui::cell_at(self, at).map(|c| c.id.clone()) {
-            self.cells.selected = Some(id);
+            (self.cells.selected, self.fires.selected) = (Some(id), None);
+        } else if let Some(id) = ui::fire_at(self, at).map(|fire| fire.id.clone()) {
+            (self.fires.selected, self.cells.selected) = (Some(id), None);
         } else if let Some(key) = self.warnings.list.iter().find(|w| w.contains(ground)).map(|w| w.key.clone()) {
             // Already in view: show its details without moving the map.
-            (self.selected, self.cells.selected) = (Some(key), None);
+            (self.selected, self.cells.selected, self.fires.selected) = (Some(key), None, None);
             self.list_open = true;
+        } else if let Some(id) = ui::burned_at(self, ground).map(|fire| fire.id.clone()) {
+            (self.fires.selected, self.cells.selected) = (Some(id), None);
         } else {
-            (self.selected, self.cells.selected) = (None, None);
+            (self.selected, self.cells.selected, self.fires.selected) = (None, None, None);
         }
     }
 
@@ -448,6 +455,7 @@ impl State {
             Key::Escape if self.layers_open => self.layers_open = false,
             Key::Escape if self.places_open => self.places_open = false,
             Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
+            Key::Escape if self.selected_fire().is_some() => self.fires.selected = None,
             Key::Escape if self.radar_hidden() => self.show_radar(),
             Key::Escape if self.selected_cell().is_some() => self.cells.selected = None,
             Key::Escape if self.selected.is_some() => self.selected = None,

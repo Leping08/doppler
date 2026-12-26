@@ -132,6 +132,18 @@ impl Units {
         }
     }
 
+    /// Land, such as "3 acres" or "48,210 acres". Kilometres bring hectares.
+    pub fn area(self, acres: f64) -> String {
+        const ACRES_PER_HECTARE: f64 = 2.471_054;
+        let (area, one, more) = if self.is_metric() { (acres / ACRES_PER_HECTARE, "hectare", "hectares") } else { (acres, "acre", "acres") };
+        match (area * 10.0).round() / 10.0 {
+            ..0.1 => format!("Less than 0.1 {more}"),
+            1.0 => format!("1 {one}"),
+            small @ ..10.0 => format!("{small} {more}"),
+            _ => format!("{} {more}", thousands(area.round() as i64)),
+        }
+    }
+
     pub fn wind(self, metres_per_second: f64) -> String {
         format!("{} {}", whole(self.wind_number(metres_per_second)), self.wind.name())
     }
@@ -224,7 +236,7 @@ fn whole(n: f64) -> i64 {
 }
 
 pub fn thousands(n: i64) -> String {
-    if n >= 1000 { format!("{},{:03}", n / 1000, n % 1000) } else { n.to_string() }
+    if n >= 1000 { format!("{},{:03}", thousands(n / 1000), n % 1000) } else { n.to_string() }
 }
 
 #[cfg(test)]
@@ -238,6 +250,12 @@ mod tests {
         assert_eq!(written, ["Less than 0.01 in", "0.01 in", "0.25 in", "1.0 in", "1.0 in", "2.4 in", "10 in", "33 in"]);
         let millimetres: Vec<String> = [0.1, 0.2, 6.35, 25.4, 837.5].map(|mm| METRIC.rain(mm)).into();
         assert_eq!(millimetres, ["Less than 0.2 mm", "0.2 mm", "6.3 mm", "25 mm", "838 mm"]);
+    }
+
+    #[test]
+    fn land_is_in_acres_or_hectares() {
+        assert_eq!([0.04, 0.5, 1.0, 9.96, 48_210.0, 1_058_482.0].map(|acres| Units::default().area(acres)), ["Less than 0.1 acres", "0.5 acres", "1 acre", "10 acres", "48,210 acres", "1,058,482 acres"]);
+        assert_eq!([0.1, 2.471_054, 10.0, 48_210.0].map(|acres| METRIC.area(acres)), ["Less than 0.1 hectares", "1 hectare", "4 hectares", "19,510 hectares"]);
     }
 
     #[test]
