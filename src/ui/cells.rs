@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn a_click_anywhere_on_a_ring_selects_its_cell() {
         let mut s = State::new();
-        scene_cells(&mut s);
+        scenes::cells(&mut s);
         for r in s.shown_cells().iter().flat_map(|c| &c.rotations) {
             let [x, y] = s.camera.project(r.at, s.size);
             // Where `gpu::cells` draws them.

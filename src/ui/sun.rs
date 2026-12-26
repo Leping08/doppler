@@ -296,7 +296,7 @@ pub fn scene_overhead(s: &mut State) {
 
 /// Night over a made-up storm, to hold against the `rotation` scene: the echoes must match.
 pub fn scene_storm(s: &mut State) {
-    example_rotation(s);
+    scenes::example_rotation(s);
     s.layers.sun = true;
     s.sun.staged_ms = "2026-12-21T06:00:00Z".parse().ok().map(jiff::Timestamp::as_millisecond);
 }

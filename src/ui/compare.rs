@@ -158,7 +158,7 @@ pub fn readout(s: &State) -> El {
 
 /// The made-up storm in both halves, with the pointer over it on the left.
 pub fn scene(s: &mut State) {
-    example_rotation(s);
+    scenes::example_rotation(s);
     (s.product, s.rotation) = (Product::Reflectivity, None);
     s.toggle_compare();
     s.enter(Side::Left);

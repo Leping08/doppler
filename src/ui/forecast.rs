@@ -663,7 +663,7 @@ fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
 }
 
 pub fn scene_warned(s: &mut State) {
-    stage_storm(s, &[(-28.0, -6.0)]);
+    scenes::stage_storm(s, &[(-28.0, -6.0)]);
     let camera = geo::Camera::around(s.site.at, 260_000.0, s.size);
     let warnings = s.warnings.clone();
     scene(s, Field::Radar);
@@ -891,7 +891,7 @@ mod tests {
 
     #[test]
     fn every_legend_has_marks_in_order_and_inside_it() {
-        for units in [Units::default(), METRIC] {
+        for units in [Units::default(), scenes::METRIC] {
             for field in Field::ALL.into_iter().filter(|field| field.legend().is_some()) {
                 let ticks = field.ticks(units);
                 let along: Vec<f32> = ticks.iter().map(|tick| field.along_legend(tick.0) * LEGEND_W).collect();

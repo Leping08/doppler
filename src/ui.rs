@@ -10,6 +10,7 @@ mod names;
 mod places;
 mod rainfall;
 mod satellite;
+mod scenes;
 mod section;
 pub mod settings;
 mod stations;
@@ -18,6 +19,7 @@ mod sun;
 
 pub use cells::cell_at;
 pub use places::place_at;
+pub use scenes::SCENES;
 
 use std::ops::Range;
 
@@ -1285,337 +1287,6 @@ fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {
         .child(text(away).font(SMALL).color(t.soft()))
 }
 
-// ---- states for headless snapshots
-
-/// A made-up warning for a storm seen 11 minutes ago near the radar, with places in its way.
-fn stage_storm(s: &mut State, points: &[(f64, f64)]) {
-    let now = jiff::Timestamp::now();
-    let after = |minutes: i64| now + jiff::SignedDuration::from_mins(minutes);
-    let from = s.site.at;
-    let place = |east_km: f64, north_km: f64| geo::destination(from, east_km.hypot(north_km) * 1000.0, east_km.atan2(north_km).to_degrees());
-    let lat_lon = |p: geo::Point| format!("{:.2},{:.2}", p.lat(), p.lon());
-    let seen: Vec<String> = points.iter().map(|&(e, n)| lat_lon(place(e, n))).collect();
-    let reach = points.iter().fold(12.0, |most: f64, p| most.max(p.1.abs() + 10.0));
-    let corners = [(-35.0, -reach), (35.0, -reach * 0.8), (45.0, reach * 1.5), (-30.0, reach * 1.1), (-35.0, -reach)];
-    let ring: Vec<[f64; 2]> = corners.iter().map(|&(e, n)| place(e, n)).map(|p| [p.lon(), p.lat()]).collect();
-    let json = format!(
-        r#"{{"features":[{{"geometry":{{"type":"Polygon","coordinates":[{ring:?}]}},"properties":{{"id":"made-up","areaDesc":"Made-up County","event":"Severe Thunderstorm Warning",
-        "expires":"{}","description":"A made-up storm for a snapshot.","parameters":{{"maxWindGust":["60 MPH"],"eventMotionDescription":["{}...storm...255DEG...38KT...{}"]}}}}}}]}}"#,
-        after(37),
-        after(-11),
-        seen.join(" "),
-    );
-    s.warnings = std::sync::Arc::new(crate::alerts::parse(&json).expect("made-up warnings are well formed"));
-    (s.warnings_link, s.staged) = (Link::Live, true);
-    (s.selected, s.list_open) = (Some("made-up".into()), true);
-    s.places = [("Home", 12.0, 4.0), ("School", 22.0, -7.0), ("Work", 90.0, 60.0)].map(|(name, e, n)| crate::places::Place::new(name, place(e, n))).into();
-    s.size = [1280.0, 820.0];
-    s.camera = geo::Camera::around(from, 60_000.0, s.size);
-}
-
-const METRIC: Units = Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
-
-type Scene = (&'static str, fn(&mut State));
-
-pub const SCENES: &[Scene] = &[
-    ("velocity", |s| s.product = Product::Velocity),
-    ("wrapped", |s| (s.product, s.unfold) = (Product::Velocity, false)),
-    ("storm", |s| s.product = Product::StormRelative),
-    ("correlation", |s| s.product = Product::Correlation),
-    ("width", |s| s.product = Product::SpectrumWidth),
-    ("zdr", |s| s.product = Product::DifferentialReflectivity),
-    ("layers", |s| s.layers_open = true),
-    ("layers-light", |s| (s.layers_open, s.theme) = (true, Theme::Light)),
-    ("stations", stations::scene),
-    ("stations-past", |s| {
-        stations::scene(s);
-        stations::scene_past(s);
-    }),
-    ("stations-live", |s| s.layers.stations = true),
-    ("sun", sun::scene),
-    ("sun-light", |s| {
-        sun::scene(s);
-        s.theme = Theme::Light;
-    }),
-    ("sun-plain", sun::scene_plain),
-    ("sun-ring", sun::scene_ring),
-    ("sun-national", sun::scene_national),
-    ("sun-national-light", |s| {
-        sun::scene_national(s);
-        s.theme = Theme::Light;
-    }),
-    ("sun-rising", sun::scene_sunrise),
-    ("sun-alaska", sun::scene_alaska),
-    ("sun-winter", sun::scene_winter),
-    ("sun-overhead", sun::scene_overhead),
-    ("sun-compare", |s| {
-        sun::scene(s);
-        s.toggle_compare();
-    }),
-    ("sun-storm", sun::scene_storm),
-    ("sun-storm-light", |s| {
-        sun::scene_storm(s);
-        s.theme = Theme::Light;
-    }),
-    ("sun-crowded", sun::scene_crowded),
-    ("tilt", |s| s.tilt = 1.8),
-    ("names", |s| {
-        s.size = [1280.0, 820.0];
-        s.camera = geo::Camera::around(s.site.at, 80_000.0, s.size);
-    }),
-    ("names-light", |s| {
-        s.size = [1280.0, 820.0];
-        s.camera = geo::Camera::around(s.site.at, 80_000.0, s.size);
-        s.theme = Theme::Light;
-    }),
-    ("here", |s| s.here = Some(geo::Point::from_lat_lon(36.53, -87.36))),
-    ("national", |s| (s.national, s.camera) = (true, geo::country(s.size))),
-    ("light", |s| s.theme = Theme::Light),
-    // Look at these two with `--window settings`.
-    ("settings", |_| rune::scene_window(settings::window())),
-    ("settings-light", |s| {
-        s.set_appearance(crate::theme::Appearance::Light);
-        s.units = METRIC;
-        rune::scene_window(settings::window());
-    }),
-    ("metric", |s| {
-        example_rotation(s);
-        (s.units, s.product) = (METRIC, Product::Velocity);
-    }),
-    ("measure", |s| {
-        let to = geo::destination(s.site.at, 120_000.0, 118.0);
-        s.measure = Some(crate::Measure { from: Some(s.site.at), to: Some(to), grip: None });
-    }),
-    ("streets", |s| scene_streets(s, Theme::Dark)),
-    ("streets-white", |s| scene_streets(s, Theme::Light)),
-    ("streets-satellite", |s| scene_streets(s, Theme::Satellite)),
-    ("streets-close", |s| {
-        scene_streets(s, Theme::Satellite);
-        s.camera.zoom = 24.5;
-    }),
-    ("satellite-map", |s| s.theme = Theme::Satellite),
-    ("track", |s| stage_storm(s, &[(-28.0, -6.0)])),
-    ("track-light", |s| {
-        s.theme = Theme::Light;
-        stage_storm(s, &[(-28.0, -6.0)]);
-    }),
-    ("track-line", |s| stage_storm(s, &[(-22.0, 34.0), (-14.0, 12.0), (-16.0, -8.0), (-25.0, -30.0)])),
-    ("rotation", example_rotation),
-    ("rotation-light", |s| {
-        example_rotation(s);
-        s.theme = Theme::Light;
-    }),
-    ("clouds", crate::satellite::example),
-    ("clouds-light", |s| {
-        crate::satellite::example(s);
-        s.theme = Theme::Light;
-    }),
-    ("clouds-visible", |s| crate::satellite::example_of(s, Clouds::Visible, false)),
-    ("clouds-dusk", |s| crate::satellite::example_of(s, Clouds::Visible, true)),
-    ("clouds-tops", |s| crate::satellite::example_of(s, Clouds::StormTops, true)),
-    ("clouds-color", |s| crate::satellite::example_of(s, Clouds::TrueColor, true)),
-    ("clouds-vapor", |s| {
-        crate::satellite::example_of(s, Clouds::WaterVapor, false);
-        s.layers_open = true;
-    }),
-    // The rest wait for the feed's own.
-    ("satellite", |s| s.layers.satellite = true),
-    ("satellite-visible", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::Visible)),
-    ("satellite-vapor", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::WaterVapor)),
-    ("satellite-tops", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::StormTops)),
-    ("satellite-color", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::TrueColor)),
-    ("satellite-national", |s| (s.layers.satellite, s.national, s.camera) = (true, true, geo::country(s.size))),
-    ("compare", compare::scene),
-    ("compare-light", |s| {
-        compare::scene(s);
-        s.theme = Theme::Light;
-    }),
-    ("compare-late", compare::scene_late),
-    // Everything at once, which is where marks and cards would collide.
-    ("busy", |s| {
-        crate::satellite::example(s);
-        section::scene(s);
-        s.toggle_compare();
-        s.layers.stations = true;
-        s.show_example_cells();
-    }),
-    ("busy-rainfall", |s| {
-        s.toggle_compare();
-        s.site = geo::site("KJAX").expect("KJAX is embedded");
-        stations::scene(s);
-        crate::satellite::example(s);
-        rainfall::scene(s, Source::Gauges, 1);
-    }),
-    ("nearby", scene_nearby),
-    ("nearby-light", |s| {
-        scene_nearby(s);
-        s.theme = Theme::Light;
-    }),
-    ("nearby-none", |s| {
-        s.camera.center = geo::Point::from_lat_lon(35.0, -60.0);
-        s.size = [1280.0, 820.0];
-        s.step_radar(1);
-    }),
-    ("cells", scene_cells),
-    ("cells-light", |s| {
-        scene_cells(s);
-        s.theme = Theme::Light;
-    }),
-    ("cells-none", State::show_no_cells),
-    ("cells-live", |s| s.layers.cells = true),
-    ("section", section::scene),
-    ("section-light", |s| {
-        section::scene(s);
-        (s.theme, s.product, s.list_open) = (Theme::Light, Product::StormRelative, true);
-    }),
-    ("section-live", |s| {
-        let [a, b] = [250.0, 70.0].map(|bearing| geo::destination(s.site.at, 90_000.0, bearing));
-        s.section = Some(crate::section::Section::between(a, b));
-    }),
-    ("raw", |s| s.smooth = false),
-    ("warnings", |s| s.list_open = true),
-    ("places", places::scene),
-    ("places-light", |s| {
-        places::scene(s);
-        s.theme = Theme::Light;
-    }),
-    ("places-off", |s| {
-        places::scene(s);
-        (s.warnings_link, s.permission) = (Link::Offline, Some(crate::notify::Permission::Denied));
-        s.rename_place(1);
-    }),
-    ("places-empty", |s| (s.places, s.places_open, s.permission) = (Vec::new(), true, Some(crate::notify::Permission::NotDetermined))),
-    ("watches", scene_watches),
-    ("watches-light", |s| {
-        scene_watches(s);
-        s.theme = Theme::Light;
-    }),
-    ("watches-unchecked", |s| {
-        scene_watches(s);
-        s.places[0].zones.clear();
-        s.elsewhere_open = true;
-    }),
-    ("airport", |s| s.site = geo::site("TTPA").expect("TTPA is embedded")),
-    ("rainfall", |s| rainfall::scene(s, Source::Gauges, 1)),
-    ("rainfall-light", |s| {
-        rainfall::scene(s, Source::Gauges, 1);
-        s.theme = Theme::Light;
-    }),
-    ("rainfall-old", |s| {
-        rainfall::scene(s, Source::Radar, 9);
-        (s.list_open, s.layers_open) = (true, true);
-    }),
-    // These two wait for the feed's own.
-    ("rainfall-24", |s| s.show_rainfall(Period::Day)),
-    ("rainfall-72", |s| {
-        (s.national, s.camera) = (true, geo::country(s.size));
-        s.show_rainfall(Period::ThreeDays);
-    }),
-    ("forecast", |s| forecast::scene(s, Field::Radar)),
-    ("forecast-light", |s| {
-        forecast::scene(s, Field::Radar);
-        s.theme = Theme::Light;
-    }),
-    ("forecast-satellite", |s| {
-        forecast::scene(s, Field::Radar);
-        s.theme = Theme::Satellite;
-    }),
-    ("forecast-wind", |s| forecast::scene(s, Field::Wind)),
-    ("forecast-pressure", |s| {
-        forecast::scene(s, Field::Pressure);
-        s.theme = Theme::Light;
-    }),
-    ("forecast-snow", |s| {
-        forecast::scene(s, Field::Snowfall);
-        s.layers_open = true;
-    }),
-    ("forecast-warned", forecast::scene_warned),
-    ("forecast-warned-light", |s| {
-        forecast::scene_warned(s);
-        s.theme = Theme::Light;
-    }),
-    ("forecast-late", forecast::scene_late),
-    ("forecast-world", forecast::scene_world),
-    ("forecast-loading", forecast::scene_loading),
-    ("forecast-offline", forecast::scene_offline),
-    ("forecast-beside", |s| forecast::scene_beside(s, Field::Temperature)),
-    ("forecast-beside-light", |s| {
-        forecast::scene_beside(s, Field::Radar);
-        s.theme = Theme::Light;
-    }),
-    ("forecast-beside-ended", forecast::scene_beside_ended),
-    // These wait for the feed's own.
-    ("forecast-live", |s| forecast::scene_live(s, "hrrr", Field::Radar, 7)),
-    ("forecast-live-wind", |s| forecast::scene_live(s, "hrrr", Field::Wind, 7)),
-    ("forecast-live-temperature", |s| forecast::scene_live(s, "hrrr", Field::Temperature, 7)),
-    ("forecast-live-pressure", |s| forecast::scene_live(s, "hrrr", Field::Pressure, 7)),
-    ("forecast-live-rain", |s| forecast::scene_live(s, "hrrr", Field::Precipitation, 16)),
-    ("forecast-live-snow", |s| forecast::scene_live(s, "hrrr", Field::Snowfall, 16)),
-    ("forecast-live-energy", |s| forecast::scene_live(s, "hrrr", Field::Cape, 7)),
-    ("forecast-live-euro", |s| forecast::scene_live(s, "ifs", Field::Rate, 60)),
-    ("forecast-live-gfs", |s| forecast::scene_live(s, "gfs", Field::Radar, 60)),
-    ("forecast-live-rrfs", |s| forecast::scene_live(s, "rrfs", Field::Radar, 7)),
-    ("forecast-live-beside", |s| forecast::scene_live_beside(s, ["hrrr", "gfs"], Field::Radar, 7)),
-    ("forecast-live-beside-snow", |s| forecast::scene_live_beside(s, ["nbm", "gfs"], Field::Snowfall, 60)),
-    ("forecast-live-beside-euro", |s| forecast::scene_live_beside(s, ["gfs", "ifs"], Field::Temperature, 120)),
-    ("forecast-live-beside-ended", |s| forecast::scene_live_beside(s, ["rrfs", "gfs"], Field::Precipitation, 120)),
-    ("forecast-live-blend", |s| forecast::scene_live(s, "nbm", Field::Snowfall, 60)),
-    ("offline", |s| {
-        s.theme = Theme::Dark;
-        crate::recovery::outage(s);
-    }),
-    ("offline-light", |s| {
-        s.theme = Theme::Light;
-        crate::recovery::outage(s);
-    }),
-    ("picker", |s| s.picker = Some(crate::Picker { query: Default::default(), index: 0 })),
-];
-
-/// Two steps along the radars that see northern Oklahoma.
-fn scene_nearby(s: &mut State) {
-    s.size = [1280.0, 820.0];
-    s.camera = geo::Camera::around(geo::Point::from_lat_lon(36.4, -97.88), 150_000.0, s.size);
-    s.step_radar(1);
-    s.step_radar(1);
-}
-
-/// Every kind of alert, three of them at a saved place.
-fn scene_watches(s: &mut State) {
-    let home = Place { zones: vec!["GAC069".into()], ..Place::new("Home", geo::Point::from_lat_lon(31.45, -82.885)) };
-    s.site = geo::site("KJAX").expect("KJAX is embedded");
-    (s.warnings, s.warnings_link, s.staged) = (std::sync::Arc::new(crate::alerts::examples()), Link::Live, true);
-    (s.places, s.list_open) = (vec![home], true);
-}
-
-/// Storm cells from a real outbreak, with the card open on one that has a tornado signature.
-fn scene_cells(s: &mut State) {
-    s.show_example_cells();
-    (s.warnings_link, s.product) = (Link::Live, Product::StormRelative);
-    s.cells.selected = Some("N0".into());
-    s.size = [1280.0, 820.0];
-    s.camera = geo::Camera::around(geo::destination(s.site.at, 60_000.0, 0.0), 160_000.0, s.size);
-}
-
-/// A made-up warned storm over a real town, close enough to read its streets.
-fn scene_streets(s: &mut State, theme: Theme) {
-    stage_storm(s, &[(-28.0, -6.0)]);
-    let spot = rotation::Spot { ground_m: 28_000.0, bearing: 200.0 };
-    let town = geo::destination(s.site.at, 35_000.0, 202.0);
-    s.show_example(rotation::example(spot, jiff::Timestamp::now().as_millisecond()), geo::Camera { center: town, zoom: 22.6 });
-    s.places = vec![Place::new("Home", geo::destination(town, 500.0, 60.0))];
-    s.list_open = false;
-    s.theme = theme;
-}
-
-/// A made-up storm southwest of the radar, with the rotation meter on its couplet.
-fn example_rotation(s: &mut State) {
-    let spot = rotation::Spot { ground_m: 62_000.0, bearing: 228.0 };
-    let at = geo::destination(s.site.at, spot.ground_m, spot.bearing);
-    s.show_example(rotation::example(spot, jiff::Timestamp::now().as_millisecond()), geo::Camera { center: at, zoom: 18.8 });
-    s.product = Product::StormRelative;
-    s.rotation = Some(rotation::Meter::at(at));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1658,9 +1329,9 @@ mod tests {
         let mut cut = Vec::new();
         for id in ["KTLX", "KJAX", "KDGX"] {
             let (_, found) = placed([920.0, 560.0], move |s| {
-                scene_watches(s);
+                scenes::watches(s);
                 crate::recovery::outage(s);
-                scene_watches(s);
+                scenes::watches(s);
                 (s.link, s.site) = (Link::Connecting, geo::site(id).unwrap());
             });
             let [x, _, w, _] = bounds(&found, "warnings");
@@ -1673,7 +1344,7 @@ mod tests {
 
     #[test]
     fn a_cells_card_leaves_its_rotation_in_view() {
-        let (rt, found) = placed([1280.0, 820.0], scene_cells);
+        let (rt, found) = placed([1280.0, 820.0], scenes::cells);
         let cell = rt.state.selected_cell().expect("one is selected");
         let [x, y] = rt.state.camera.project(cell.rotation().expect("it rotates").at, rt.state.size);
         let [left, top, w, h] = bounds(&found, "cell-card");
@@ -1691,7 +1362,7 @@ mod tests {
                     if stations_on {
                         stations::scene(s);
                     }
-                    stage_storm(s, &[(-28.0, -6.0)]);
+                    scenes::stage_storm(s, &[(-28.0, -6.0)]);
                     (s.list_open, s.pointer) = (false, None);
                     s.camera.zoom -= out as f64 * 0.1;
                 });

@@ -24,9 +24,9 @@ cargo build
 target/debug/doppler --snap /tmp/out.png --settle --scene measure
 ```
 
-- `--list-scenes` names the states you can start from. They are defined in `SCENES` in `src/ui.rs`.
+- `--list-scenes` names the states you can start from. They are defined in `src/ui/scenes.rs`.
 - `--script FILE.json --at SECONDS` plays clicks, drags and keys first. `--help` lists the rest.
-- The radar, look, layers and view come from `settings.json`, and saved places from `places.json`, in
+- The radar, look, layers and view come from `settings.json` (`{"appearance": "light"}` is the white map), and saved places from `places.json`, in
   `$XDG_DATA_HOME/doppler` on Linux and `~/Library/Application Support/doppler` on a Mac.
 
 Window behaviour, cursors, location and frame rates need a real Mac: run `tools/mac-app.sh` and open
