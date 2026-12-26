@@ -4,7 +4,7 @@ use super::*;
 use crate::theme::Appearance;
 
 const LAYERS: [Command; 7] = [Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunCard, Command::SunRing, Command::Names];
-const FORECAST: [Command; 1] = [Command::Forecast];
+const FORECAST: [Command; 2] = [Command::Forecast, Command::Values];
 const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
 const VIEWS: [Command; 2] = [Command::Compare, Command::Section];
 
@@ -16,7 +16,12 @@ pub fn button(s: &State) -> El {
 
 pub fn panel(s: &State, cx: &Cx<State>) -> El {
     let t = s.theme;
-    let rows = |commands: &[Command]| commands.iter().filter(|c| !matches!(c, Command::SunCard | Command::SunRing) || s.layers.sun).fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
+    let applies = |c: &&Command| match c {
+        Command::SunCard | Command::SunRing => s.layers.sun,
+        Command::Values => s.forecast.on,
+        _ => true,
+    };
+    let rows = |commands: &[Command]| commands.iter().filter(applies).fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
     let list = col().key("layers-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default());
     // Under the clouds' own row, which comes second.
     let layers = rows(&LAYERS[..2]).pb(0.0).children((!s.forecast.on).then(|| satellite::kinds(s)));

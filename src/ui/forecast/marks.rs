@@ -1,4 +1,5 @@
-//! What a forecast writes on the map: highs, lows and the isobars' values over pressure.
+//! What a forecast writes on the map: highs, lows and the isobars' values over pressure, and if asked for, the field's
+//! own values all over.
 
 use super::*;
 use crate::forecast::isobars::{self, Center};
@@ -6,6 +7,7 @@ use crate::forecast::isobars::{self, Center};
 const LETTER: TextStyle = TextStyle::new(21.0, 750.0);
 const DEPTH: TextStyle = TextStyle::new(11.0, 680.0).features("\"tnum\"");
 const LINE: TextStyle = TextStyle::new(10.0, 640.0).features("\"tnum\"");
+const SPOT: TextStyle = TextStyle::new(10.5, 600.0).features("\"tnum\"");
 
 fn layer(key: &'static str) -> El {
     el().key(key).absolute(0.0, 0.0).w_full().h_full().inert()
@@ -86,6 +88,40 @@ pub fn lines(s: &State, side: Side, taken: &mut Vec<[f32; 4]>) -> El {
     layer
 }
 
+/// The number a value reads as, without its unit. `None` where there's nothing to speak of.
+fn number(field: Field, reading: &Reading, units: Units) -> Option<String> {
+    says(field, reading).filter(|value| field != Field::Cape || *value >= 100.0)?;
+    let words = field.format(reading.value, units);
+    let number = words.split(' ').next()?.trim_end_matches('\u{b0}');
+    number.ends_with(|c: char| c.is_ascii_digit()).then(|| number.to_owned())
+}
+
+/// The model's own values at points an even way apart, which stay with the ground. Only if asked for.
+pub fn values(s: &State, side: Side, taken: &mut Vec<[f32; 4]>) -> El {
+    const LEAST_APART: f64 = 54.0;
+    let mut layer = layer("forecast-values");
+    let Some(picture) = s.forecast_picture(side).filter(|_| s.layers.values) else { return layer };
+    // By halves of the world, as the wind's arrows are, and never on one of them.
+    let apart = (LEAST_APART / s.camera.scale()).log2().ceil().exp2();
+    let [from, to] = [[0.0, 0.0], s.size].map(|at| s.camera.unproject(at, s.size));
+    let along = |from: f64, to: f64| (from / apart).ceil() as i64..=(to / apart).floor() as i64;
+    for row in along(from.y, to.y) {
+        for col in along(from.x, to.x) {
+            let at = geo::Point { x: col as f64 * apart, y: row as f64 * apart };
+            let [x, y] = s.camera.project(at, s.size);
+            let Some(number) = picture.at(at).and_then(|reading| number(picture.field, &reading, s.units)) else { continue };
+            let half = number.len() as f32 * 3.2 + 3.0;
+            let room = [x - half, y - 7.0, x + half, y + 7.0];
+            if taken.iter().any(|taken| overlap(room, *taken)) {
+                continue;
+            }
+            taken.push(room);
+            layer = layer.child(written(number, SPOT, 2.2, s.theme.ink(), s.theme, [x, y, 2.0 * half, 14.0]).key(format!("value-{row}-{col}")));
+        }
+    }
+    layer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +149,31 @@ mod tests {
         assert!(count(&s, lines) > 5);
         let s = state(Field::Temperature);
         assert_eq!((count(&s, centers), count(&s, lines)), (0, 0));
+    }
+
+    #[test]
+    fn values_come_only_when_asked_for_and_only_where_there_is_something() {
+        let mut s = state(Field::Temperature);
+        assert_eq!(count(&s, values), 0, "off until asked for");
+        s.layers.values = true;
+        assert!((60..500).contains(&count(&s, values)));
+        let everywhere = count(&s, values);
+        s = state(Field::Precipitation);
+        s.layers.values = true;
+        assert!((1..everywhere).contains(&count(&s, values)), "dry places have none");
+        s.hide_forecast();
+        assert_eq!(count(&s, values), 0);
+    }
+
+    #[test]
+    fn a_number_is_what_the_pointer_says_without_its_unit() {
+        let read = |value| Reading { value, kind: None, bearing: None };
+        let units = Units::default();
+        assert_eq!(number(Field::Temperature, &read(-20.0), units).as_deref(), Some("-4"));
+        assert_eq!(number(Field::Precipitation, &read(12.7), units).as_deref(), Some("0.50"));
+        assert_eq!(number(Field::Snowfall, &read(0.0), units), None);
+        assert_eq!(number(Field::Radar, &read(-10.0), units), None);
+        assert_eq!(number(Field::Cape, &read(2504.0), units).as_deref(), Some("2,500"));
+        assert_eq!(number(Field::Pressure, &read(1013.2), units).as_deref(), Some("1013"));
     }
 }

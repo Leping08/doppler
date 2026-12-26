@@ -24,7 +24,7 @@ const MENUS: &[(&str, &[&[Command]])] = &[
             Command::NextClouds,
         ],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
-        &[Command::Forecast, Command::NextModel, Command::NextField],
+        &[Command::Forecast, Command::NextModel, Command::NextField, Command::Values],
         &[Command::Compare],
         &[Command::NextMap, Command::Theme],
         &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],

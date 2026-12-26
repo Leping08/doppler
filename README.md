@@ -31,6 +31,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
 | K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy and rotation |
+| Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Space | Play or pause the past hour, or a forecast |
 | ←, → | Step back or forward one scan, or a forecast's next hour |

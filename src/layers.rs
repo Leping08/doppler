@@ -21,11 +21,13 @@ pub struct Layers {
     pub sun_ring: bool,
     /// County names and highway shields, once the map is close enough for them.
     pub names: bool,
+    /// A forecast's values, written across the map.
+    pub values: bool,
 }
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, sun: false, sun_card: false, sun_ring: false, names: true }
+        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
     }
 }
 

@@ -340,7 +340,7 @@ fn labels(s: &State, side: Side) -> El {
     let lines = storm_lines(s, &alerts);
     layer = layer.child(streets::areas(s, &detail, &mut taken)).child(names::counties(s, &mut taken, &lines)).child(streets::names(s, &detail, &mut taken, &lines));
     // Last, so that no name gives way to a number.
-    layer = layer.child(forecast::marks::lines(s, side, &mut taken));
+    layer = layer.child(forecast::marks::lines(s, side, &mut taken)).child(forecast::marks::values(s, side, &mut taken));
     // Only by the pointer itself, not its mirror in the other half.
     let layer = layer.children(station_card.filter(|_| s.mirrored(side).is_none()));
     // Towns lie under the marks that pushed their names aside.
