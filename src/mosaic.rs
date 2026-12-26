@@ -12,7 +12,7 @@ use std::time::Duration;
 use crate::feed::{HISTORY_SECONDS, parallel, tags};
 use crate::geo::Point;
 use crate::net::{Client, Result};
-use crate::recovery::{Watch, Woke, retry_after, wait};
+use crate::recovery::{Connection, Woke};
 
 pub const BUCKET: &str = "https://noaa-mrms-pds.s3.amazonaws.com";
 const PRODUCT: &str = "MergedBaseReflectivityQC_00.50";
@@ -195,41 +195,41 @@ pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Show> {
 }
 
 fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
+    let mut connection = Connection::new();
     let mut held: Vec<Mosaic> = Vec::new();
     let mut show = Show::Off;
     loop {
+        let mut pause = LINGER;
         if show == Show::On {
-            failures = match refresh(&client, &mut held, asks, &mut show, &publish) {
+            match refresh(&connection.client, &mut held, asks, &mut show, &publish) {
                 Ok(true) => {
-                    client = Client::new();
+                    connection.reconnect();
                     continue;
                 }
-                Ok(false) => 0,
+                Ok(false) => {
+                    connection.worked();
+                    // The view may have left meanwhile.
+                    if show == Show::On {
+                        pause = POLL;
+                    }
+                }
                 Err(error) => {
                     eprintln!("mosaic: {error}");
                     publish(Update::Offline);
-                    failures + 1
+                    pause = connection.failed();
                 }
-            };
+            }
         }
-        let pause = match show {
-            Show::On if failures > 0 => retry_after(failures),
-            Show::On => POLL,
-            _ => LINGER,
-        };
-        match wait(asks, &mut watch, pause) {
-            Woke::Asked(ask) => {
-                for ask in std::iter::once(ask).chain(asks.try_iter()) {
+        match connection.wait(asks, pause) {
+            Woke::Asked(asked) => {
+                for ask in asked {
                     if ask == Show::Again {
-                        client = Client::new();
+                        connection.reconnect();
                     }
                     show.hear(ask);
                 }
-                failures = 0;
             }
-            // Connections opened before the sleep are dead, but would look young.
-            Woke::Slept => (client, failures) = (Client::new(), 0),
+            Woke::Slept => {}
             Woke::Due if show == Show::Off && !held.is_empty() => {
                 held.clear();
                 publish(Update::Pictures(Vec::new(), false));
