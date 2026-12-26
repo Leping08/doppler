@@ -173,7 +173,7 @@ mod tests {
         let mut s = wichita();
         let (a, b) = (Point::from_lat_lon(37.6, -97.5), Point::from_lat_lon(37.8, -97.2));
         s.toggle_section();
-        s.section.as_mut().unwrap().line = crate::Measure { from: Some(a), to: Some(b), grip: None };
+        s.section.as_mut().unwrap().line = crate::measuring::Measure { from: Some(a), to: Some(b), grip: None };
         s.step_radar(1);
         assert!(s.site.id != "KICT" && s.section_ends() == Some((a, b)));
     }

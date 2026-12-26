@@ -290,9 +290,12 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use rune::Phase;
+
     use super::*;
+    use crate::command::Command;
     use crate::geo::{self, Flight, Point};
-    use crate::{Command, Measure, Phase};
+    use crate::measuring::Measure;
 
     fn split() -> State {
         let mut s = State::new();

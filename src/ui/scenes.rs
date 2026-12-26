@@ -58,7 +58,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("measure", |s| {
         let to = geo::destination(s.site.at, 120_000.0, 118.0);
-        s.measure = Some(crate::Measure { from: Some(s.site.at), to: Some(to), grip: None });
+        s.measure = Some(crate::measuring::Measure { from: Some(s.site.at), to: Some(to), grip: None });
     }),
     ("streets", streets),
     ("streets-close", |s| {

@@ -506,7 +506,7 @@ pub fn example(period: Period, source: Source, center: Point, end_ms: i64) -> To
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Measure;
+    use crate::measuring::Measure;
     use crate::command::Command;
     use crate::palette::Product;
     use crate::rotation::Meter;

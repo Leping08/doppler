@@ -9,11 +9,12 @@ use std::sync::{Arc, Weak};
 
 use rune::Pixels;
 
+use crate::State;
 use crate::geo::{self, Point, RANGE_M, Site};
+use crate::measuring::Measure;
 use crate::palette::{Moment, Product};
 use crate::sweep::{Scan, Sweep, same_tilt};
 use crate::theme::Theme;
-use crate::{Measure, State};
 
 /// The most unscanned height two beams may leave between them and still have it filled in. Storms
 /// change more than that over a few kilometres.
