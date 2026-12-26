@@ -469,7 +469,7 @@ impl Engine {
             a: [scene.opacity, if scene.smooth { widest_step(sweep) } else { 0.0 }],
             b: [lat.sin() as f32, lat.cos() as f32, lat.tan().asinh().exp() as f32, sweep.elevation_deg.to_radians()],
             c: [f.rows as f32, f.gates as f32, f.first_gate_m, f.gate_m],
-            d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold { f.interval } else { 0.0 }, sweep.moment.range_folds() as u32 as f32],
+            d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold || !sweep.wraps() { f.interval } else { 0.0 }, sweep.moment.range_folds() as u32 as f32],
             e: [per_code, -f.offset * per_code - lo * 255.0 / (hi - lo), east, north],
             ink: opaque(scene.theme.paint().ink),
             ..base

@@ -101,7 +101,8 @@ left.
   out twice a day and 6 days out twice more, and Euro AI (AIFS) 15 days out four times a day. Neither has simulated
   radar, so they show how fast rain and snow fall, averaged since the step before. `forecast/aec.rs` unpacks their
   fields.
-- `sweep.rs` assembles each pass at each tilt into one byte per gate.
+- `sweep.rs` assembles each pass at each tilt into one byte per gate, and a second for the moments a radar sends in
+  two. No value is rounded.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
   panning, zooming and smoothing never touch the data again.

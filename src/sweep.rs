@@ -25,7 +25,8 @@ pub struct Format {
     pub gate_m: f32,
     pub scale: f32,
     pub offset: f32,
-    /// Codes after which velocity wraps around; 0 for the other moments, and where it comes unfolded.
+    /// Codes in one fold: how far velocity goes before it wraps, or [`SPAN`] for a moment too fine for one byte. 0
+    /// where there are none.
     pub interval: f32,
 }
 
@@ -36,7 +37,8 @@ pub struct Sweep {
     pub elevation_deg: f32,
     /// One byte per gate, `rows * gates`; row `i` is centred on azimuth `(i + 0.5) * 360 / rows`.
     pub codes: Vec<u8>,
-    /// Whole intervals to add to each velocity code; empty when nothing wraps.
+    /// Whole intervals to add to each code; empty when there are none to add. For velocity they're worked out, and for
+    /// others part of what the radar sent.
     pub folds: Vec<i8>,
     /// The wind this sweep's velocities fit, for the layer storms move with.
     pub wind: Option<Wind>,
@@ -93,7 +95,7 @@ impl Sweep {
     /// A sweep that comes whole, scanned at `ms`: the azimuth of each radial's middle, and its codes.
     pub fn whole<'a>(moment: Moment, format: Format, elevation_deg: f32, ms: i64, radials: impl Iterator<Item = (f32, &'a [u8])>) -> Self {
         let mut sweep = Self::new(moment, format);
-        radials.for_each(|(azimuth, codes)| sweep.insert(azimuth, elevation_deg, ms, ms, codes));
+        radials.for_each(|(azimuth, codes)| sweep.insert(azimuth, elevation_deg, ms, ms, codes, &[]));
         if moment == Moment::Velocity {
             sweep.unfold();
         }
@@ -109,18 +111,18 @@ impl Sweep {
     }
 
     /// Puts in a radial from a pass that began at `start_ms`.
-    fn insert(&mut self, azimuth: f32, elevation: f32, ms: i64, start_ms: i64, codes: &[u8]) {
+    fn insert(&mut self, azimuth: f32, elevation: f32, ms: i64, start_ms: i64, codes: &[u8], folds: &[i8]) {
         let rows = self.format.rows;
         let row = (azimuth.rem_euclid(360.0) / 360.0 * rows as f32) as usize % rows;
         if ms > self.row_ms[row] || self.lent[row] {
-            self.write(row, ms, codes);
+            self.write(row, ms, codes, folds);
             self.lent[row] = false;
         }
         // Radials drift a little off the half-degree grid, so some rows never get one of their own. The one beside
         // stands in, but never for one from the same pass, however long that took.
         for beside in [(row + 1) % rows, (row + rows - 1) % rows] {
             if ms > self.row_ms[beside] && (self.lent[beside] || self.row_ms[beside] < start_ms) {
-                self.write(beside, ms, codes);
+                self.write(beside, ms, codes, folds);
                 self.lent[beside] = true;
             }
         }
@@ -129,12 +131,17 @@ impl Sweep {
         }
     }
 
-    fn write(&mut self, row: usize, ms: i64, codes: &[u8]) {
+    fn write(&mut self, row: usize, ms: i64, codes: &[u8], folds: &[i8]) {
         self.row_ms[row] = ms;
-        // Unfolded again once the chunks at hand are in.
-        self.folds.clear();
-        let at = row * self.format.gates;
-        self.codes[at..at + self.format.gates].copy_from_slice(codes);
+        let row = row * self.format.gates..(row + 1) * self.format.gates;
+        if folds.is_empty() {
+            // Unfolded again once the chunks at hand are in.
+            self.folds.clear();
+        } else {
+            self.folds.resize(self.codes.len(), 0);
+            self.folds[row.clone()].copy_from_slice(folds);
+        }
+        self.codes[row].copy_from_slice(codes);
     }
 
     /// Fits a wind to the velocities between 1 and 6 km up. Without echoes on enough sides of the
@@ -160,7 +167,7 @@ impl Sweep {
         (n > 2000.0 && det > 0.06 * n * n).then(|| Wind { east: ((vs * cc - vc * sc) / det) as f32, north: ((vc * ss - vs * sc) / det) as f32, gates: n as f32 })
     }
 
-    /// Whether its velocities wrap at the radar's limit.
+    /// Whether its folds undo a wrap, which can be left as measured, rather than being part of the value.
     pub fn wraps(&self) -> bool {
         self.moment == Moment::Velocity && self.format.interval > 0.0
     }
@@ -168,7 +175,7 @@ impl Sweep {
     /// The radar's value at an index into `codes` that holds an echo.
     fn value(&self, at: usize, unfold: bool) -> f32 {
         let f = &self.format;
-        let folds = self.folds.get(at).filter(|_| unfold).map_or(0.0, |&folds| folds as f32);
+        let folds = self.folds.get(at).filter(|_| unfold || !self.wraps()).map_or(0.0, |&folds| folds as f32);
         (self.codes[at] as f32 + folds * f.interval - f.offset) / f.scale
     }
 
@@ -372,8 +379,8 @@ impl Builder {
             let Some(block) = block.map(|b| b.inner()) else { continue };
             let Some(format) = format(block, header.azimuth_resolution_spacing_degrees(), moment, nyquist) else { continue };
             let (sweep, start_ms) = self.sweep(index, ms, moment, format);
-            let codes = codes(block, &format);
-            sweep.insert(header.azimuth_angle_degrees(), header.elevation_angle_degrees(), ms, start_ms, &codes);
+            let (codes, folds) = codes(block, &format);
+            sweep.insert(header.azimuth_angle_degrees(), header.elevation_angle_degrees(), ms, start_ms, &codes, &folds);
         }
     }
 
@@ -399,23 +406,25 @@ impl Builder {
     }
 }
 
-/// The scale and offset two-byte codes are given to fit in one: sixteenths of a decibel, to 8 either way.
-const NARROW: [f32; 2] = [16.0, 128.0];
+/// Two-byte codes are kept whole: one byte for the code within a fold of this many, clear of the two flags, and one for
+/// the fold.
+const SPAN: u16 = 254;
 
-/// A radial's codes, one byte each.
-fn codes<'a>(block: &'a GenericDataBlock<'_>, format: &Format) -> Cow<'a, [u8]> {
-    let (header, bytes) = (block.header(), block.encoded_values());
-    if header.data_word_size_raw() == 8 {
-        return Cow::Borrowed(&bytes[..format.gates]);
+/// A radial's codes, one byte each, and their folds if they take two.
+fn codes<'a>(block: &'a GenericDataBlock<'_>, format: &Format) -> (Cow<'a, [u8]>, Vec<i8>) {
+    let bytes = block.encoded_values();
+    if block.header().data_word_size_raw() == 8 {
+        return (Cow::Borrowed(&bytes[..format.gates]), Vec::new());
     }
-    bytes.as_chunks().0.iter().take(format.gates).map(|&wide| narrow(u16::from_be_bytes(wide), header.scale(), header.offset())).collect()
+    let (codes, folds): (Vec<u8>, Vec<i8>) = bytes.as_chunks().0.iter().take(format.gates).map(|&wide| split(u16::from_be_bytes(wide))).unzip();
+    (codes.into(), folds)
 }
 
-fn narrow(code: u16, scale: f32, offset: f32) -> u8 {
+fn split(code: u16) -> (u8, i8) {
     match code {
         // Flags, not values.
-        0 | 1 => code as u8,
-        _ => ((code as f32 - offset) / scale * NARROW[0] + NARROW[1]).round().clamp(2.0, 255.0) as u8,
+        0 | 1 => (code as u8, 0),
+        _ => (((code - 2) % SPAN) as u8 + 2, ((code - 2) / SPAN).min(i8::MAX as u16) as i8),
     }
 }
 
@@ -423,21 +432,25 @@ fn format(block: &GenericDataBlock<'_>, spacing: f32, moment: Moment, nyquist: f
     let header = block.header();
     let gates = header.data_moment_gate_count() as usize;
     let wide = header.data_word_size_raw() == 16;
-    // Only differential reflectivity comes in two bytes that one can hold.
-    if !(wide && moment == Moment::DifferentialReflectivity || header.data_word_size_raw() == 8) {
+    // Differential reflectivity comes in two bytes. A velocity's folds are its own.
+    if !(wide && moment != Moment::Velocity || header.data_word_size_raw() == 8) {
         return None;
     }
     if block.encoded_values().len() < gates * if wide { 2 } else { 1 } || gates == 0 {
         return None;
     }
-    let interval = if moment == Moment::Velocity { 2.0 * nyquist * header.scale() } else { 0.0 };
+    let interval = match moment {
+        Moment::Velocity => 2.0 * nyquist * header.scale(),
+        _ if wide => SPAN as f32,
+        _ => 0.0,
+    };
     Some(Format {
         rows: if spacing < 0.75 { 720 } else { 360 },
         gates,
         first_gate_m: header.data_moment_range_km() as f32 * 1000.0,
         gate_m: header.data_moment_range_sample_interval_km() as f32 * 1000.0,
-        scale: if wide { NARROW[0] } else { header.scale() },
-        offset: if wide { NARROW[1] } else { header.offset() },
+        scale: header.scale(),
+        offset: header.offset(),
         interval,
     })
     .filter(|f| moment != Moment::Velocity || f.interval > 0.0)
@@ -455,8 +468,8 @@ mod tests {
     #[test]
     fn newer_radials_win_whatever_order_chunks_arrive_in() {
         let mut s = sweep();
-        s.insert(90.1, 0.5, 200_000, 200_000, &[150; 4]);
-        s.insert(90.1, 0.5, 100_000, 100_000, &[50; 4]);
+        s.insert(90.1, 0.5, 200_000, 200_000, &[150; 4], &[]);
+        s.insert(90.1, 0.5, 100_000, 100_000, &[50; 4], &[]);
         let bearing = 90.1;
         assert_eq!(s.sample(2380.0, bearing, true), Some((150.0 - 66.0) / 2.0));
         assert_eq!(s.newest_ms, 200_000);
@@ -465,9 +478,9 @@ mod tests {
     #[test]
     fn a_neighbour_fills_a_gap_but_never_replaces_a_fresh_radial() {
         let mut s = sweep();
-        s.insert(10.2, 0.5, 100_000, 100_000, &[100; 4]);
+        s.insert(10.2, 0.5, 100_000, 100_000, &[100; 4], &[]);
         assert_eq!(s.sample(2380.0, 10.7, true), Some(17.0), "the empty row beside it borrows the radial");
-        s.insert(10.7, 0.5, 100_040, 100_000, &[120; 4]);
+        s.insert(10.7, 0.5, 100_040, 100_000, &[120; 4], &[]);
         assert_eq!(s.sample(2380.0, 10.7, true), Some(27.0));
         assert_eq!(s.sample(2380.0, 10.2, true), Some(17.0));
     }
@@ -478,7 +491,7 @@ mod tests {
         // A radar looking for faint echoes takes over a minute to go round, and comes back in a few.
         let round = |s: &mut Sweep, start_ms: i64, code: u8| {
             for (azimuth, after_ms, code) in [(10.2, 0, code), (10.7, 100, code + 2), (9.7, 71_000, code + 4)] {
-                s.insert(azimuth, 0.5, start_ms + after_ms, start_ms, &[code; 4]);
+                s.insert(azimuth, 0.5, start_ms + after_ms, start_ms, &[code; 4], &[]);
             }
         };
         let seen = |s: &Sweep| [10.2, 10.7, 11.2, 9.7, 9.2].map(|bearing| s.sample(2380.0, bearing, true));
@@ -491,7 +504,7 @@ mod tests {
     #[test]
     fn codes_below_threshold_and_out_of_range_are_not_echoes() {
         let mut s = sweep();
-        s.insert(0.1, 0.5, 1_000_000, 1_000_000, &[0, 1, 2, 3]);
+        s.insert(0.1, 0.5, 1_000_000, 1_000_000, &[0, 1, 2, 3], &[]);
         assert_eq!(s.sample(2125.0, 0.1, true), None);
         assert_eq!(s.sample(2375.0, 0.1, true), None);
         assert_eq!(s.sample(2625.0, 0.1, true), Some(-32.0));
@@ -500,16 +513,20 @@ mod tests {
     }
 
     #[test]
-    fn two_byte_codes_keep_their_values_and_flags_in_one() {
-        // As radars send differential reflectivity.
-        let (scale, offset) = (32.0, 418.0);
-        for db in [-7.5_f32, -0.25, 0.0, 1.5, 7.5] {
-            let code = narrow((db * scale + offset) as u16, scale, offset);
-            assert_eq!((code as f32 - NARROW[1]) / NARROW[0], db);
+    fn two_byte_codes_keep_every_value_and_flag() {
+        // As radars send differential reflectivity: thirty-seconds of a decibel, from -13 to 20.
+        const LAST: u16 = 1058;
+        let format = Format { rows: 720, gates: LAST as usize + 1, first_gate_m: 2125.0, gate_m: 250.0, scale: 32.0, offset: 418.0, interval: SPAN as f32 };
+        let mut s = Sweep::new(Moment::DifferentialReflectivity, format);
+        let (codes, folds): (Vec<u8>, Vec<i8>) = (0..=LAST).map(split).unzip();
+        s.insert(0.1, 0.5, 1_000_000, 1_000_000, &codes, &folds);
+        assert_eq!([0, 1].map(|flag| s.gate(0, flag)), [None, None]);
+        for code in 2..=LAST {
+            let db = (code as f32 - 418.0) / 32.0;
+            assert_eq!(s.gate(0, code as usize), Some(db));
+            // Leaving velocities as measured has no say in this.
+            assert_eq!(s.value(code as usize, false), db);
         }
-        assert_eq!([0, 1].map(|flag| narrow(flag, scale, offset)), [0, 1]);
-        // Past what one byte holds, the end of the scale, never a flag or a wrapped value.
-        assert_eq!([2, 1058].map(|code| narrow(code, scale, offset)), [2, 255]);
     }
 
     #[test]
