@@ -3,7 +3,7 @@
 
 use super::field::Field;
 use super::noaa::{self, AS_IS, CELSIUS, GROUND, TEN_M, TWO_M, Time};
-use super::{Earlier, Found, Model, Part, Run};
+use super::{Earlier, Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Nbm;
@@ -56,7 +56,8 @@ impl Model for Nbm {
         (1..=48).chain((51..=192).step_by(3)).chain((198..=264).step_by(6)).collect()
     }
 
-    fn has(&self, _: Run, hour: u16, field: Field) -> bool {
+    fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
+        let hour = lead.in_hours();
         match field {
             Field::Precipitation | Field::Snowfall => hour.is_multiple_of(TOTAL_HOURS),
             Field::Cape => hour <= 36 || hour.is_multiple_of(3),
@@ -82,21 +83,21 @@ impl Model for Nbm {
         key.strip_prefix(&Self::folder(run))?.strip_suffix(".co.grib2.idx")?.parse().ok()
     }
 
-    fn file(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour:03}.co.grib2", Self::folder(run))
+    fn file(&self, run: Run, lead: Lead, _: Field) -> String {
+        format!("{}{:03}.co.grib2", Self::folder(run), lead.in_hours())
     }
 
-    fn contents(&self, run: Run, hour: u16, field: Field) -> String {
-        self.file(run, hour, field) + ".idx"
+    fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
+        self.file(run, lead, field) + ".idx"
     }
 
-    fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
-        if !self.has(run, hour, field) {
-            return Err(format!("the Blend has no {} at hour {hour}", field.name()).into());
+    fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
+        if !self.has(run, lead, field) {
+            return Err(format!("the Blend has no {} {lead} after its start", field.name()).into());
         }
-        let now = Time::At(hour);
+        let (now, hour) = (Time::At(lead), lead.in_hours());
         let since = hour.saturating_sub(TOTAL_HOURS);
-        let lately = Time::Over { from: since, to: hour, what: "acc" };
+        let lately = Time::Over { from: Lead::hours(since), to: lead, what: "acc" };
         let pieces = match field {
             Field::Precipitation => &[("APCP", GROUND, lately, AS_IS)][..],
             Field::Snowfall => &[("ASNOW", GROUND, lately, noaa::MILLIMETRES)],
@@ -107,7 +108,7 @@ impl Model for Nbm {
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
             _ => return Err(format!("the Blend has no {}", field.name()).into()),
         };
-        let earlier = (field.is_total() && since > 0).then_some(Earlier::Rest(since));
+        let earlier = (field.is_total() && since > 0).then_some(Earlier::Rest(Lead::hours(since)));
         Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
     }
 }
@@ -159,32 +160,32 @@ mod tests {
         ];
         assert_eq!(known.len(), Nbm.fields().len());
         for (field, places, earlier) in known {
-            let found = Nbm.find(LIST, RUN, 36, field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
+            let found = Nbm.find(LIST, RUN, Lead::hours(36), field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
             assert_eq!(found.pieces.iter().map(|p| p.from).collect::<Vec<_>>(), places, "{field:?}");
-            assert_eq!(found.earlier, earlier.map(Earlier::Rest));
+            assert_eq!(found.earlier, earlier.map(|hour| Earlier::Rest(Lead::hours(hour))));
         }
-        assert!(Nbm.find(LIST, RUN, 36, Field::Radar).is_err() && Nbm.find(LIST, RUN, 30, Field::Gusts).is_err());
+        assert!(Nbm.find(LIST, RUN, Lead::hours(36), Field::Radar).is_err() && Nbm.find(LIST, RUN, Lead::hours(30), Field::Gusts).is_err());
     }
 
     /// Follows a total back from every hour that has one to the start of the run.
     #[test]
     fn totals_reach_back_to_the_start_through_hours_it_has() {
-        let hours: Vec<u16> = Nbm.hours(RUN).into_iter().filter(|hour| Nbm.has(RUN, *hour, Field::Precipitation)).collect();
+        let hours: Vec<u16> = Nbm.hours(RUN).into_iter().filter(|hour| Nbm.has(RUN, Lead::hours(*hour), Field::Precipitation)).collect();
         assert_eq!((hours.len(), hours[0], hours[43]), (44, 6, 264));
         for hour in &hours {
             let from = hour - 6;
             let list = format!("1:0:d=2026122612:APCP:surface:{}-{hour} hour acc fcst:\n2:9:d=2026122612:APCP:surface:{from}-{hour} hour acc fcst:\n", hour - 1);
-            let found = Nbm.find(&list, RUN, *hour, Field::Precipitation).unwrap_or_else(|e| panic!("{hour}: {e}"));
-            assert_eq!((found.pieces[0].from, found.earlier), (9, (from > 0).then_some(Earlier::Rest(from))));
+            let found = Nbm.find(&list, RUN, Lead::hours(*hour), Field::Precipitation).unwrap_or_else(|e| panic!("{hour}: {e}"));
+            assert_eq!((found.pieces[0].from, found.earlier), (9, (from > 0).then_some(Earlier::Rest(Lead::hours(from)))));
             assert!(from == 0 || hours.contains(&from), "{hour} goes back through {from}");
         }
         let hourly = "1:0:d=2026122612:APCP:surface:6-7 hour acc fcst:\n";
-        assert!(Nbm.find(hourly, RUN, 7, Field::Precipitation).is_err(), "hourly amounts don't add up to the rest");
+        assert!(Nbm.find(hourly, RUN, Lead::hours(7), Field::Precipitation).is_err(), "hourly amounts don't add up to the rest");
     }
 
     #[test]
     fn addresses_match_the_bucket() {
-        assert_eq!(Nbm.file(RUN, 6, Field::Wind), "blend.20261226/12/core/blend.t12z.core.f006.co.grib2");
+        assert_eq!(Nbm.file(RUN, Lead::hours(6), Field::Wind), "blend.20261226/12/core/blend.t12z.core.f006.co.grib2");
         assert_eq!(Nbm.listed(RUN, "blend.20261226/12/core/blend.t12z.core.f264.co.grib2.idx"), Some(264));
         assert_eq!(Nbm.listed(RUN, "blend.20261226/12/core/blend.t12z.core.f264.pr.grib2.idx"), None, "Puerto Rico's");
         assert_eq!((Nbm.hours(RUN).len(), Nbm.hours(RUN)[47..50].to_vec()), (108, vec![48, 51, 54]));

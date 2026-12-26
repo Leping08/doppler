@@ -12,7 +12,7 @@ use super::*;
 use crate::forecast::field::{Field, Kind as Falls, SNOW_BANDS};
 use crate::forecast::picture::{Picture, Reading};
 use crate::forecast::view::{Source, Status, Step, along_steps};
-use crate::forecast::{Credit, HOUR_MS, MODELS, Model, Run};
+use crate::forecast::{Credit, HOUR_MS, Lead, MODELS, Model, Run};
 use crate::rainfall::{BANDS, MM_PER_INCH};
 use crate::recovery::now_ms;
 
@@ -167,7 +167,7 @@ fn km(km: f64) -> String {
 fn about_run(s: &State, side: Side, now: &Zoned) -> String {
     let model = model_in(s, side);
     let from = s.forecast.step(now.timestamp().as_millisecond()).and_then(|step| s.forecast.source_in(side, &step));
-    let lacks_finer = from.filter(|from| !from.run.fine && model.has(from.run.finer(), from.hour, s.forecast.field()));
+    let lacks_finer = from.filter(|from| !from.run.fine && model.has(from.run.finer(), from.lead, s.forecast.field()));
     let finer = lacks_finer.and_then(|from| model.fine_minutes(from.run)).map(|minutes| {
         format!(". Those {} apart come out about {} hours after the start", km(model.cell_km()), (minutes + 30) / 60)
     });
@@ -181,7 +181,8 @@ fn about_model(model: &dyn Model) -> String {
     // Some fields may only come in larger cells.
     let coarsest = model.fields().iter().map(|field| model.field_km(*field)).fold(model.cell_km(), f64::max);
     let cells = if coarsest > model.cell_km() { format!("{} to {}", model.cell_km(), km(coarsest)) } else { km(coarsest) };
-    format!("{}. {}, {cells}, up to {far} ahead", model.full_name(), model.covers())
+    let quarters = if model.quarters() > 0 { format!(", every 15 minutes for the first {} hours", model.quarters()) } else { String::new() };
+    format!("{}. {}, {cells}, up to {far} ahead{quarters}", model.full_name(), model.covers())
 }
 
 // ---- the strip
@@ -253,7 +254,7 @@ fn midnights(from: i64, to: i64, now: &Zoned) -> Vec<Zoned> {
     days.take_while(|day| day.timestamp().as_millisecond() <= to).take(20).collect()
 }
 
-/// Every hour there is, in its place in time, so that wider steps look wider. Those loaded stand out.
+/// Every time there is, in its place, so that wider steps look wider. Quarter hours have shorter marks, and those loaded stand out.
 fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
     const INSET: f32 = 7.0;
     const LINE: f32 = 20.0;
@@ -292,18 +293,26 @@ fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
         }
     }
     // Hundreds of hours need thinner marks.
-    let thick = if span / steps.len() as f32 > 5.0 { 2.0 } else { 1.0 };
+    let hours = steps.iter().filter(|step| is_on_hour(step)).count();
+    let thick = if span / hours as f32 > 5.0 { 2.0 } else { 1.0 };
+    // Quarters stay apart even where an hour is only a few points wide.
+    let quarter = (span / ((last.ms - first.ms) as f32 / HOUR_MS as f32) / 10.0).clamp(0.5, 1.0);
     let runs = |step: &Step| step.from.map(|from| from.map(|from| from.run.ms));
     for pair in steps.windows(2).filter(|pair| runs(&pair[0]) != runs(&pair[1])) {
         let x = (place(pair[0].ms) + place(pair[1].ms)) / 2.0;
         track = track.child(still(el().key(format!("run-{}", pair[1].ms)).absolute(x - 1.0, LINE - 7.0).w(2.0).h(14.0).radius(1.0).fill(t.forecast())));
     }
     for step in steps {
-        let mark = el().key(format!("mark-{}", step.ms)).absolute(place(step.ms) - thick / 2.0, LINE - 3.5).w(thick).h(7.0).radius(thick / 2.0);
+        let (thick, tall) = if is_on_hour(step) { (thick, 7.0) } else { (quarter, 3.0) };
+        let mark = el().key(format!("mark-{}", step.ms)).absolute(place(step.ms) - thick / 2.0, LINE - tall / 2.0).w(thick).h(tall).radius(thick / 2.0);
         track = track.child(still(mark.fill(t.tint(if s.forecast.has(step) { 0.62 } else { 0.2 }))));
     }
     let knob = el().key("knob").absolute(place(steps[index].ms) - 5.5, LINE - 5.5).size(11.0, 11.0).radius(5.5).fill(t.ink());
     track.child(still(knob.outline(2.0, 0.0, t.surface())))
+}
+
+fn is_on_hour(step: &Step) -> bool {
+    step.ms % HOUR_MS == 0
 }
 
 // ---- the fields
@@ -417,7 +426,8 @@ fn instead(s: &State) -> Option<String> {
     Some(format!("{} has no {name}", MODELS[model].name()))
 }
 
-/// When a half's total began or which hours its rate averages, and what sets its model apart.
+/// When a half's total began or which hours its rate averages, whether it lacks the quarter hours that other fields have, and what
+/// sets its model apart.
 fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
     let field = s.forecast.field();
     let from = s.forecast.step(now.timestamp().as_millisecond()).and_then(|step| s.forecast.source_in(side, &step));
@@ -426,13 +436,16 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
         _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.ms, now).strftime("%a"), hour_of(&at(from.run.ms, now)))),
         _ => None,
     });
-    since.into_iter().chain(model_in(s, side).note(field).map(str::to_owned)).collect()
+    let model = model_in(s, side);
+    let is_hourly = from.is_some_and(|from| model.quarters() > 0 && !model.has(from.run, Lead::minutes(15), field));
+    let hourly = is_hourly.then(|| "Hourly only".to_owned());
+    since.into_iter().chain(hourly).chain(model.note(field).map(str::to_owned)).collect()
 }
 
 /// The hours that a rate is the average of, which grow longer further ahead: "Average from 1 PM to 7 PM".
 fn averaged(s: &State, side: Side, from: Source, now: &Zoned) -> String {
-    let clock = |hour: u16| hour_of(&at(from.run.at(hour), now));
-    format!("Average from {} to {}", clock(s.forecast.hour_before(side, from)), clock(from.hour))
+    let clock = |lead: Lead| hour_of(&at(from.run.at(lead), now));
+    format!("Average from {} to {}", clock(s.forecast.lead_before(side, from)), clock(from.lead))
 }
 
 /// A value in words. `None` where there's nothing to speak of.
@@ -655,14 +668,13 @@ pub fn scene(s: &mut State, field: Field) {
 /// From a model's run that started so many hours ago.
 fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
     let run = Run::new((now_ms() / HOUR_MS - hours_ago) * HOUR_MS);
-    let hours = MODELS[model].hours(Run::new(0));
-    let shown = hours.iter().copied().find(|hour| *hour as i64 >= hours_ago + 7).unwrap_or(9);
-    let later = hours.iter().copied().filter(|hour| *hour > shown).take(3);
-    let pictures = std::iter::once(shown).chain(later).map(|hour| Picture::example(field, run, hour)).collect();
+    let leads: Vec<Lead> = MODELS[model].leads(Run::new(0)).into_iter().filter(|lead| MODELS[model].has(run, *lead, field)).collect();
+    let from = Lead::hours(hours_ago as u16 + 7);
+    let pictures = leads.iter().filter(|lead| **lead >= from).take(4).map(|lead| Picture::example(field, run, *lead)).collect();
     s.size = [1280.0, 820.0];
     s.camera = geo::Camera::around(geo::Point::from_lat_lon(39.5, -94.5), 900_000.0, s.size);
     s.put_radar_aside();
-    s.show_example_forecast(model, run, hours, pictures);
+    s.show_example_forecast(model, run, leads, pictures);
     (s.warnings_link, s.warnings_ms) = (Link::Live, Some(now_ms()));
     s.pointer = Some([700.0, 390.0]);
 }
@@ -744,6 +756,7 @@ mod tests {
         let now: Zoned = NEW_YORK.parse().unwrap();
         assert_eq!(when(ms("2026-12-26T17:00:00Z"), &now), "Sat 12 PM");
         assert_eq!(when(ms("2026-12-27T01:00:00Z"), &now), "Sat 8 PM");
+        assert_eq!(when(ms("2026-12-27T01:15:00Z"), &now), "Sat 8:15 PM");
         assert_eq!(when(ms("2026-12-31T18:00:00Z"), &now), "Thu 1 PM");
         assert_eq!(when(ms("2027-01-01T18:00:00Z"), &now), "Fri, Jan 1, 1 PM", "nearly a week on, the day alone could mislead");
         let kathmandu: Zoned = "2026-12-26T09:20[Asia/Kathmandu]".parse().unwrap();
@@ -837,7 +850,7 @@ mod tests {
         let run = Run::new(now_ms().div_euclid(HOUR_MS) * HOUR_MS);
         let mut s = State::new();
         for (run, cells, more) in [(run, "25 km", true), (run.finer(), "10 km", false)] {
-            s.show_example_forecast(model("ifs"), run, vec![6], Vec::new());
+            s.show_example_forecast(model("ifs"), run, vec![Lead::hours(6)], Vec::new());
             let about = about_run(&s, Side::Left, &now);
             assert_eq!(detail(&s, Side::Left, &now), cells);
             assert!(about.contains(cells) && about.contains("Those 10 km apart come out") == more, "{about}");
@@ -850,10 +863,10 @@ mod tests {
         let now = Zoned::now();
         let run = Run::new(now_ms().div_euclid(HOUR_MS) * HOUR_MS);
         let mut s = State::new();
-        s.show_example_forecast(model("gfs"), run.finer(), vec![6, 60], Vec::new());
+        s.show_example_forecast(model("gfs"), run.finer(), [6, 60].map(Lead::hours).to_vec(), Vec::new());
         let mut shown = |field, hour| {
             s.choose_field(field);
-            s.show_forecast_at(run.at(hour));
+            s.show_forecast_at(run.at(Lead::hours(hour)));
             (detail(&s, Side::Left, &now), about_run(&s, Side::Left, &now).contains("come out"))
         };
         assert_eq!(shown(Field::Temperature, 60), ("13 km".to_owned(), false));
@@ -870,8 +883,9 @@ mod tests {
         let run = Run::new(ms("2026-12-26T12:00:00Z"));
         let mut s = State::new();
         let mut said = |id, hour| {
-            s.show_example_forecast(model(id), run, vec![hour], Vec::new());
-            averaged(&s, Side::Left, Source { run, hour }, &now)
+            let lead = Lead::hours(hour);
+            s.show_example_forecast(model(id), run, vec![lead], Vec::new());
+            averaged(&s, Side::Left, Source { run, lead }, &now)
         };
         assert_eq!(said("ifs", 3), "Average from 7 AM to 10 AM", "from the run's start");
         assert_eq!(said("ifs", 144), "Average from 4 AM to 7 AM");
@@ -906,5 +920,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_field_without_the_quarters_that_others_have_says_so() {
+        let now = Zoned::now();
+        let mut s = State::new();
+        let mut said = |id, field| {
+            scene_run(&mut s, field, model(id), 2);
+            particulars(&s, Side::Left, &now).join(". ")
+        };
+        assert_eq!(said("hrrr", Field::Wind), "");
+        assert_eq!(said("hrrr", Field::Pressure), "Hourly only");
+        assert_eq!(said("rrfs", Field::Pressure), "");
+        assert_eq!(said("rrfs", Field::Helicity), "Hourly only. The strongest in the hour before");
+        assert!(!said("gfs", Field::Temperature).contains("Hourly"), "nothing of the GFS's comes more often");
+        assert!(about_model(MODELS[model("hrrr")]).ends_with("up to 48 hours ahead, every 15 minutes for the first 18 hours"));
     }
 }

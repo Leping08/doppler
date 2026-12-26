@@ -8,14 +8,17 @@
 //! - **Fields** ([`field::Field`]) mean the same in every model, in the same units and colours. List those the
 //!   model has, and turn its units into the field's in each [`Piece`]. If its idea of a field differs, such as snow
 //!   worked out from a fixed ratio, say so in [`Model::note`].
-//! - **Hours** are counted from the start of the run, and may be any distance apart. A run's list may depend on when
-//!   it starts. If a field comes less often than the rest, say which hours have it in [`Model::has`].
+//! - **Times** are counted from the start of the run as a [`Lead`]. Its hours may be any distance apart, and a run's list may
+//!   depend on when it starts. If a field comes less often than the rest, say which times have it in [`Model::has`].
+//! - **Every 15 minutes**: if other files have the quarters of the first hours, say how far they go in [`Model::quarters`] and
+//!   which file has them in [`Model::listed_quarters`]. Leave out of [`Model::has`] any field that they lack, or that means
+//!   something else in them, such as rotation at one moment instead of the hour's strongest.
 //! - **Finding a field** takes two requests: the list of contents published beside each file ([`Model::contents`]),
 //!   then only the bytes [`Model::find`] picks from it. A server that ignores the range is refused.
 //! - **Totals** always run from the start of the run. If the file only has what fell since an earlier hour, return
-//!   that with [`Earlier::Rest`] naming the hour, and the feed fetches the hours before it and adds them up.
+//!   that with [`Earlier::Rest`] naming when, and the feed fetches those before it and adds them up.
 //! - **Rain and snow** ([`field::Field::Rate`]) is for models without simulated radar. Return the water that fell, and the
-//!   snow in it as a [`Part::Snow`], both as totals. If they run from the start of the run, name the hour to take away with
+//!   snow in it as a [`Part::Snow`], both as totals. If they run from the start of the run, name the time to take away with
 //!   [`Earlier::Before`].
 //!   Hand [`picture::assemble_each`] one piece at a time, since a late total can have dozens.
 //! - **Wind** may follow the grid's own rows and columns. The file says so, and [`picture::assemble`] turns it to
@@ -56,6 +59,52 @@ use field::{Field, Kind};
 
 pub const HOUR_MS: i64 = 3600 * 1000;
 
+/// How long after its run starts a forecast is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Lead {
+    minutes: u16,
+}
+
+impl Lead {
+    pub const fn hours(hours: u16) -> Self {
+        Self { minutes: hours * 60 }
+    }
+
+    pub const fn minutes(minutes: u16) -> Self {
+        Self { minutes }
+    }
+
+    /// The three between an hour and the one before it.
+    pub fn quarters_before(hour: u16) -> [Self; 3] {
+        [45, 30, 15].map(|minutes| Self { minutes: hour * 60 - minutes })
+    }
+
+    /// The hours in it, leaving out any minutes past the last.
+    pub fn in_hours(self) -> u16 {
+        self.minutes / 60
+    }
+
+    /// The hour it's on, or the next.
+    pub fn up_to_hours(self) -> u16 {
+        self.minutes.div_ceil(60)
+    }
+
+    pub fn is_whole(self) -> bool {
+        self.minutes.is_multiple_of(60)
+    }
+
+    /// A quarter of an hour before.
+    pub fn quarter_before(self) -> Self {
+        Self { minutes: self.minutes.saturating_sub(15) }
+    }
+}
+
+impl std::fmt::Display for Lead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{:02}", self.minutes / 60, self.minutes % 60)
+    }
+}
+
 /// Every model, in the order they're offered.
 pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
 
@@ -84,9 +133,9 @@ impl Run {
         (self.ms.div_euclid(HOUR_MS)).rem_euclid(24) as u8
     }
 
-    /// When an hour of it is for, in Unix milliseconds.
-    pub fn at(self, hour: u16) -> i64 {
-        self.ms + hour as i64 * HOUR_MS
+    /// When a time in it is, in Unix milliseconds.
+    pub fn at(self, lead: Lead) -> i64 {
+        self.ms + lead.minutes as i64 * 60_000
     }
 
     /// Its start in UTC, as addresses have it, such as `%Y%m%d`.
@@ -135,20 +184,31 @@ pub trait Model: Sync {
     /// The hours a run forecasts, counted from its start, in order. Leave out the start itself.
     fn hours(&self, run: Run) -> Vec<u16>;
 
+    /// The hour up to which it also forecasts every 15 minutes, in files of their own.
+    fn quarters(&self) -> u16 {
+        0
+    }
+
+    /// Every time a run forecasts, in order.
+    fn leads(&self, run: Run) -> Vec<Lead> {
+        let quarters = |hour: u16| Lead::quarters_before(hour).into_iter().filter(move |_| hour <= self.quarters());
+        self.hours(run).into_iter().flat_map(|hour| quarters(hour).chain([Lead::hours(hour)])).collect()
+    }
+
     /// The last hour its longest runs forecast.
     fn furthest(&self) -> u16 {
         self.runs().iter().filter_map(|hour| self.hours(Run::new(*hour as i64 * HOUR_MS)).last().copied()).max().unwrap_or_default()
     }
 
-    /// Whether one run's files have a field at one of its hours. Some come less often than others.
-    fn has(&self, _: Run, _hour: u16, _: Field) -> bool {
+    /// Whether one run's files have a field at one of its times. Some come less often than others.
+    fn has(&self, _: Run, _: Lead, _: Field) -> bool {
         true
     }
 
     /// From one cell to the next in the finest files that have a field, in kilometres.
     fn field_km(&self, field: Field) -> f64 {
         let run = Run::new(0);
-        let is_fine = self.fine_minutes(run).is_some() && self.hours(run).iter().any(|hour| self.has(run.finer(), *hour, field));
+        let is_fine = self.fine_minutes(run).is_some() && self.leads(run).iter().any(|lead| self.has(run.finer(), *lead, field));
         self.run_km(if is_fine { run.finer() } else { run })
     }
 
@@ -171,14 +231,19 @@ pub trait Model: Sync {
     /// The hour a listed file shows is ready to read.
     fn listed(&self, run: Run, key: &str) -> Option<u16>;
 
-    /// The address of the file with an hour's field, after the host.
-    fn file(&self, run: Run, hour: u16, field: Field) -> String;
+    /// The hour before which a listed file shows that the quarters are ready to read.
+    fn listed_quarters(&self, _: Run, _key: &str) -> Option<u16> {
+        None
+    }
+
+    /// The address of the file with a field at a time, after the host.
+    fn file(&self, run: Run, lead: Lead, field: Field) -> String;
 
     /// The address of that file's list of contents, after the host.
-    fn contents(&self, run: Run, hour: u16, field: Field) -> String;
+    fn contents(&self, run: Run, lead: Lead, field: Field) -> String;
 
     /// Where a field lies in its file, from the list of contents. An error if the list is damaged or for another run.
-    fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found>;
+    fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found>;
 }
 
 /// Whose work a model is.
@@ -194,23 +259,23 @@ pub struct Credit {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub pieces: Vec<Piece>,
-    /// Another hour's file that the field needs too.
+    /// Another time's file that the field needs too.
     pub earlier: Option<Earlier>,
 }
 
-/// An earlier hour of the same run, whose pieces go to [`picture::assemble`] with this hour's.
+/// An earlier time in the same run, whose pieces go to [`picture::assemble`] with this one's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Earlier {
-    /// This is a total since that hour. The rest is the total up to it, which may need earlier hours in turn.
-    Rest(u16),
-    /// What the field was at that hour, to see how it changed. It needs no hours before that.
-    Before(u16),
+    /// This is a total since then. The rest is the total up to it, which may need earlier ones in turn.
+    Rest(Lead),
+    /// What the field was then, to see how it changed. It needs nothing before that.
+    Before(Lead),
 }
 
 impl Earlier {
-    pub fn hour(self) -> u16 {
+    pub fn lead(self) -> Lead {
         match self {
-            Earlier::Rest(hour) | Earlier::Before(hour) => hour,
+            Earlier::Rest(lead) | Earlier::Before(lead) => lead,
         }
     }
 }
@@ -271,16 +336,18 @@ mod tests {
             for hour in model.runs() {
                 let run = Run::new(1_798_243_200_000 + *hour as i64 * HOUR_MS);
                 assert_eq!(run.hour(), *hour);
-                let hours = model.hours(run);
+                let (hours, leads) = (model.hours(run), model.leads(run));
                 assert!(model.run_km(run) >= model.cell_km());
                 if let Some(minutes) = model.fine_minutes(run) {
                     assert!(minutes >= model.ready_minutes(run) && model.run_km(run.finer()) == model.cell_km());
-                    assert!(model.file(run, hours[0], order[0]) != model.file(run.finer(), hours[0], order[0]) && model.listing(run) != model.listing(run.finer()));
+                    assert!(model.file(run, leads[0], order[0]) != model.file(run.finer(), leads[0], order[0]) && model.listing(run) != model.listing(run.finer()));
                     assert_eq!(model.hours(run.finer()), hours);
                     // What they lack, the others fill in.
-                    assert!(order.iter().all(|field| hours.iter().all(|hour| model.has(run, *hour, *field) || !model.has(run.finer(), *hour, *field))));
+                    assert!(order.iter().all(|field| leads.iter().all(|lead| model.has(run, *lead, *field) || !model.has(run.finer(), *lead, *field))));
                 }
                 assert!(hours.first().is_some_and(|first| *first > 0) && hours.is_sorted_by(|a, b| a < b), "{id} has hours out of order");
+                assert!(leads.is_sorted_by(|a, b| a < b) && leads.iter().filter(|lead| lead.is_whole()).map(|lead| lead.in_hours()).eq(hours.iter().copied()));
+                assert_eq!(leads.len() - hours.len(), 3 * model.quarters() as usize, "{id} has quarters in hours it lacks");
             }
             assert!(model.hosts().iter().all(|host| host.starts_with("https://") && !host.ends_with('/')));
         }

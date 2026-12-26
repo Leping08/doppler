@@ -1,11 +1,15 @@
-//! RRFS, NOAA's Rapid Refresh Forecast System: the lower 48 states in 3 km cells, up to 3½ days out. It took over from NAM in
-//! November 2026.
+//! RRFS, NOAA's Rapid Refresh Forecast System: the lower 48 states in 3 km cells, up to 3½ days out, and every 15 minutes for the
+//! first 18 hours. It took over from NAM in November 2026.
 
 use super::field::Field;
-use super::{Found, Model, Run, noaa};
+use super::{Found, Lead, Model, Run, noaa};
 use crate::net::Result;
 
 pub struct Rrfs;
+
+/// What the names of its two kinds of files have in common: those on the hour, and those with the quarters before one.
+const HOURLY: &str = "f";
+const QUARTERS: &str = "subh.f";
 
 /// The last of a run's files come about 110 minutes after it starts, or 220 for a long run.
 const READY_MINUTES: [i64; 2] = [115, 230];
@@ -17,7 +21,12 @@ impl Rrfs {
     }
 
     fn folder(run: Run) -> String {
-        run.stamp("rrfs.%Y%m%d/%H/rrfs.t%Hz.2dfld.3km.f")
+        run.stamp("rrfs.%Y%m%d/%H/rrfs.t%Hz.2dfld.3km.")
+    }
+
+    /// The hour a listed file is for, if its list of contents is out. Alaska's files are in the same folder.
+    fn hour(run: Run, kind: &str, key: &str) -> Option<u16> {
+        key.strip_prefix(&Self::folder(run))?.strip_prefix(kind)?.strip_suffix(".conus.grib2.idx")?.parse().ok()
     }
 }
 
@@ -46,6 +55,10 @@ impl Model for Rrfs {
         noaa::STORM_FIELDS
     }
 
+    fn note(&self, field: Field) -> Option<&'static str> {
+        (field == Field::Helicity).then_some("The strongest in the hour before")
+    }
+
     /// The runs between these leave most fields out.
     fn runs(&self) -> &'static [u8] {
         &[0, 3, 6, 9, 12, 15, 18, 21]
@@ -53,6 +66,15 @@ impl Model for Rrfs {
 
     fn hours(&self, run: Run) -> Vec<u16> {
         (1..=if Self::is_long(run) { 84 } else { 18 }).collect()
+    }
+
+    fn quarters(&self) -> u16 {
+        noaa::QUARTER_HOURS
+    }
+
+    /// Between hours it has no storm energy, and rotation only for the moment itself.
+    fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
+        lead.is_whole() || !matches!(field, Field::Cape | Field::Helicity)
     }
 
     fn ready_minutes(&self, run: Run) -> i64 {
@@ -67,21 +89,25 @@ impl Model for Rrfs {
         format!("?list-type=2&prefix={}", Self::folder(run))
     }
 
-    /// Alaska's files are in the same folder.
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run))?.strip_suffix(".conus.grib2.idx")?.parse().ok()
+        Self::hour(run, HOURLY, key)
     }
 
-    fn file(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour:03}.conus.grib2", Self::folder(run))
+    fn listed_quarters(&self, run: Run, key: &str) -> Option<u16> {
+        Self::hour(run, QUARTERS, key)
     }
 
-    fn contents(&self, run: Run, hour: u16, field: Field) -> String {
-        self.file(run, hour, field) + ".idx"
+    fn file(&self, run: Run, lead: Lead, _: Field) -> String {
+        let kind = if lead.is_whole() { HOURLY } else { QUARTERS };
+        format!("{}{kind}{:03}.conus.grib2", Self::folder(run), lead.up_to_hours())
     }
 
-    fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
-        noaa::storm_field(contents, run, hour, field, "entire atmosphere (considered as a single layer)", "MSLET")
+    fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
+        self.file(run, lead, field) + ".idx"
+    }
+
+    fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
+        noaa::storm_field(contents, run, lead, field, "entire atmosphere (considered as a single layer)", "MSLET")
     }
 }
 
@@ -121,20 +147,35 @@ mod tests {
     #[test]
     fn every_field_is_found() {
         for field in Rrfs.fields() {
-            let found = Rrfs.find(LIST, RUN, 18, *field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
+            let found = Rrfs.find(LIST, RUN, Lead::hours(18), *field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
             assert_eq!(found.earlier, None);
         }
-        assert_eq!(Rrfs.find(LIST, RUN, 18, Field::Precipitation).unwrap().pieces[0].from, 101965799, "the total, not the past hour's");
-        assert!(Rrfs.find(LIST, RUN, 17, Field::Radar).is_err());
+        assert_eq!(Rrfs.find(LIST, RUN, Lead::hours(18), Field::Precipitation).unwrap().pieces[0].from, 101965799, "the total, not the past hour's");
+        assert!(Rrfs.find(LIST, RUN, Lead::hours(17), Field::Radar).is_err());
+    }
+
+    #[test]
+    fn quarters_have_totals_from_the_start_of_the_run() {
+        let list = "1:0:d=2026122612:ASNOW:surface:0-315 min acc fcst:\n2:9:d=2026122612:APCP:surface:0-315 min acc fcst:\n3:19:d=2026122612:UPHL:5000-2000 m above ground:315 min fcst:\n";
+        let find = |field| Rrfs.find(list, RUN, Lead::minutes(315), field);
+        for field in [Field::Precipitation, Field::Snowfall] {
+            assert!(Rrfs.has(RUN, Lead::minutes(315), field) && find(field).unwrap().earlier.is_none());
+        }
+        for field in [Field::Cape, Field::Helicity] {
+            assert!(!Rrfs.has(RUN, Lead::minutes(315), field) && Rrfs.has(RUN, Lead::hours(5), field) && find(field).is_err());
+        }
     }
 
     #[test]
     fn addresses_match_the_bucket() {
-        assert_eq!(Rrfs.file(RUN, 6, Field::Radar), "rrfs.20261226/12/rrfs.t12z.2dfld.3km.f006.conus.grib2");
+        assert_eq!(Rrfs.file(RUN, Lead::hours(6), Field::Radar), "rrfs.20261226/12/rrfs.t12z.2dfld.3km.f006.conus.grib2");
         let key = |region| format!("rrfs.20261226/12/rrfs.t12z.2dfld.3km.f084.{region}.grib2.idx");
         assert_eq!(Rrfs.listed(RUN, &key("conus")), Some(84));
         assert_eq!(Rrfs.listed(RUN, &key("ak")), None, "Alaska's");
-        assert_eq!(Rrfs.listed(RUN, "rrfs.20261226/12/rrfs.t12z.2dfld.3km.subh.f006.conus.grib2.idx"), None);
+        let quarters = Rrfs.contents(RUN, Lead::minutes(345), Field::Radar);
+        assert_eq!(quarters, "rrfs.20261226/12/rrfs.t12z.2dfld.3km.subh.f006.conus.grib2.idx");
+        assert_eq!((Rrfs.listed(RUN, &quarters), Rrfs.listed_quarters(RUN, &quarters)), (None, Some(6)));
+        assert_eq!(Rrfs.listed_quarters(RUN, &key("conus")), None);
         assert_eq!((Rrfs.hours(RUN).len(), Rrfs.hours(Run::new(RUN.ms + 3 * HOUR_MS)).len()), (84, 18));
     }
 }

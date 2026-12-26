@@ -1,7 +1,7 @@
 //! What NOAA's models share: buckets on Amazon's servers, and the list of contents beside each file.
 
 use super::field::{Field, Kind};
-use super::{Found, Part, Piece, Run};
+use super::{Found, Lead, Part, Piece, Run};
 use crate::net::Result;
 
 /// The largest message worth fetching, several times any here, so that a bad list can't ask for a whole file.
@@ -35,10 +35,13 @@ pub const STORM_FIELDS: &[Field] = {
     &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity]
 };
 
+/// How far ahead the two have files for every 15 minutes, in hours.
+pub const QUARTER_HOURS: u16 = 18;
+
 /// Finds one of [`STORM_FIELDS`]. The two differ only in how they name the radar's level and the pressure.
-pub fn storm_field(contents: &str, run: Run, hour: u16, field: Field, radar_level: &str, pressure: &str) -> Result<Found> {
-    let now = Time::At(hour);
-    let (total, past_hour) = (Time::Over { from: 0, to: hour, what: "acc" }, Time::Over { from: hour.saturating_sub(1), to: hour, what: "max" });
+pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, radar_level: &str, pressure: &str) -> Result<Found> {
+    let now = Time::At(lead);
+    let (total, past_hour) = (Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, Time::Over { from: Lead::hours(lead.in_hours().saturating_sub(1)), to: lead, what: "max" });
     let wanted = match field {
         // Simulated radar shows where rain and snow are in more detail.
         Field::Rate => return Err("this model has simulated radar instead".into()),
@@ -79,13 +82,13 @@ pub struct Line<'a> {
     is_odds: bool,
 }
 
-/// When a line's values are for, in hours from the start of the run.
+/// When a line's values are for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Time<'a> {
-    At(u16),
+    At(Lead),
     /// A total (`acc`), extreme (`max` or `min`) or average (`ave`).
-    Over { from: u16, to: u16, what: &'a str },
-    /// Something this doesn't read, such as minutes.
+    Over { from: Lead, to: Lead, what: &'a str },
+    /// Something this doesn't read, such as a range of outcomes.
     Other,
 }
 
@@ -128,24 +131,25 @@ fn lines(contents: &str, run: Run) -> Result<Vec<Line<'_>>> {
     if lines.is_empty() || lines.iter().any(|line| line.to.is_some_and(|to| to - line.from > MOST_BYTES)) { Err(DAMAGED.into()) } else { Ok(lines) }
 }
 
-/// Such as "anl", "6 hour fcst", "0-6 hour acc fcst" or "0-2 day acc fcst".
+/// Such as "anl", "6 hour fcst", "375 min fcst", "0-6 hour acc fcst" or "0-2 day acc fcst".
 fn read_time(text: &str) -> Time<'_> {
     let read = || {
         let mut words = text.split(' ');
         let (span, unit) = (words.next()?, words.next()?);
-        let hours = match unit {
-            "hour" => 1,
-            "day" => 24,
+        let minutes = match unit {
+            "min" => 1,
+            "hour" => 60,
+            "day" => 24 * 60,
             _ => return None,
         };
-        let count = |n: &str| n.parse::<u16>().ok()?.checked_mul(hours);
+        let count = |n: &str| n.parse::<u16>().ok()?.checked_mul(minutes).map(Lead::minutes);
         Some(match (span.split_once('-'), words.next()?, words.next()) {
             (None, "fcst", None) => Time::At(count(span)?),
             (Some((from, to)), what, Some("fcst")) => Time::Over { from: count(from)?, to: count(to)?, what },
             _ => return None,
         })
     };
-    if text == "anl" { Time::At(0) } else { read().unwrap_or(Time::Other) }
+    if text == "anl" { Time::At(Lead::hours(0)) } else { read().unwrap_or(Time::Other) }
 }
 
 #[cfg(test)]
@@ -155,16 +159,18 @@ mod tests {
     const RUN: Run = Run::new(1_798_297_200_000);
 
     #[test]
-    fn times_are_read_in_hours_and_days() {
+    fn times_are_read_in_minutes_hours_and_days() {
         assert_eq!(RUN.stamp("d=%Y%m%d%H"), "d=2026122615");
-        let over = |from, to, what| Time::Over { from, to, what };
+        let over = |from, to, what| Time::Over { from: Lead::hours(from), to: Lead::hours(to), what };
         let known = [
-            ("anl", Time::At(0)),
-            ("6 hour fcst", Time::At(6)),
+            ("anl", Time::At(Lead::hours(0))),
+            ("6 hour fcst", Time::At(Lead::hours(6))),
+            ("375 min fcst", Time::At(Lead::minutes(375))),
+            ("360-375 min acc fcst", Time::Over { from: Lead::hours(6), to: Lead::minutes(375), what: "acc" }),
             ("5-6 hour max fcst", over(5, 6, "max")),
             ("0-0 day acc fcst", over(0, 0, "acc")),
             ("0-2 day acc fcst", over(0, 48, "acc")),
-            ("15 min fcst", Time::Other),
+            ("15 sec fcst", Time::Other),
             ("0-99999 day acc fcst", Time::Other),
             ("", Time::Other),
         ];
@@ -183,7 +189,7 @@ mod tests {
     #[test]
     fn chances_and_spreads_are_not_the_forecast() {
         let list = |more: &str| format!("1:0:d=2026122615:TMP:2 m above ground:6 hour fcst:{more}\n");
-        let find = |list: &str| pieces(list, RUN, &[("TMP", TWO_M, Time::At(6), CELSIUS)]);
+        let find = |list: &str| pieces(list, RUN, &[("TMP", TWO_M, Time::At(Lead::hours(6)), CELSIUS)]);
         assert!(find(&list("")).is_ok() && find(list("").trim_end().trim_end_matches(':')).is_err());
         for odds in ["ens std dev", "50% level", "prob >273:prob fcst 255/255"] {
             assert!(find(&list(odds)).is_err(), "{odds}");
@@ -201,14 +207,14 @@ mod tests {
         assert!(lines("<html>\n", RUN).is_err() && lines("", RUN).is_err() && lines("\n", RUN).is_err());
     }
     /// Fetches every field of NOAA's models as the feed does, and writes it to `$OUT` for comparing with another decoder. `MODEL`
-    /// and `HOURS`, such as "6,120", pick what to fetch.
+    /// and `HOURS`, such as "6,120" or "6.25" for a quarter past, pick what to fetch.
     #[test]
     #[ignore = "asks NOAA"]
     fn noaa_answers() {
         use crate::forecast::{Earlier, MODELS, grib, picture};
         use crate::geo::Point;
         let client = crate::net::Client::new();
-        let hours: Vec<u16> = std::env::var("HOURS").unwrap_or("6,18".into()).split(',').map(|hour| hour.parse().unwrap()).collect();
+        let leads: Vec<Lead> = std::env::var("HOURS").unwrap_or("6,6.25,18".into()).split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let wanted = std::env::var("MODEL").unwrap_or("hrrr,rrfs,nbm,gfs".into());
         for model in MODELS.iter().filter(|model| wanted.split(',').any(|id| id == model.id())) {
             // These servers sometimes ask callers to slow down.
@@ -225,43 +231,41 @@ mod tests {
                 let (mut page, listing) = (model.listing(*run), model.listing(*run));
                 loop {
                     let answer = text(&page);
-                    out.extend(crate::feed::tags(&answer, "Key").filter_map(|key| model.listed(*run, key)));
+                    out.extend(crate::feed::tags(&answer, "Key").flat_map(|key| super::super::feed::leads(*model, *run, key)));
                     let Some(next) = crate::feed::tags(&answer, "NextContinuationToken").next() else { break };
                     page = format!("{listing}&continuation-token={}", next.replace('%', "%25").replace('+', "%2B").replace('/', "%2F").replace('=', "%3D"));
                 }
-                model.hours(*run).iter().all(|hour| out.contains(hour)) && hours.iter().all(|hour| model.hours(*run).contains(hour))
+                model.leads(*run).iter().all(|lead| out.contains(lead)) && leads.iter().all(|lead| lead.in_hours() <= model.hours(*run).last().copied().unwrap_or(0))
             };
             let now = jiff::Timestamp::now().as_millisecond().div_euclid(crate::forecast::HOUR_MS);
             let runs = (0..30).map(|back| Run::new((now - back) * crate::forecast::HOUR_MS)).filter(|run| model.runs().contains(&run.hour()));
             let run = { runs }.find(whole).expect("a whole run");
-            let jobs: Vec<(u16, Field)> = hours.iter().flat_map(|hour| model.fields().iter().map(|field| (*hour, *field))).filter(|(hour, field)| model.has(run, *hour, *field)).collect();
+            let jobs: Vec<(Lead, Field)> = leads.iter().flat_map(|lead| model.fields().iter().map(|field| (*lead, *field))).filter(|(lead, field)| model.leads(run).contains(lead) && model.has(run, *lead, *field)).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
-                while let Some((hour, field)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() {
+                while let Some((lead, field)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() {
                     let mut messages = Vec::new();
-                    let mut at = Some(hour);
-                    while let Some(hour) = at {
-                        let found = model.find(&text(&model.contents(run, hour, field)), run, hour, field).unwrap_or_else(|e| panic!("{} {field:?}: {e}", model.id()));
-                        let path = model.file(run, hour, field);
+                    let mut at = Some(lead);
+                    while let Some(lead) = at {
+                        let found = model.find(&text(&model.contents(run, lead, field)), run, lead, field).unwrap_or_else(|e| panic!("{} {field:?}: {e}", model.id()));
+                        let path = model.file(run, lead, field);
                         messages.extend(found.pieces.iter().map(|piece| (*piece, get(&path, Some((piece.from, piece.to.expect("an end")))))));
-                        at = found.earlier.map(|earlier| match earlier {
-                            Earlier::Rest(hour) | Earlier::Before(hour) => hour,
-                        });
+                        at = found.earlier.map(Earlier::lead);
                     }
                     let bytes: usize = messages.iter().map(|m| m.1.len()).sum();
                     let start = std::time::Instant::now();
                     let pieces = messages.iter().map(|(piece, bytes)| Ok((piece.part, grib::read(bytes)?.swap_remove(piece.nth))));
-                    let picture = picture::assemble_each(field, run, hour, pieces).unwrap_or_else(|e| panic!("{} {field:?} +{hour}: {e}", model.id()));
+                    let picture = picture::assemble_each(field, run, lead, pieces).unwrap_or_else(|e| panic!("{} {field:?} +{lead}: {e}", model.id()));
                     let took = start.elapsed();
                     let boston = picture.at(Point::from_lat_lon(42.36, -71.06)).unwrap();
-                    println!("{} {} +{hour} {field:?}: {} kB in {}, {took:.0?}, {boston:?} in Boston", model.id(), run.stamp("%Y%m%d%H"), bytes / 1000, messages.len());
+                    println!("{} {} +{lead} {field:?}: {} kB in {}, {took:.0?}, {boston:?} in Boston", model.id(), run.stamp("%Y%m%d%H"), bytes / 1000, messages.len());
                     if let Ok(out) = std::env::var("OUT") {
                         let read = |(i, code): (usize, &u16)| {
                             let (value, kind) = field.read(*code).map_or((f32::NAN, 0.0), |(value, kind)| (value, kind.map_or(0.0, |kind| kind as u8 as f32 + 1.0)));
                             [value, picture.bearings.get(i).map_or(kind, |bearing| *bearing as f32 / 256.0 * 360.0)]
                         };
                         let bytes: Vec<u8> = picture.codes.iter().enumerate().flat_map(read).flat_map(f32::to_le_bytes).collect();
-                        std::fs::write(format!("{out}/{}-{}-{hour}-{field:?}.f32", model.id(), run.stamp("%Y%m%d%H")), bytes).unwrap();
+                        std::fs::write(format!("{out}/{}-{}-{}-{field:?}.f32", model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes).unwrap();
                     }
                 }
             };

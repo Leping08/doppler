@@ -1,4 +1,4 @@
-//! Finds out which runs are out, and fetches the hours on show and those about to be.
+//! Finds out which runs are out, and fetches the times on show and those about to be.
 //!
 //! One thread lists runs. A few more fetch fields, always the most wanted first, and give one up as soon as nobody
 //! wants it. All of them let the radar's and the warnings' requests go first, and none do anything unless a forecast is
@@ -15,13 +15,13 @@ use rune::AppHandle;
 use super::field::Field;
 use super::grib::{self, Message};
 use super::picture::{Picture, assemble_each};
-use super::{Earlier, Found, HOUR_MS, MODELS, Model, Part, Piece, Run};
+use super::{Earlier, Found, HOUR_MS, Lead, MODELS, Model, Part, Piece, Run};
 use crate::State;
 use crate::feed::tags;
 use crate::net::{Client, Result, is_passing};
 use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
 
-const FETCHERS: usize = 3;
+const FETCHERS: usize = 5;
 /// Between looks for hours of a run that's still coming out, and for the next run once it's all out.
 const LOOK: Duration = Duration::from_secs(60);
 const LOOK_LATER: Duration = Duration::from_secs(5 * 60);
@@ -30,20 +30,20 @@ const MOST_BYTES: u64 = 24 << 20;
 /// Pieces no further apart than this come in one request.
 const GAP: u64 = 64 << 10;
 
-/// One field at one hour of a run. `model` is its place in [`MODELS`].
+/// One field at one time in a run. `model` is its place in [`MODELS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
     pub model: usize,
     pub field: Field,
     pub run: Run,
-    pub hour: u16,
+    pub lead: Lead,
 }
 
-/// The hours of a run that are ready to read, in order.
+/// The times in a run that are ready to read, in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
     pub run: Run,
-    pub hours: Vec<u16>,
+    pub leads: Vec<Lead>,
 }
 
 pub enum Update {
@@ -274,6 +274,14 @@ fn started(model: &dyn Model, now_ms: i64) -> impl Iterator<Item = Run> {
     (0..).flat_map(move |back| starts.iter().rev().map(move |hour| Run::new((today - back) * DAY_MS + *hour as i64 * HOUR_MS))).filter(move |run| run.ms <= now_ms)
 }
 
+/// The times that a listed file shows are ready to read.
+pub fn leads(model: &dyn Model, run: Run, key: &str) -> Vec<Lead> {
+    // HRRR has quarters for the start itself, and a name could hold any number.
+    let is_known = |hour: &u16| model.hours(run).contains(hour);
+    let quarters = model.listed_quarters(run, key).filter(is_known).into_iter().flat_map(Lead::quarters_before);
+    model.listed(run, key).filter(is_known).map(Lead::hours).into_iter().chain(quarters).collect()
+}
+
 /// Whether the run after this one should have been out for a while.
 pub fn is_late(model: &dyn Model, newest: Run, now_ms: i64) -> bool {
     const LEEWAY_MINUTES: i64 = 60;
@@ -298,7 +306,7 @@ fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
 /// Where a run has finer files, those come before its others, which fill in until they're all out.
 /// `known` holds those found before, and `also` starts of more that are wanted if they're there. Says how long until it's worth
 /// looking again.
-fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<u16>>, mut tell: impl FnMut(&[Listed])) -> Result<Duration> {
+fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<Lead>>, mut tell: impl FnMut(&[Listed])) -> Result<Duration> {
     const FURTHEST: usize = 16;
     const MOST_ASKED: usize = 8;
     let first_time = known.is_empty();
@@ -306,32 +314,32 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
     let near = started(model, now_ms).enumerate().take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also.ms <= run.ms));
     let is_sought = |run: &Run| also.iter().any(|also| also.ms == run.ms);
     for run in near.filter(|(i, run)| (*i < FURTHEST || is_sought(run)) && !is_too_soon(model, *run, now_ms)).map(|(_, run)| run) {
-        let hours = model.hours(run);
-        let covered = |hour: &u16| found.iter().any(|l| l.hours.iter().any(|h| l.run.at(*h) == run.at(*hour)));
-        let ahead = hours.iter().filter(|hour| run.at(**hour) > now_ms);
+        let leads = model.leads(run);
+        let covered = |lead: &Lead| found.iter().any(|l| l.leads.iter().any(|held| l.run.at(*held) == run.at(*lead)));
+        let ahead = leads.iter().filter(|lead| run.at(**lead) > now_ms);
         let is_fallback = found.chunk_by(|a, b| a.run.ms == b.run.ms).count() < 2;
-        if if is_fallback || is_sought(&run) { ahead.count() == 0 } else { ahead.filter(|hour| !covered(hour)).count() == 0 } {
+        if if is_fallback || is_sought(&run) { ahead.count() == 0 } else { ahead.filter(|lead| !covered(lead)).count() == 0 } {
             continue;
         }
         let is_newest = found.is_empty();
         let before = found.len();
         // Finer files never come before the others, so a run without those needs no second look.
         for run in [run, run.finer()].into_iter().filter(|run| !run.fine || !is_too_soon(model, *run, now_ms)) {
-            let whole = known.iter().find(|l| l.run == run && l.hours.len() == hours.len());
+            let whole = known.iter().find(|l| l.run == run && l.leads.len() == leads.len());
             let listed = match whole {
                 Some(listed) => listed.clone(),
                 None if asked == MOST_ASKED => break,
                 None => {
                     asked += 1;
                     let mut out = list(run)?;
-                    out.retain(|hour| hours.contains(hour));
+                    out.retain(|lead| leads.contains(lead));
                     out.sort();
                     out.dedup();
-                    waiting |= out.len() < hours.len() && is_newest;
-                    Listed { run, hours: out }
+                    waiting |= out.len() < leads.len() && is_newest;
+                    Listed { run, leads: out }
                 }
             };
-            if listed.hours.is_empty() {
+            if listed.leads.is_empty() {
                 break;
             }
             found.insert(before, listed);
@@ -373,7 +381,7 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
             let list = |run| {
                 from_hosts(id, |host| {
                     let first = address(host, &model.listing(run));
-                    Ok(pages(&first, |url| client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).filter_map(|key| model.listed(run, key)).collect())
+                    Ok(pages(&first, |url| client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, run, key)).collect())
                 })
             };
             let pause = match look(model, &mut known[id], &started, now_ms(), list, |found| publish(Update::Runs(id, found.to_vec()))) {
@@ -470,7 +478,7 @@ fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
             }
             Ok(None) => shared.finish(&frame),
             Err(error) => {
-                eprintln!("forecast: {} {:?} hour {}: {error}", MODELS[frame.model].name(), frame.field, frame.hour);
+                eprintln!("forecast: {} {:?} +{}: {error}", MODELS[frame.model].name(), frame.field, frame.lead);
                 if is_passing(&*error) {
                     shared.failed(frame.model);
                     shared.finish(&frame);
@@ -485,21 +493,21 @@ fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
 
 /// A frame from its model's servers. `None` once it's no longer wanted.
 fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Picture>> {
-    let &Frame { model: id, field, run, hour } = frame;
+    let &Frame { model: id, field, run, lead } = frame;
     let (model, wanted) = (MODELS[id], || shared.wants(frame));
     from_hosts(id, |host| {
         let files = Files {
-            find: &|hour| {
+            find: &|lead| {
                 if !wanted() {
                     return Ok(None);
                 }
-                let url = address(host, &model.contents(run, hour, field));
+                let url = address(host, &model.contents(run, lead, field));
                 let contents = shared.contents.get(client, &url)?;
                 // The next try reads a damaged one again.
-                model.find(&contents, run, hour, field).map(Some).inspect_err(|_| shared.contents.forget(&url))
+                model.find(&contents, run, lead, field).map(Some).inspect_err(|_| shared.contents.forget(&url))
             },
-            read: &|hour, pieces| {
-                let url = address(host, &model.file(run, hour, field));
+            read: &|lead, pieces| {
+                let url = address(host, &model.file(run, lead, field));
                 shared.downloads.read(&url, pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
             },
         };
@@ -509,7 +517,7 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
             if !wanted() {
                 return Ok(None);
             }
-            assemble_each(field, run, hour, pieces.into_iter().map(|(part, data)| Ok((part, data.read()?)))).map(Some)
+            assemble_each(field, run, lead, pieces.into_iter().map(|(part, data)| Ok((part, data.read()?)))).map(Some)
         };
         // The next try reads damaged ones again.
         picture().inspect_err(|_| shared.downloads.clear())
@@ -517,59 +525,59 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
 }
 
 type Read = Vec<(Part, Data)>;
-/// Gets pieces of an hour's file.
-type Reader<'a> = dyn Fn(u16, &[Piece]) -> Result<Option<Read>> + 'a;
+/// Gets pieces of the file for a time.
+type Reader<'a> = dyn Fn(Lead, &[Piece]) -> Result<Option<Read>> + 'a;
 
 /// One field in the files of one run on one host.
 struct Files<'a> {
-    /// Where it lies in an hour's file. This and the next give `None` once it's no longer wanted.
-    find: &'a dyn Fn(u16) -> Result<Option<Found>>,
+    /// Where it lies in the file for a time. This and the next give `None` once it's no longer wanted.
+    find: &'a dyn Fn(Lead) -> Result<Option<Found>>,
     read: &'a Reader<'a>,
 }
 
 impl Files<'_> {
-    /// Every piece of a field, from its own hour's file and any earlier ones it needs.
+    /// Every piece of a field, from its own file and any earlier ones it needs.
     fn gather(&self, frame: &Frame, totals: &Mutex<Totals>) -> Result<Option<Read>> {
-        let hour = frame.hour;
-        let Some(found) = (self.find)(hour)? else { return Ok(None) };
+        let lead = frame.lead;
+        let Some(found) = (self.find)(lead)? else { return Ok(None) };
         match found.earlier {
-            None => (self.read)(hour, &found.pieces),
-            Some(Earlier::Rest(_) | Earlier::Before(_)) if found.earlier.is_some_and(|e| e.hour() >= hour) => Err("a field that needs a later hour".into()),
+            None => (self.read)(lead, &found.pieces),
+            Some(Earlier::Rest(_) | Earlier::Before(_)) if found.earlier.is_some_and(|e| e.lead() >= lead) => Err("a field that needs a later one".into()),
             Some(Earlier::Before(before)) => {
                 let Some(Found { pieces: mut past, .. }) = (self.find)(before)? else { return Ok(None) };
                 // What was falling then says nothing of now.
                 past.retain(|piece| !matches!(piece.part, Part::Falling(_)));
-                let Some(mut all) = (self.read)(hour, &found.pieces)? else { return Ok(None) };
+                let Some(mut all) = (self.read)(lead, &found.pieces)? else { return Ok(None) };
                 let Some(past) = (self.read)(before, &past)? else { return Ok(None) };
                 all.extend(past);
                 Ok(Some(all))
             }
-            // One at a time: the hours beside this one need the same files, and will find them added up.
+            // One at a time: the times beside this one need the same files, and will find them added up.
             Some(Earlier::Rest(before)) => self.add_up(frame, found.pieces, before, &mut totals.lock().unwrap_or_else(|e| e.into_inner())),
         }
     }
 
-    /// A total from the parts that make it up, kept so that the hours after it only need what fell since.
-    fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: u16, totals: &mut Totals) -> Result<Option<Read>> {
-        // The hours after it, fetched first, may have needed it.
+    /// A total from the parts that make it up, kept so that those after it only need what fell since.
+    fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: Lead, totals: &mut Totals) -> Result<Option<Read>> {
+        // Those after it, fetched first, may have needed it.
         if let Some(sum) = totals.get(frame) {
             return Ok(Some(vec![(Part::Value(|value| value), Data::Ready(sum))]));
         }
-        let (mut parts, mut next, mut sum) = (vec![(frame.hour, last)], Some(before), None);
-        while let Some(hour) = next {
-            sum = totals.get(&Frame { hour, ..*frame });
+        let (mut parts, mut next, mut sum) = (vec![(frame.lead, last)], Some(before), None);
+        while let Some(lead) = next {
+            sum = totals.get(&Frame { lead, ..*frame });
             if sum.is_some() {
                 break;
             }
-            let Some(found) = (self.find)(hour)? else { return Ok(None) };
-            parts.push((hour, found.pieces));
-            next = found.earlier.map(Earlier::hour);
-            if next.is_some_and(|earlier| earlier >= hour) {
-                return Err("a total that needs a later hour".into());
+            let Some(found) = (self.find)(lead)? else { return Ok(None) };
+            parts.push((lead, found.pieces));
+            next = found.earlier.map(Earlier::lead);
+            if next.is_some_and(|earlier| earlier >= lead) {
+                return Err("a total that needs a later one".into());
             }
         }
-        for (hour, pieces) in parts.into_iter().rev() {
-            let Some(read) = (self.read)(hour, &pieces)? else { return Ok(None) };
+        for (lead, pieces) in parts.into_iter().rev() {
+            let Some(read) = (self.read)(lead, &pieces)? else { return Ok(None) };
             let mut share = None;
             for (part, data) in read {
                 match (part, data.read()?) {
@@ -584,7 +592,7 @@ impl Files<'_> {
                 return Err("a share without its total".into());
             }
             if let Some(sum) = &sum {
-                totals.keep(Frame { hour, ..*frame }, sum.clone());
+                totals.keep(Frame { lead, ..*frame }, sum.clone());
             }
         }
         Ok(sum.map(|sum| vec![(Part::Value(|value| value), Data::Ready(sum))]))
@@ -617,7 +625,7 @@ struct Totals(Vec<(Frame, Message)>);
 
 impl Totals {
     fn get(&mut self, frame: &Frame) -> Option<Message> {
-        // One that several hours go on from stays longest.
+        // One that several others go on from stays longest.
         let at = self.0.iter().position(|held| held.0 == *frame)?;
         self.0[at..].rotate_left(1);
         self.0.last().map(|held| held.1.clone())
@@ -764,7 +772,7 @@ mod tests {
     }
 
     fn frame(field: Field, hour: u16) -> Frame {
-        Frame { model: 0, field, run: run(12), hour }
+        Frame { model: 0, field, run: run(12), lead: Lead::hours(hour) }
     }
 
     #[test]
@@ -789,12 +797,12 @@ mod tests {
         assert_eq!(count, 5, "nor does it go on for ever");
     }
 
-    /// Runs `look` against a made-up bucket: how many hours of each run are out.
+    /// Runs `look` against a made-up bucket: how many times in each run are out.
     fn found(known: &mut Vec<Listed>, now_ms: i64, out: impl Fn(Run) -> usize) -> (Vec<Listed>, Duration, usize) {
         let (hrrr, asked, told) = (MODELS[model("hrrr")], Cell::new(0), RefCell::new(Vec::new()));
         let list = |run: Run| {
             asked.set(asked.get() + 1);
-            Ok(hrrr.hours(run).into_iter().take(out(run)).collect())
+            Ok(hrrr.leads(run).into_iter().take(out(run)).collect())
         };
         let pause = look(hrrr, known, &[], now_ms, list, |found| *told.borrow_mut() = found.to_vec()).unwrap();
         (told.into_inner(), pause, asked.get())
@@ -804,16 +812,16 @@ mod tests {
     fn a_run_still_coming_out_is_followed_and_older_ones_fill_in_the_rest() {
         // At 14:10 the run of 13Z has two hours out, and the one of 12Z all 48.
         let now = run(14).ms + 10 * 60_000;
-        let out = |r: Run| if r == run(13) { 2 } else { 99 };
+        let out = |r: Run| if r == run(13) { 8 } else { 999 };
         let mut known = Vec::new();
         let (runs, pause, _) = found(&mut known, now, out);
-        assert_eq!(runs.iter().map(|l| (l.run, l.hours.len())).collect::<Vec<_>>(), [(run(13), 2), (run(12), 48)]);
+        assert_eq!(runs.iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), [(run(13), 8), (run(12), 102)]);
         assert_eq!(pause, LOOK, "more is on its way");
 
         // Once it's all out there's no need to ask about either again.
-        let out = |r: Run| if r > run(13) { 0 } else { 99 };
+        let out = |r: Run| if r > run(13) { 0 } else { 999 };
         let (runs, _, asked) = found(&mut known, now + 40 * 60_000, out);
-        assert!(runs.iter().any(|l| l.run == run(13) && l.hours.len() == 18) && asked > 0);
+        assert!(runs.iter().any(|l| l.run == run(13) && l.leads.len() == 72) && asked > 0);
         let (again, pause, asked) = found(&mut known, now + 41 * 60_000, out);
         assert_eq!((again.iter().filter(|l| l.run <= run(13)).count(), pause), (2, LOOK));
         assert_eq!(asked, 1, "only the run of 14Z, which has yet to appear");
@@ -825,9 +833,9 @@ mod tests {
         let mut told = Vec::new();
         // The run of 12Z is out to 30 hours, that of 06Z ends after six days, and that of 00Z goes on to fifteen. The finer
         // files of both are out too, and their others are there in case one of those is damaged.
-        let list = |r: Run| Ok(euro.hours(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
+        let list = |r: Run| Ok(euro.leads(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
         let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
-        assert_eq!(told.iter().map(|l| (l.run, *l.hours.last().unwrap())).collect::<Vec<_>>(), [(run(12), 30), (run(6).finer(), 144), (run(6), 144), (run(0).finer(), 360), (run(0), 360)]);
+        assert_eq!(told.iter().map(|l| (l.run, l.leads.last().unwrap().in_hours())).collect::<Vec<_>>(), [(run(12), 30), (run(6).finer(), 144), (run(6), 144), (run(0).finer(), 360), (run(0), 360)]);
         assert_eq!(pause, LOOK, "the rest is on its way");
         assert!(!is_late(euro, run(12), now));
     }
@@ -837,7 +845,7 @@ mod tests {
         let (hrrr, now) = (MODELS[model("hrrr")], run(23).ms);
         let listed = |also: &[Run]| {
             let mut told = Vec::new();
-            look(hrrr, &mut Vec::new(), also, now, |r| Ok(hrrr.hours(r)), |found| told = found.iter().map(|l| l.run).collect()).unwrap();
+            look(hrrr, &mut Vec::new(), also, now, |r| Ok(hrrr.leads(r)), |found| told = found.iter().map(|l| l.run).collect()).unwrap();
             told
         };
         assert!(!listed(&[]).contains(&run(6)));
@@ -853,10 +861,10 @@ mod tests {
             let (mut told, mut asked, now) = (Vec::new(), Vec::new(), run(12).ms + minutes * 60_000);
             let list = |r: Run| {
                 asked.push(r);
-                Ok(euro.hours(r).into_iter().take(if r == run(12).finer() { fine } else if r > run(12) { 0 } else { 99 }).collect())
+                Ok(euro.leads(r).into_iter().take(if r == run(12).finer() { fine } else if r > run(12) { 0 } else { 99 }).collect())
             };
             let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
-            (told.iter().map(|l| (l.run, l.hours.len())).collect::<Vec<_>>(), pause, asked)
+            (told.iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), pause, asked)
         };
         let (runs, _, asked) = look_at(470, 0);
         assert_eq!(runs, [(run(12), 84), (run(6).finer(), 48), (run(6), 48)], "a newer run is worth more than a finer one");
@@ -875,20 +883,20 @@ mod tests {
         let gfs = MODELS[model("gfs")];
         let (mut told, now) = (Vec::new(), run(12).ms + 225 * 60_000);
         // The last finer hour that's out is one behind.
-        let list = |r: Run| Ok(gfs.hours(r).into_iter().take(if r == run(12).finer() { 19 } else if r == run(12) { 20 } else { 999 }).collect());
+        let list = |r: Run| Ok(gfs.leads(r).into_iter().take(if r == run(12).finer() { 19 } else if r == run(12) { 20 } else { 999 }).collect());
         let tell = |found: &[Listed]| {
             assert!(found.iter().filter(|l| l.run.fine).all(|fine| found.iter().any(|l| l.run == Run::new(fine.run.ms))), "radar is only in the others");
             told = found.to_vec();
         };
         let pause = look(gfs, &mut Vec::new(), &[], now, list, tell).unwrap();
-        assert_eq!(told[..2].iter().map(|l| (l.run, l.hours.len())).collect::<Vec<_>>(), [(run(12).finer(), 19), (run(12), 20)]);
+        assert_eq!(told[..2].iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), [(run(12).finer(), 19), (run(12), 20)]);
         assert_eq!(pause, LOOK, "the rest is on its way");
     }
 
     #[test]
     fn a_missing_run_leaves_those_before_it_and_a_dead_server_is_an_error() {
         let now = run(14).ms;
-        let (runs, ..) = found(&mut Vec::new(), now, |r| if r > run(9) { 0 } else { 99 });
+        let (runs, ..) = found(&mut Vec::new(), now, |r| if r > run(9) { 0 } else { 999 });
         assert_eq!(runs[0].run, run(9));
         let (runs, pause, asked) = found(&mut Vec::new(), now, |_| 0);
         assert!(runs.is_empty() && pause == LOOK && asked <= 8, "asked {asked} times");
@@ -1014,6 +1022,10 @@ mod tests {
     }
 
     fn message(from: u16, to: u16, value: f32) -> Message {
+        between(Lead::hours(from), Lead::hours(to), value)
+    }
+
+    fn between(from: Lead, to: Lead, value: f32) -> Message {
         let grid = Grid::lat_lon(2, 2, [30.0, -100.0], [31.0, -99.0], false).unwrap();
         Message { grid, reference_ms: run(12).ms, from_ms: run(12).at(from), to_ms: run(12).at(to), winds_follow_grid: false, values: vec![value; 4] }
     }
@@ -1021,8 +1033,9 @@ mod tests {
     /// Files each with what fell in the six hours before, an inch for every hour of the day it ends on.
     fn gathered(hour: u16, totals: &Mutex<Totals>, share: bool, read: &RefCell<Vec<u16>>) -> Vec<(Part, Message)> {
         let files = Files {
-            find: &|hour| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (hour > 6).then_some(Earlier::Rest(hour - 6)) })),
-            read: &|hour, _| {
+            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) })),
+            read: &|lead, _| {
+                let hour = lead.in_hours();
                 read.borrow_mut().push(hour);
                 let half = share.then(|| (Part::Share(|percent| percent / 100.0), message(hour - 6, hour, 50.0)));
                 Ok(Some(half.into_iter().chain([(AS_IS, message(hour - 6, hour, hour as f32))]).map(|(part, message)| (part, Data::Ready(message))).collect()))
@@ -1035,7 +1048,7 @@ mod tests {
     fn a_total_in_parts_is_added_up_once_and_carried_on_from_there() {
         let (totals, read) = (Mutex::default(), RefCell::default());
         let all = gathered(24, &totals, false, &read);
-        let picture = assemble(Field::Precipitation, run(12), 24, all).unwrap();
+        let picture = assemble(Field::Precipitation, run(12), Lead::hours(24), all).unwrap();
         assert!((picture.at(crate::geo::Point::from_lat_lon(30.5, -99.5)).unwrap().value - 60.0).abs() < 0.1, "6, 12, 18 and 24");
         assert_eq!(*read.borrow(), [6, 12, 18, 24]);
         read.borrow_mut().clear();
@@ -1049,6 +1062,44 @@ mod tests {
 
         let halves = gathered(24, &Mutex::default(), true, &read);
         assert_eq!(halves[0].1.values[0], 30.0, "only the share of each that counts");
+    }
+
+    #[test]
+    fn a_quarters_rain_is_added_to_the_hours_total() {
+        let read = RefCell::new(Vec::new());
+        // Each hour's file has the whole total, an inch an hour, and each quarter's only what fell in it.
+        let files = Files {
+            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (!lead.is_whole()).then(|| Earlier::Rest(lead.quarter_before())) })),
+            read: &|lead, _| {
+                read.borrow_mut().push(lead.to_string());
+                let fell = if lead.is_whole() { between(Lead::hours(0), lead, lead.in_hours() as f32) } else { between(lead.quarter_before(), lead, 0.25) };
+                Ok(Some(vec![(AS_IS, Data::Ready(fell))]))
+            },
+        };
+        let totals = Mutex::default();
+        let total = |minutes| {
+            let at = Frame { lead: Lead::minutes(minutes), ..frame(Field::Precipitation, 0) };
+            let all = unpack(files.gather(&at, &totals).unwrap().unwrap()).unwrap();
+            assert_eq!((all[0].1.from_ms, all[0].1.to_ms), (run(12).ms, run(12).at(at.lead)));
+            (all[0].1.values[0], std::mem::take(&mut *read.borrow_mut()).join(" "))
+        };
+        assert_eq!(total(345), (5.75, "5:00 5:15 5:30 5:45".to_owned()));
+        assert_eq!(total(330), (5.5, String::new()), "it was on the way");
+        assert_eq!(total(360), (6.0, "6:00".to_owned()));
+        assert_eq!(total(375), (6.25, "6:00 6:15".to_owned()));
+    }
+
+    #[test]
+    fn a_listed_file_may_have_three_quarters() {
+        let hrrr = MODELS[model("hrrr")];
+        let run = run(12);
+        let shown = |lead: Lead| leads(hrrr, run, &hrrr.contents(run, lead, Field::Radar));
+        assert_eq!(shown(Lead::hours(6)), [Lead::hours(6)]);
+        assert_eq!(shown(Lead::minutes(345)), [315, 330, 345].map(Lead::minutes));
+        let quarters = hrrr.contents(run, Lead::minutes(345), Field::Radar);
+        for odd in ["index.html", &quarters.replace("06", "00"), &quarters.replace("06", "65535"), &quarters.replace("subhf06", "sfcf2000")] {
+            assert!(leads(hrrr, run, odd).is_empty(), "{odd}");
+        }
     }
 
     #[test]
@@ -1069,7 +1120,7 @@ mod tests {
         assert!(add(six(), (AS_IS, message(12, 18, 1.0)), None).is_err(), "there's a gap");
         assert!(add(six(), (AS_IS, Message { reference_ms: 0, ..message(6, 12, 1.0) }), None).is_err(), "another run's");
         assert!(add(six(), (AS_IS, message(6, 12, 1.0)), Some(message(0, 6, 1.0))).is_err(), "another part's share");
-        let looped = Files { find: &|hour| Ok(Some(Found { pieces: vec![], earlier: Some(Earlier::Rest(hour)) })), read: &|_, _| Ok(Some(Vec::new())) };
+        let looped = Files { find: &|lead| Ok(Some(Found { pieces: vec![], earlier: Some(Earlier::Rest(lead)) })), read: &|_, _| Ok(Some(Vec::new())) };
         assert!(looped.gather(&frame(Field::Precipitation, 6), &Mutex::default()).is_err(), "it would never end");
     }
 
@@ -1078,10 +1129,10 @@ mod tests {
         let falling = Part::Falling(|_| Some(Kind::Rain));
         let read = RefCell::new(Vec::new());
         let files = Files {
-            find: &|_| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS), piece(1, 2, falling)], earlier: Some(Earlier::Before(3)) })),
-            read: &|hour, pieces| {
-                read.borrow_mut().push((hour, pieces.len()));
-                Ok(Some(pieces.iter().map(|p| (p.part, Data::Ready(message(0, hour, 0.0)))).collect()))
+            find: &|_| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS), piece(1, 2, falling)], earlier: Some(Earlier::Before(Lead::hours(3))) })),
+            read: &|lead, pieces| {
+                read.borrow_mut().push((lead.in_hours(), pieces.len()));
+                Ok(Some(pieces.iter().map(|p| (p.part, Data::Ready(between(Lead::hours(0), lead, 0.0)))).collect()))
             },
         };
         assert_eq!(files.gather(&frame(Field::Rate, 6), &Mutex::default()).unwrap().unwrap().len(), 3);
@@ -1096,24 +1147,24 @@ mod tests {
     fn feed_answers() {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
         let (id, field) = (model(&var("MODEL")), serde_json::from_value::<Field>(var("FIELD").into()).unwrap());
-        let hours: Vec<u16> = var("HOURS").split(',').map(|hour| hour.parse().unwrap()).collect();
+        let wanted: Vec<Lead> = var("HOURS").split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let (client, shared, model) = (Client::patient(), Shared::default(), MODELS[id]);
         let out = |run: &Run| {
             let list = from_hosts(id, |host| pages(&address(host, &model.listing(*run)), |url| client.text(url))).unwrap();
-            let out: Vec<u16> = list.iter().flat_map(|xml| tags(xml, "Key")).filter_map(|key| model.listed(*run, key)).collect();
-            hours.iter().all(|hour| out.contains(hour))
+            let out: Vec<Lead> = list.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, *run, key)).collect();
+            wanted.iter().all(|lead| out.contains(lead))
         };
         let fine = std::env::var("FINE").is_ok();
         let run = started(model, now_ms()).take(12).map(|run| Run { fine, ..run }).find(out).expect("a run with these hours");
-        for hour in hours {
-            let frame = Frame { model: id, field, run, hour };
+        for lead in wanted {
+            let frame = Frame { model: id, field, run, lead };
             shared.plan().wanted = vec![frame];
             let start = Instant::now();
             let picture = fetch(&client, &shared, &frame).unwrap().unwrap();
-            println!("{} {field:?} +{hour} in {:.1?}", model.id(), start.elapsed());
+            println!("{} {field:?} +{lead} in {:.1?}", model.id(), start.elapsed());
             let value = |code: &u16| [field.read(*code).map_or(f32::NAN, |read| read.0), 0.0];
             let bytes: Vec<u8> = picture.codes.iter().flat_map(value).flat_map(f32::to_le_bytes).collect();
-            std::fs::write(format!("{}/{}-{}-{hour}-{field:?}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H")), bytes).unwrap();
+            std::fs::write(format!("{}/{}-{}-{}-{field:?}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes).unwrap();
         }
     }
 }

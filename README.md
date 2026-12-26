@@ -34,7 +34,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Space | Play or pause the past hour, or a forecast |
-| ←, → | Step back or forward one scan, or a forecast's next hour |
+| ←, → | Step back or forward one scan, or a forecast's next step: 15 minutes, an hour or more |
 | ↑, ↓ | Go to a higher or lower tilt |
 | D | Dealias velocity, or show it as measured |
 | B, ⇧B | See the same spot from the next or previous radar that reaches it |
@@ -79,11 +79,12 @@ left.
   `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
   their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
   parts together.
-- `forecast/feed.rs` finds which runs are out and fetches only the field and hours on show, and a few ahead.
+- `forecast/feed.rs` finds which runs are out and fetches only the field and times on show, and a few ahead.
   `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
-  come out one by one, so later ones may be from the run before.
+  come out one by one, so later ones may be from the run before. Where a model has every 15 minutes, those have shorter
+  marks, and playing goes through time at one speed as steps change from 15 minutes to an hour.
 - Two models side by side always show the same field at the same time, and each half names its model, run and cell size.
-  The timeline has only the hours both have, until one of them ends. Rain and snow add up from the start of a run, so
+  The timeline has only the times both have, until one of them ends. Rain and snow add up from the start of a run, so
   those come from the newest runs that started together. Two models that agree can still both be wrong.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Smoothing rounds off the
@@ -94,9 +95,11 @@ left.
   pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
 - `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
-  four times a day. `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
+  four times a day. The first 18 hours come every 15 minutes, except snowfall, pressure, storm energy and rotation, which
+  the bar marks "Hourly only". `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
 - `forecast/rrfs.rs` is NOAA's RRFS, which took over from NAM in November 2026: the lower 48 states in 3 km cells, out to
-  18 hours every three hours and to 84 hours four times a day.
+  18 hours every three hours and to 84 hours four times a day. The first 18 hours come every 15 minutes, except storm
+  energy and rotation.
 - `forecast/nbm.rs` is the National Blend of Models, which weighs many models by how well they've done lately: the lower 48
   states in 2.5 km cells, out to 11 days four times a day. It has no simulated radar, and its rain and snow totals come
   every six hours.

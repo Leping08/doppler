@@ -9,7 +9,7 @@
 use serde::Deserialize;
 
 use super::field::{Field, Kind};
-use super::{Credit, Earlier, Found, Model, Part, Piece, Run};
+use super::{Credit, Earlier, Found, Lead, Model, Part, Piece, Run};
 use crate::net::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +48,8 @@ impl Ecmwf {
     }
 
     /// The hour before one of a run's, or its start.
-    fn before(self, run: Run, hour: u16) -> u16 {
-        self.hours(run).into_iter().take_while(|h| *h < hour).last().unwrap_or(0)
+    fn before(self, run: Run, lead: Lead) -> Lead {
+        self.leads(run).into_iter().take_while(|before| *before < lead).last().unwrap_or(Lead::hours(0))
     }
 
     /// Turns a total into millimetres of water. IFS counts in metres, and AIFS in kilograms on each square metre,
@@ -165,15 +165,15 @@ impl Model for Ecmwf {
         key.strip_prefix(&self.prefix(run))?.strip_suffix(".index")?.strip_suffix(Self::suffix(run))?.parse().ok()
     }
 
-    fn file(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour}{}.grib2", self.prefix(run), Self::suffix(run))
+    fn file(&self, run: Run, lead: Lead, _: Field) -> String {
+        format!("{}{}{}.grib2", self.prefix(run), lead.in_hours(), Self::suffix(run))
     }
 
-    fn contents(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour}{}.index", self.prefix(run), Self::suffix(run))
+    fn contents(&self, run: Run, lead: Lead, _: Field) -> String {
+        format!("{}{}{}.index", self.prefix(run), lead.in_hours(), Self::suffix(run))
     }
 
-    fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
+    fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         const ICE: Part = Part::Falling(|code| ice(code).then_some(Kind::Mix));
         let (as_is, celsius) = (Part::Value(|value| value), Part::Value(|kelvin| kelvin - 273.15));
         let (rain, snow) = (("tp", Part::Value(self.water())), ("sf", Part::Snow(self.water())));
@@ -191,15 +191,15 @@ impl Model for Ecmwf {
             (Field::Cape, Ecmwf::Ifs) => &[("mucape", as_is)],
             _ => return Err(format!("{} has no {}", self.name(), field.name()).into()),
         };
-        let lines = lines(contents, run, hour)?;
+        let lines = lines(contents, run, lead)?;
         let find = |(name, part): &(&str, Part)| {
             // Gusts since three hours before have that in their name, from hour 93 to 144.
             let is = |line: &&Line| line.param == *name || *name == "10fg" && line.param == "10fg3";
-            let line = lines.iter().find(is).ok_or_else(|| format!("no {name} at hour {hour}"))?;
+            let line = lines.iter().find(is).ok_or_else(|| format!("no {name} at {lead}"))?;
             Ok(Piece { from: line.from, to: Some(line.from + line.length), nth: 0, part: *part })
         };
-        let before = self.before(run, hour);
-        let earlier = (field == Field::Rate && before > 0).then_some(Earlier::Before(before));
+        let before = self.before(run, lead);
+        let earlier = (field == Field::Rate && before > Lead::hours(0)).then_some(Earlier::Before(before));
         Ok(Found { pieces: wanted.iter().map(find).collect::<Result<_>>()?, earlier })
     }
 }
@@ -226,8 +226,8 @@ struct Line {
 /// The fields at or near the ground, or for the whole depth of the air, that an index lists for its
 /// hour. The first hour's file also holds the highest and lowest temperatures of the three after it,
 /// which are left out. An index for another run is refused, and so is one that was cut off.
-fn lines(index: &str, run: Run, hour: u16) -> Result<Vec<Line>> {
-    let (date, time, step) = (run.stamp("%Y%m%d"), run.stamp("%H%M"), hour.to_string());
+fn lines(index: &str, run: Run, lead: Lead) -> Result<Vec<Line>> {
+    let (date, time, step) = (run.stamp("%Y%m%d"), run.stamp("%H%M"), lead.in_hours().to_string());
     let mut lines = Vec::new();
     for text in index.lines().filter(|text| !text.trim().is_empty()) {
         let line: Line = serde_json::from_str(text)?;
@@ -269,13 +269,13 @@ mod tests {
     #[test]
     fn addresses_match_the_buckets() {
         let run = run("2026-12-26T06:00:00Z");
-        assert_eq!(Ecmwf::Ifs.file(run, 24, Field::Wind), "20261226/06z/ifs/0p25/oper/20261226060000-24h-oper-fc.grib2");
-        let contents = Ecmwf::Aifs.contents(run, 6, Field::Wind);
+        assert_eq!(Ecmwf::Ifs.file(run, Lead::hours(24), Field::Wind), "20261226/06z/ifs/0p25/oper/20261226060000-24h-oper-fc.grib2");
+        let contents = Ecmwf::Aifs.contents(run, Lead::hours(6), Field::Wind);
         assert_eq!(contents, "20261226/06z/aifs-single/0p25/oper/20261226060000-6h-oper-fc.index");
         assert_eq!(Ecmwf::Aifs.listed(run, &contents), Some(6));
         assert_eq!(Ecmwf::Aifs.listed(run, &contents.replace("index", "grib2")), None);
         assert_eq!(Ecmwf::Ifs.listed(run, &contents), None);
-        let fine = Ecmwf::Ifs.contents(run.finer(), 24, Field::Wind);
+        let fine = Ecmwf::Ifs.contents(run.finer(), Lead::hours(24), Field::Wind);
         assert_eq!(fine, "20261226/06z/ifs/0p1/oper/20261226060000-24h-oper-fc-sfc.index");
         assert_eq!((Ecmwf::Ifs.listed(run.finer(), &fine), Ecmwf::Ifs.listed(run, &fine)), (Some(24), None));
         assert_eq!(Ecmwf::Ifs.listed(run.finer(), &fine.replace("-sfc", "-pl")), None, "what's above the ground");
@@ -302,15 +302,15 @@ mod tests {
                 let own: &[&str] = if model == Ecmwf::Ifs { &[gusts, "mucape", "ptype"] } else { &[] };
                 let contents = index("20261226", hour, &[&shared, own].concat());
                 for field in model.fields() {
-                    let found = model.find(&contents, run, hour, *field).unwrap();
-                    let before = matches!(found.earlier, Some(Earlier::Before(h)) if h < hour);
+                    let found = model.find(&contents, run, Lead::hours(hour), *field).unwrap();
+                    let before = matches!(found.earlier, Some(Earlier::Before(lead)) if lead < Lead::hours(hour));
                     assert_eq!(before, *field == Field::Rate && hour != model.hours(run)[0], "{field:?} at {hour}");
                 }
             }
-            assert!(model.find(&index("20261226", 6, &["2t"]), run, 6, Field::Radar).is_err());
+            assert!(model.find(&index("20261226", 6, &["2t"]), run, Lead::hours(6), Field::Radar).is_err());
         }
-        let found = Ecmwf::Ifs.find(&index("20261226", 150, &["tp", "sf", "ptype"]), run, 150, Field::Rate).unwrap();
-        assert_eq!(found.earlier, Some(Earlier::Before(144)));
+        let found = Ecmwf::Ifs.find(&index("20261226", 150, &["tp", "sf", "ptype"]), run, Lead::hours(150), Field::Rate).unwrap();
+        assert_eq!(found.earlier, Some(Earlier::Before(Lead::hours(144))));
         assert_eq!((found.pieces[1].from, found.pieces[1].to), (1000, Some(2000)));
     }
 
@@ -318,7 +318,7 @@ mod tests {
     fn a_bad_index_is_refused() {
         let run = run("2026-12-26T00:00:00Z");
         let good = index("20261226", 6, &["2t", "tp"]);
-        let find = |contents: &str, hour| Ecmwf::Aifs.find(contents, run, hour, Field::Precipitation);
+        let find = |contents: &str, hour| Ecmwf::Aifs.find(contents, run, Lead::hours(hour), Field::Precipitation);
         assert!(find(&good, 6).is_ok() && find(&good, 12).is_err());
         assert!(find(&index("20261225", 6, &["tp"]), 6).is_err(), "another run");
         assert!(find(&(good.clone() + &index("20261226", 9, &["mx2t3"])), 6).is_ok(), "another hour's field among this one's");
@@ -356,7 +356,7 @@ mod tests {
                     for field in model.fields() {
                         let (client, get) = (&client, &get);
                         scope.spawn(move || {
-                            let fetch = |at: u16| {
+                            let fetch = |at: Lead| {
                                 let found = model.find(&get(model, &model.contents(run, at, *field)), run, at, *field).unwrap();
                                 let read = |piece: &Piece| {
                                     let (path, length) = (model.file(run, at, *field), (piece.to.unwrap() - piece.from) as usize);
@@ -366,11 +366,11 @@ mod tests {
                                 };
                                 (found.pieces.iter().map(read).collect::<Vec<_>>(), found.earlier)
                             };
-                            let (mut pieces, earlier) = fetch(hour);
+                            let (mut pieces, earlier) = fetch(Lead::hours(hour));
                             if let Some(Earlier::Before(before)) = earlier {
                                 pieces.extend(fetch(before).0);
                             }
-                            let picture = picture::assemble(*field, run, hour, pieces).unwrap();
+                            let picture = picture::assemble(*field, run, Lead::hours(hour), pieces).unwrap();
                             let miami = picture.at(Point::from_lat_lon(25.76, -80.19)).unwrap();
                             let name = format!("{}{}-{}-{hour}-{field:?}", model.id(), if fine { "_fine" } else { "" }, run.stamp("%Y%m%d%H"));
                             println!("{name}: {miami:?} in Miami");
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!((Ecmwf::Ifs.water()(0.025), Ecmwf::Aifs.water()(25.0)), (25.0, 25.0));
         let run = run("2026-12-26T00:00:00Z");
         for (model, inch) in [(Ecmwf::Ifs, 0.0254), (Ecmwf::Aifs, 25.4)] {
-            let found = model.find(&index("20261226", 6, &["sf"]), run, 6, Field::Snowfall).unwrap();
+            let found = model.find(&index("20261226", 6, &["sf"]), run, Lead::hours(6), Field::Snowfall).unwrap();
             let Part::Value(depth) = found.pieces[0].part else { panic!("a depth") };
             assert!((depth(inch) - 254.0).abs() < 1e-3, "an inch of water makes ten of snow");
         }

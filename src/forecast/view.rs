@@ -1,7 +1,7 @@
 //! The forecast on show: which model, field and hour, and what there is to see of it.
 //!
 //! It takes the radar's place on the map, and the timeline runs ahead from now instead of back over the past hour. Each
-//! hour comes from the newest run that covers it, and always says which.
+//! hour comes from the newest run that covers it, and always says which. Some models have the first hours every 15 minutes.
 //!
 //! Two models can go side by side, one in each half of the map, always with the same field at the same time. Only what
 //! both have is on offer, except that past where one ends, the other goes on alone and the first says so. A total counts
@@ -15,22 +15,25 @@ use serde::{Deserialize, Serialize};
 use super::feed::{Feed, Frame, Listed, Update, is_late};
 use super::field::Field;
 use super::picture::Picture;
-use super::{HOUR_MS, MODELS, Model, Run};
+use super::{HOUR_MS, Lead, MODELS, Model, Run};
 use crate::compare::Side;
 use crate::recovery::now_ms;
 use crate::{Link, State};
 
-/// How long a playing forecast rests on each hour.
+/// How long a playing forecast rests on each hour or longer step.
 const FRAME_SECONDS: f64 = 0.45;
+/// How long it takes over an hour that comes in quarters, and over the hours after them, so that time goes by evenly. Two models take
+/// twice as long, since there's twice as much to fetch.
+const HOUR_SECONDS: f64 = 0.8;
 /// The most that pictures kept in memory may take.
 const MOST_BYTES: usize = 128 << 20;
 /// A frame that's missing or damaged is asked for again after this.
 const BAD_MS: i64 = 5 * 60_000;
 /// How long pictures are kept after the forecast leaves the map.
 const LINGER_MS: i64 = 5 * 60_000;
-/// Hours fetched past the one on show.
+/// Steps fetched past the one on show, and the seconds' worth while it plays.
 const AHEAD: usize = 2;
-const AHEAD_PLAYING: usize = 6;
+const AHEAD_SECONDS: f64 = 2.7;
 
 /// What settings remember. A forecast is never on when Doppler opens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,11 +49,11 @@ impl Default for Kept {
     }
 }
 
-/// An hour of a run.
+/// A time in a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
     pub run: Run,
-    pub hour: u16,
+    pub lead: Lead,
 }
 
 /// A time on the timeline, and what each half of the map has for it, left first. A whole map is a left half.
@@ -105,7 +108,7 @@ pub struct Forecast {
     held: Vec<(Frame, Arc<Picture>)>,
     /// Those that couldn't be read, and when.
     bad: Vec<(Frame, i64)>,
-    /// The time chosen, in Unix milliseconds; `None` is the next hour.
+    /// The time chosen, in Unix milliseconds; `None` is the next there is.
     at: Option<i64>,
     /// When a playing forecast moves on.
     pub next_frame: Option<f64>,
@@ -233,18 +236,18 @@ impl Forecast {
     /// What a run has of the field, for times to come. Hours that couldn't be read are left out.
     fn usable<'a>(&'a self, model: usize, listed: &'a Listed, now_ms: i64) -> impl Iterator<Item = (i64, Source)> + 'a {
         let field = self.field();
-        let sources = listed.hours.iter().map(|hour| Source { run: listed.run, hour: *hour });
-        let sources = sources.map(|from| (from.run.at(from.hour), from));
+        let sources = listed.leads.iter().map(|lead| Source { run: listed.run, lead: *lead });
+        let sources = sources.map(|from| (from.run.at(from.lead), from));
         // The field is worked out once: a run has hundreds of hours, and this runs several times a frame.
-        let is_bad = move |from: &Source| self.is_bad(&Frame { model, field, run: from.run, hour: from.hour });
-        sources.filter(move |(ms, from)| *ms > now_ms && MODELS[model].has(from.run, from.hour, field) && !is_bad(from))
+        let is_bad = move |from: &Source| self.is_bad(&Frame { model, field, run: from.run, lead: from.lead });
+        sources.filter(move |(ms, from)| *ms > now_ms && MODELS[model].has(from.run, from.lead, field) && !is_bad(from))
     }
 
     /// Every time to come that one model has the field for, each from the newest run that does.
     fn sources(&self, model: usize, now_ms: i64) -> BTreeMap<i64, Source> {
         let mut sources = BTreeMap::new();
-        for (ms, from) in self.runs[model].iter().flat_map(|listed| self.usable(model, listed, now_ms)) {
-            sources.entry(ms).or_insert(from);
+        for listed in &self.runs[model] {
+            fill_in(&mut sources, self.usable(model, listed, now_ms));
         }
         sources
     }
@@ -258,10 +261,7 @@ impl Forecast {
             for (ms, from) in together.flat_map(|other| self.usable(right, other, now_ms)) {
                 theirs.entry(ms).or_insert(from);
             }
-            for (ms, from) in self.usable(left, listed, now_ms) {
-                let Some(theirs) = theirs.get(&ms) else { continue };
-                totals.entry(ms).or_insert([from, *theirs]);
-            }
+            fill_in(&mut totals, self.usable(left, listed, now_ms).filter_map(|(ms, from)| Some((ms, [from, *theirs.get(&ms)?]))));
         }
         totals
     }
@@ -309,7 +309,7 @@ impl Forecast {
     }
 
     fn frame(&self, model: usize, from: Source) -> Frame {
-        Frame { model, field: self.field(), run: from.run, hour: from.hour }
+        Frame { model, field: self.field(), run: from.run, lead: from.lead }
     }
 
     fn is_bad(&self, frame: &Frame) -> bool {
@@ -322,14 +322,14 @@ impl Forecast {
         let (from, model, field) = (step.source(side)?, self.model_in(side), self.field());
         let exact = self.beside.is_some() && field.is_total();
         let fits = |(frame, _): &&(Frame, Arc<Picture>)| {
-            frame.model == model && frame.field == field && frame.run.at(frame.hour) == step.ms && (!exact || frame.run.ms == from.run.ms)
+            frame.model == model && frame.field == field && frame.run.at(frame.lead) == step.ms && (!exact || frame.run.ms == from.run.ms)
         };
         self.held.iter().filter(fits).max_by_key(|(frame, _)| frame.run).map(|held| &held.1)
     }
 
-    /// The hour and run that a half's picture is from, or will be.
+    /// The run and time that a half's picture is from, or will be.
     pub fn source_in(&self, side: Side, step: &Step) -> Option<Source> {
-        let picture = self.picture_in(side, step).map(|picture| Source { run: picture.run, hour: picture.hour });
+        let picture = self.picture_in(side, step).map(|picture| Source { run: picture.run, lead: picture.lead });
         picture.or(step.source(side))
     }
 
@@ -351,9 +351,9 @@ impl Forecast {
         self.sides().iter().all(|side| step.source(*side).is_none() || self.picture_in(*side, step).is_some())
     }
 
-    /// The hour of a model's before a step, which an average or a change since then is counted from. The run's start if there's none.
-    pub fn hour_before(&self, side: Side, from: Source) -> u16 {
-        MODELS[self.model_in(side)].hours(from.run).into_iter().take_while(|h| *h < from.hour).last().unwrap_or(0)
+    /// The time a model has before a step, which an average or a change since then is counted from. The run's start if there's none.
+    pub fn lead_before(&self, side: Side, from: Source) -> Lead {
+        MODELS[self.model_in(side)].leads(from.run).into_iter().take_while(|lead| *lead < from.lead).last().unwrap_or(Lead::hours(0))
     }
 
     pub fn link_in(&self, side: Side) -> Link {
@@ -398,7 +398,7 @@ impl Forecast {
     fn near(&self, now_ms: i64) -> Vec<Frame> {
         let steps = self.steps(now_ms);
         let index = self.index(&steps);
-        let ahead = if self.is_playing() { AHEAD_PLAYING } else { AHEAD };
+        let ahead = if self.is_playing() { (AHEAD_SECONDS / self.rest(&steps, index)).ceil() as usize } else { AHEAD };
         let near = (index..steps.len()).take(ahead + 1).chain(index.checked_sub(1));
         let like = |frame: &Frame, held: &Frame| (held.model, held.field, held.run.fine) == (frame.model, frame.field, frame.run.fine);
         let size = |frame: &Frame| self.held.iter().filter(|held| like(frame, &held.0)).map(|held| held.1.bytes()).max().unwrap_or(0);
@@ -411,6 +411,16 @@ impl Forecast {
         near.flat_map(|i| self.frames(&steps[i])).take_while(fits).collect()
     }
 
+    /// How long to stay on a step while playing, in seconds. Where some hours come in quarters, every step gets as long as the time it
+    /// covers.
+    fn rest(&self, steps: &[Step], index: usize) -> f64 {
+        let hours = |pair: &[Step]| (pair[1].ms - pair[0].ms) as f64 / HOUR_MS as f64;
+        if !steps.windows(2).any(|pair| hours(pair) < 1.0) {
+            return FRAME_SECONDS;
+        }
+        self.sides().len() as f64 * HOUR_SECONDS * steps[index..].windows(2).next().map_or(1.0, hours).min(1.0)
+    }
+
     fn keep(&mut self, frame: Frame, picture: Arc<Picture>, now_ms: i64) {
         self.held.retain(|held| held.0 != frame);
         self.held.push((frame, picture));
@@ -418,7 +428,7 @@ impl Forecast {
         let near = self.near(now_ms);
         // Those wanted now stay. Another field's go first, then the hours furthest from the one on show.
         let use_of = |frame: &Frame| {
-            let away = frame.run.at(frame.hour) - shown;
+            let away = frame.run.at(frame.lead) - shown;
             let behind = away < 0;
             (!near.contains(frame), !models.contains(&frame.model) || frame.field != field, away.abs() * if behind { 3 } else { 1 })
         };
@@ -455,7 +465,7 @@ impl Forecast {
     /// Follows the clock: hours pass, damaged files are worth another try, and what nobody looks at is dropped.
     fn tidy(&mut self, now_ms: i64) {
         self.bad.retain(|bad| now_ms - bad.1 < BAD_MS);
-        self.held.retain(|(frame, _)| frame.run.at(frame.hour) > now_ms - HOUR_MS);
+        self.held.retain(|(frame, _)| frame.run.at(frame.lead) > now_ms - HOUR_MS);
         if !self.on && self.closed_ms.is_some_and(|at| now_ms - at > LINGER_MS) {
             self.held.clear();
         }
@@ -603,12 +613,18 @@ impl State {
             if self.forecast.index(&steps) + 1 >= steps.len() {
                 self.show_step(0);
             }
-            self.forecast.next_frame = Some(self.now + FRAME_SECONDS);
+            self.rest_on_step();
         }
         self.steer_forecast();
     }
 
-    /// Moves a playing forecast on when it's time, once the next hour is here. Says whether it moved.
+    /// Has a playing forecast stay on the step on show for as long as it should.
+    fn rest_on_step(&mut self) {
+        let steps = self.forecast.steps(now_ms());
+        self.forecast.next_frame = Some(self.now + self.forecast.rest(&steps, self.forecast.index(&steps)));
+    }
+
+    /// Moves a playing forecast on when it's time, once the next step is here. Says whether it moved.
     pub fn play_on(&mut self) -> bool {
         if self.forecast.next_frame.is_none_or(|at| self.now < at) {
             return false;
@@ -619,7 +635,7 @@ impl State {
             None => self.forecast.next_frame = None,
             Some(step) if self.forecast.can_show(step) => {
                 self.show_step(next);
-                self.forecast.next_frame = Some(self.now + FRAME_SECONDS);
+                self.rest_on_step();
             }
             // It's told when a picture lands.
             Some(_) => return false,
@@ -662,17 +678,17 @@ impl State {
     }
 
     /// Puts made-up pictures on the map, for a scene.
-    pub fn show_example_forecast(&mut self, model: usize, run: Run, hours: Vec<u16>, pictures: Vec<Picture>) {
+    pub fn show_example_forecast(&mut self, model: usize, run: Run, leads: Vec<Lead>, pictures: Vec<Picture>) {
         self.staged = true;
         self.forecast.on = true;
         (self.forecast.model, self.forecast.links[model]) = (model, Link::Live);
         // A run with finer files has the others too.
         let files = [run, Run { fine: false, ..run }];
-        self.forecast.runs[model] = files[..if run.fine { 2 } else { 1 }].iter().map(|run| Listed { run: *run, hours: hours.clone() }).collect();
+        self.forecast.runs[model] = files[..if run.fine { 2 } else { 1 }].iter().map(|run| Listed { run: *run, leads: leads.clone() }).collect();
         if let Some(first) = pictures.first() {
             (self.forecast.chosen, self.forecast.at) = (first.field, Some(first.valid_ms()));
         }
-        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, hour: p.hour }, Arc::new(p))).collect();
+        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, lead: p.lead }, Arc::new(p))).collect();
     }
 
     /// Puts another model beside made-up pictures, with a storm of its own two hours behind.
@@ -680,14 +696,23 @@ impl State {
         let Some(newest) = self.forecast.newest(Side::Left) else { return };
         let run = Run::new(newest.ms.div_euclid(6 * HOUR_MS) * 6 * HOUR_MS);
         let field = self.forecast.field();
-        self.forecast.runs[model] = vec![Listed { run, hours: MODELS[model].hours(run) }];
+        self.forecast.runs[model] = vec![Listed { run, leads: MODELS[model].leads(run) }];
         self.forecast.links[model] = Link::Live;
         for ms in self.forecast.held.iter().map(|held| held.1.valid_ms()).collect::<Vec<_>>() {
-            let hour = ((ms - run.ms) / HOUR_MS) as u16;
-            let picture = Picture { hour, run, ..Picture::example(field, run, hour.saturating_sub(12)) };
-            self.forecast.held.push((Frame { model, field, run, hour }, Arc::new(picture)));
+            let lead = Lead::minutes(((ms - run.ms) / 60_000) as u16);
+            let picture = Picture { lead, run, ..Picture::example(field, run, Lead::hours(lead.in_hours().saturating_sub(12))) };
+            self.forecast.held.push((Frame { model, field, run, lead }, Arc::new(picture)));
         }
         self.forecast.beside = Some(Beside { focus: Side::Left, model });
+    }
+}
+
+/// Adds the times that an older run has to those of newer ones. Its quarter hours only go past the last of theirs: in between, each
+/// step would switch from one run to the other and back.
+fn fill_in<T>(times: &mut BTreeMap<i64, T>, older: impl Iterator<Item = (i64, T)>) {
+    let reach = times.last_key_value().map(|last| *last.0);
+    for (ms, from) in older.filter(|(ms, _)| ms % HOUR_MS == 0 || reach.is_none_or(|reach| *ms > reach)) {
+        times.entry(ms).or_insert(from);
     }
 }
 
@@ -713,9 +738,9 @@ mod tests {
         Run::new(NOON + hours_after_noon * HOUR_MS)
     }
 
-    fn picture(field: Field, run: Run, hour: u16) -> Arc<Picture> {
+    fn picture(field: Field, run: Run, at: u16) -> Arc<Picture> {
         let grid = Grid::lat_lon(2, 2, [30.0, -100.0], [31.0, -99.0], false).unwrap();
-        Arc::new(Picture::new(field, run, hour, grid, vec![1; 4], Vec::new()))
+        Arc::new(Picture::new(field, run, Lead::hours(at), grid, vec![1; 4], Vec::new()))
     }
 
     fn forecast(runs: Vec<Listed>) -> Forecast {
@@ -724,17 +749,21 @@ mod tests {
         forecast
     }
 
-    fn hour(run: Run, hour: u16) -> Source {
-        Source { run, hour }
+    fn hours(hours: impl IntoIterator<Item = u16>) -> Vec<Lead> {
+        hours.into_iter().map(Lead::hours).collect()
     }
 
-    fn step(run: Run, hour: u16) -> Step {
-        Step { ms: run.at(hour), from: [Some(Source { run, hour }), None] }
+    fn hour(run: Run, hours: u16) -> Source {
+        Source { run, lead: Lead::hours(hours) }
+    }
+
+    fn step(run: Run, hours: u16) -> Step {
+        Step { ms: run.at(Lead::hours(hours)), from: [Some(hour(run, hours)), None] }
     }
 
     /// The hour of the run that the whole map shows.
     fn hour_shown(f: &Forecast, now_ms: i64) -> u16 {
-        f.step(now_ms).unwrap().source(Side::Left).unwrap().hour
+        f.step(now_ms).unwrap().source(Side::Left).unwrap().lead.in_hours()
     }
 
     fn model(id: &str) -> usize {
@@ -743,7 +772,7 @@ mod tests {
 
     #[test]
     fn each_hour_comes_from_the_newest_run_that_has_it() {
-        let mut f = forecast(vec![Listed { run: run(0), hours: vec![1, 2] }, Listed { run: run(-1), hours: (1..=5).collect() }]);
+        let mut f = forecast(vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-1), leads: hours(1..=5) }]);
         let from = |f: &Forecast, now| f.steps(now).iter().map(|s| ((s.ms - NOON) / HOUR_MS, s.source(Side::Left).unwrap().run == run(0))).collect::<Vec<_>>();
         assert_eq!(from(&f, NOON + 1), [(1, true), (2, true), (3, false), (4, false)]);
         assert_eq!(from(&f, NOON + HOUR_MS), [(2, true), (3, false), (4, false)], "an hour that has come isn't a forecast");
@@ -757,16 +786,16 @@ mod tests {
 
     #[test]
     fn the_time_chosen_stays_as_runs_and_models_change() {
-        let mut f = forecast(vec![Listed { run: run(-6), hours: (1..=48).collect() }]);
+        let mut f = forecast(vec![Listed { run: run(-6), leads: hours(1..=48) }]);
         assert_eq!(f.step(NOON).unwrap().ms, NOON + HOUR_MS, "it opens on the next hour");
         f.at = Some(NOON + 10 * HOUR_MS);
-        f.hear(Update::Runs(0, vec![Listed { run: run(0), hours: vec![1, 2] }, Listed { run: run(-6), hours: (1..=48).collect() }]), NOON);
+        f.hear(Update::Runs(0, vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-6), leads: hours(1..=48) }]), NOON);
         assert_eq!(f.step(NOON), Some(step(run(-6), 16)));
         f.model = model("ifs");
         assert_eq!(f.step(NOON), None);
-        f.runs[f.model] = vec![Listed { run: run(0), hours: vec![3, 6, 9, 12] }];
+        f.runs[f.model] = vec![Listed { run: run(0), leads: hours([3, 6, 9, 12]) }];
         assert_eq!(hour_shown(&f, NOON), 9, "the nearest it has");
-        f.runs[f.model] = vec![Listed { run: run(0), hours: vec![9, 10] }];
+        f.runs[f.model] = vec![Listed { run: run(0), leads: hours([9, 10]) }];
         assert_eq!(hour_shown(&f, NOON), 10);
     }
 
@@ -774,11 +803,11 @@ mod tests {
     fn hours_without_the_field_are_left_out() {
         let blend = model("nbm");
         let mut f = Forecast::kept(&Kept { model: "nbm".into(), field: Field::Temperature });
-        f.runs[blend] = vec![Listed { run: run(0), hours: (1..=12).collect() }];
+        f.runs[blend] = vec![Listed { run: run(0), leads: hours(1..=12) }];
         assert_eq!(f.steps(NOON).len(), 12);
         f.at = Some(NOON + 7 * HOUR_MS);
         f.chosen = Field::Precipitation;
-        assert!(f.steps(NOON).iter().all(|step| MODELS[blend].has(run(0), step.source(Side::Left).unwrap().hour, Field::Precipitation)) && f.steps(NOON).len() < 12);
+        assert!(f.steps(NOON).iter().all(|step| MODELS[blend].has(run(0), step.source(Side::Left).unwrap().lead, Field::Precipitation)) && f.steps(NOON).len() < 12);
         assert_eq!(hour_shown(&f, NOON), 6);
     }
 
@@ -803,7 +832,7 @@ mod tests {
 
     #[test]
     fn a_picture_shows_only_for_its_own_model_field_and_time() {
-        let mut f = forecast(vec![Listed { run: run(0), hours: vec![1, 2] }, Listed { run: run(-1), hours: (1..=5).collect() }]);
+        let mut f = forecast(vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-1), leads: hours(1..=5) }]);
         let step = f.step(NOON).unwrap();
         f.keep(f.frame(0, hour(run(-1), 3)), picture(Field::Radar, run(-1), 3), NOON);
         assert!(f.picture_in(Side::Left, &step).is_none(), "another hour's");
@@ -821,12 +850,12 @@ mod tests {
 
     #[test]
     fn only_what_is_on_show_and_a_little_more_is_fetched_or_kept() {
-        let mut f = forecast(vec![Listed { run: run(0), hours: (1..=48).collect() }]);
+        let mut f = forecast(vec![Listed { run: run(0), leads: hours(1..=48) }]);
         f.at = Some(NOON + 10 * HOUR_MS);
-        let hours = |f: &Forecast| f.to_fetch(NOON).iter().map(|frame| frame.hour).collect::<Vec<_>>();
-        assert_eq!(hours(&f), [10, 11, 12, 9]);
+        let wanted = |f: &Forecast| f.to_fetch(NOON).iter().map(|frame| frame.lead.in_hours()).collect::<Vec<_>>();
+        assert_eq!(wanted(&f), [10, 11, 12, 9]);
         f.next_frame = Some(0.0);
-        assert_eq!(hours(&f).len(), AHEAD_PLAYING + 2);
+        assert_eq!(wanted(&f).len(), 8);
         let big = |hour| Arc::new(Picture { codes: vec![1; 8 << 20], ..Arc::into_inner(picture(Field::Radar, run(0), hour)).unwrap() });
         for at in 1..=14 {
             f.keep(f.frame(0, hour(run(0), at)), big(at), NOON);
@@ -840,14 +869,14 @@ mod tests {
 
     #[test]
     fn a_newer_run_beats_a_finer_one_and_finer_files_beat_the_rest() {
-        let mut f = forecast(vec![Listed { run: run(0), hours: vec![1, 2] }, Listed { run: run(-1).finer(), hours: vec![2, 3, 4] }, Listed { run: run(-1), hours: (1..=5).collect() }]);
+        let mut f = forecast(vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-1).finer(), leads: hours([2, 3, 4]) }, Listed { run: run(-1), leads: hours(1..=5) }]);
         let from = |f: &Forecast| f.steps(NOON).iter().map(|s| s.source(Side::Left).unwrap()).collect::<Vec<_>>();
         assert_eq!(from(&f), [hour(run(0), 1), hour(run(0), 2), hour(run(-1).finer(), 4), hour(run(-1), 5)]);
         // A damaged finer file gives way to the same run's other.
         f.hear(Update::Bad(f.frame(0, hour(run(-1).finer(), 4))), NOON);
         assert_eq!(from(&f)[2], hour(run(-1), 4));
         // The coarser picture stays up until the finer one is here.
-        f.runs[0].insert(0, Listed { run: run(0).finer(), hours: vec![1, 2] });
+        f.runs[0].insert(0, Listed { run: run(0).finer(), leads: hours([1, 2]) });
         f.keep(f.frame(0, hour(run(0), 1)), picture(Field::Radar, run(0), 1), NOON);
         let step = f.step(NOON).unwrap();
         assert_eq!((step.source(Side::Left).unwrap().run, f.picture_in(Side::Left, &step).unwrap().run), (run(0).finer(), run(0)));
@@ -858,18 +887,18 @@ mod tests {
     #[test]
     fn playing_large_pictures_never_fetches_one_twice() {
         for (mb, bearings) in [(13, 0), (13, 6), (60, 0)] {
-            let mut f = forecast(vec![Listed { run: run(0), hours: (1..=48).collect() }]);
+            let mut f = forecast(vec![Listed { run: run(0), leads: hours(1..=48) }]);
             let large = |hour| Arc::new(Picture { codes: vec![1; mb << 19], bearings: vec![0; bearings << 20], ..Arc::into_inner(picture(Field::Radar, run(0), hour)).unwrap() });
             // Smaller ones for the same hours, from an earlier run, don't get in the way.
             f.held = (1..=8).map(|at| (f.frame(0, hour(run(-1), at + 1)), Arc::new(Picture { codes: vec![1; 1 << 20], ..Arc::into_inner(picture(Field::Radar, run(-1), at + 1)).unwrap() }))).collect();
             f.next_frame = Some(0.0);
             let mut fetched = Vec::new();
             for hour in 1..=48 {
-                f.at = Some(run(0).at(hour));
+                f.at = Some(run(0).at(Lead::hours(hour)));
                 while let Some(frame) = f.to_fetch(NOON).first().copied() {
                     assert!(!fetched.contains(&frame), "{frame:?} again, at {mb} MB each");
                     fetched.push(frame);
-                    f.keep(frame, large(frame.hour), NOON);
+                    f.keep(frame, large(frame.lead.in_hours()), NOON);
                     assert!(f.held.iter().map(|held| held.1.bytes()).sum::<usize>() <= MOST_BYTES);
                 }
                 assert!(f.has(&f.step(NOON).unwrap()));
@@ -878,10 +907,10 @@ mod tests {
         }
     }
 
-    fn shown(hours: &[u16]) -> State {
+    fn shown(held: &[u16]) -> State {
         let mut s = State::new();
         let start = Run::new(now_ms().div_euclid(HOUR_MS) * HOUR_MS);
-        s.show_example_forecast(0, start, vec![1, 2, 3, 4], hours.iter().map(|hour| Picture::example(Field::Wind, start, *hour)).collect());
+        s.show_example_forecast(0, start, hours(1..=4), held.iter().map(|hour| Picture::example(Field::Wind, start, Lead::hours(*hour))).collect());
         s
     }
 
@@ -898,7 +927,7 @@ mod tests {
         assert_eq!([turn(&mut s), turn(&mut s)], [2, 2], "the third hasn't come");
         assert!(s.forecast.is_playing());
         let start = s.forecast.newest(Side::Left).unwrap();
-        s.forecast.keep(s.forecast.frame(0, Source { run: start, hour: 3 }), Arc::new(Picture::example(Field::Wind, start, 3)), now_ms());
+        s.forecast.keep(s.forecast.frame(0, Source { run: start, lead: Lead::hours(3) }), Arc::new(Picture::example(Field::Wind, start, Lead::hours(3))), now_ms());
         assert_eq!([turn(&mut s), turn(&mut s), turn(&mut s)], [3, 4, 4]);
         assert!(!s.forecast.is_playing(), "it doesn't start over by itself");
         s.play_forecast();
@@ -956,7 +985,7 @@ mod tests {
         assert!(s.forecast.following.is_empty());
         s.show_forecast();
         assert_eq!(s.forecast.following, [s.forecast.model]);
-        s.hear_forecast(Update::Runs(s.forecast.model, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), hours: vec![1, 2] }]));
+        s.hear_forecast(Update::Runs(s.forecast.model, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), leads: hours([1, 2]) }]));
         assert_eq!(s.forecast.wanted.len(), 2);
         s.hide_forecast();
         assert!(s.forecast.following.is_empty() && s.forecast.wanted.is_empty());
@@ -973,7 +1002,7 @@ mod tests {
         s.hear_forecast(Update::Offline(id));
         assert_eq!(s.forecast.status_in(Side::Left, now_ms()), Status::Offline);
         s.hear_forecast(Update::Offline(id + 1));
-        s.hear_forecast(Update::Runs(id, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), hours: vec![1, 2] }]));
+        s.hear_forecast(Update::Runs(id, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), leads: hours([1, 2]) }]));
         assert_eq!(s.forecast.status_in(Side::Left, now_ms()), Status::Loading);
         let mut shown = shown(&[1]);
         shown.forecast.links.fill(Link::Offline);
@@ -991,8 +1020,8 @@ mod tests {
         f
     }
 
-    fn listed(start: i64, hours: impl IntoIterator<Item = u16>) -> Listed {
-        Listed { run: run(start), hours: hours.into_iter().collect() }
+    fn listed(start: i64, whole: impl IntoIterator<Item = u16>) -> Listed {
+        Listed { run: run(start), leads: hours(whole) }
     }
 
     /// Each time in hours after noon, with how long after noon the run started that each half has it from.
@@ -1007,7 +1036,7 @@ mod tests {
         let both = [Some(-1), Some(-6)];
         assert_eq!(times(&f), [(3, both), (6, both), (9, [None, Some(-6)]), (12, [None, Some(-6)])], "never 5 PM beside 6 PM");
         for step in f.steps(NOON) {
-            assert!(step.from.iter().flatten().all(|from| from.run.at(from.hour) == step.ms));
+            assert!(step.from.iter().flatten().all(|from| from.run.at(from.lead) == step.ms));
         }
         f.at = Some(NOON + 12 * HOUR_MS);
         assert_eq!(f.status_in(Side::Left, NOON), Status::Ended(NOON + 6 * HOUR_MS));
@@ -1044,12 +1073,12 @@ mod tests {
     #[test]
     fn finer_files_pair_with_a_run_that_started_with_them() {
         // Two of the Euro's finer hours are out, and all of its others.
-        let euro = || vec![Listed { run: run(-6).finer(), hours: vec![9, 12] }, Listed { run: run(-6), hours: (3..=30).step_by(3).collect() }];
+        let euro = || vec![Listed { run: run(-6).finer(), leads: hours([9, 12]) }, Listed { run: run(-6), leads: hours((3..=30).step_by(3)) }];
         for flip in [false, true] {
             let models = [("ifs", euro()), ("gfs", vec![listed(-6, 1..=30)])];
             let f = pair(Field::Precipitation, if flip { { let [a, b] = models; [b, a] } } else { models });
             let side = if flip { Side::Right } else { Side::Left };
-            let runs: Vec<_> = f.steps(NOON).iter().map(|s| s.source(side).unwrap()).map(|from| (from.run.fine, from.hour)).collect();
+            let runs: Vec<_> = f.steps(NOON).iter().map(|s| s.source(side).unwrap()).map(|from| (from.run.fine, from.lead.in_hours())).collect();
             assert_eq!(runs[..4], [(true, 9), (true, 12), (false, 15), (false, 18)]);
             assert_eq!(runs.len(), 8);
         }
@@ -1116,9 +1145,9 @@ mod tests {
     fn the_model_beside_reaches_the_time_on_show() {
         let beside = |id: &str, field, ahead: i64| {
             let start = Run::new(NOON);
-            let hours = MODELS[model(id)].hours(start);
+            let leads = MODELS[model(id)].leads(start);
             let mut f = Forecast::kept(&Kept { model: id.into(), field });
-            f.runs[model(id)] = vec![Listed { run: start, hours }];
+            f.runs[model(id)] = vec![Listed { run: start, leads }];
             f.at = Some(NOON + ahead * HOUR_MS);
             MODELS[f.best_beside(NOON)].id()
         };
@@ -1132,7 +1161,7 @@ mod tests {
     #[test]
     fn both_halves_are_fetched_and_playing_waits_for_both() {
         let mut f = pair(Field::Wind, [("hrrr", vec![listed(0, 1..=4)]), ("rrfs", vec![listed(0, 1..=4)])]);
-        let asked: Vec<_> = f.to_fetch(NOON).iter().map(|frame| (frame.model, frame.hour)).collect();
+        let asked: Vec<_> = f.to_fetch(NOON).iter().map(|frame| (frame.model, frame.lead.in_hours())).collect();
         assert_eq!(asked, [(0, 1), (1, 1), (0, 2), (1, 2), (0, 3), (1, 3)]);
         let second = f.steps(NOON)[1];
         f.keep(f.frame(0, hour(run(0), 2)), picture(Field::Wind, run(0), 2), NOON);
@@ -1142,5 +1171,81 @@ mod tests {
         // One that can't be reached doesn't speak for the other.
         f.hear(Update::Offline(1), NOON);
         assert_eq!(Side::BOTH.map(|side| f.status_in(side, NOON)), [Status::Loading, Status::Offline]);
+    }
+
+    // ---- every 15 minutes
+
+    /// Every quarter of an hour in a run's first hours, and then each hour.
+    fn quarters(start: i64, until: u16, last: u16) -> Listed {
+        let leads = (1..=last).flat_map(|hour| Lead::quarters_before(hour).into_iter().filter(move |_| hour <= until).chain([Lead::hours(hour)]));
+        Listed { run: run(start), leads: leads.collect() }
+    }
+
+    fn minutes(f: &Forecast) -> Vec<i64> {
+        f.steps(NOON).iter().map(|step| (step.ms - NOON) / 60_000).collect()
+    }
+
+    #[test]
+    fn a_field_that_only_comes_hourly_keeps_to_the_hours() {
+        let mut f = forecast(vec![quarters(0, 2, 4)]);
+        assert_eq!(minutes(&f), [15, 30, 45, 60, 75, 90, 105, 120, 180, 240]);
+        f.at = Some(NOON + 75 * 60_000);
+        for field in [Field::Cape, Field::Helicity, Field::Pressure, Field::Snowfall] {
+            f.chosen = field;
+            assert_eq!(minutes(&f), [60, 120, 180, 240], "{field:?}");
+            assert_eq!(hour_shown(&f, NOON), 1);
+        }
+        f.chosen = Field::Wind;
+        assert_eq!(f.step(NOON).unwrap().ms, NOON + 75 * 60_000, "the time chosen is kept");
+    }
+
+    #[test]
+    fn beside_a_model_with_only_hours_there_are_only_hours() {
+        for field in [Field::Temperature, Field::Precipitation] {
+            let f = pair(field, [("hrrr", vec![quarters(0, 18, 18)]), ("gfs", vec![listed(0, 1..=20)])]);
+            assert_eq!(minutes(&f), (1..=20).map(|hour| hour * 60).collect::<Vec<_>>());
+            let f = pair(field, [("hrrr", vec![quarters(0, 18, 18)]), ("rrfs", vec![quarters(0, 18, 18)])]);
+            assert_eq!(minutes(&f).len(), 72);
+        }
+        // Only one of these two has quarters for snow.
+        let f = pair(Field::Snowfall, [("hrrr", vec![quarters(0, 18, 18)]), ("rrfs", vec![quarters(0, 18, 18)])]);
+        assert_eq!(minutes(&f).len(), 18);
+    }
+
+    #[test]
+    fn an_older_runs_quarters_never_take_turns_with_a_newer_runs_hours() {
+        // The newest run's third hour came out before its quarters.
+        let runs = || vec![quarters(0, 2, 3), quarters(-6, 18, 48)];
+        for f in [forecast(runs()), pair(Field::Precipitation, [("hrrr", runs()), ("rrfs", runs())])] {
+            let steps = f.steps(NOON);
+            let newest = steps.iter().take_while(|step| step.source(Side::Left).unwrap().run == run(0)).count();
+            assert_eq!(minutes(&f)[newest - 2..newest + 2], [120, 180, 195, 210]);
+            assert!(steps[newest..].iter().all(|step| step.source(Side::Left).unwrap().run == run(-6)));
+        }
+    }
+
+    #[test]
+    fn playing_goes_through_time_evenly_as_steps_grow_longer() {
+        let runs = || vec![quarters(0, 2, 4)];
+        for (f, pace) in [(forecast(runs()), HOUR_SECONDS), (pair(Field::Wind, [("hrrr", runs()), ("rrfs", runs())]), 2.0 * HOUR_SECONDS)] {
+            let steps = f.steps(NOON);
+            for (i, pair) in steps.windows(2).enumerate() {
+                let hours = (pair[1].ms - pair[0].ms) as f64 / HOUR_MS as f64;
+                assert!((f.rest(&steps, i) - hours * pace).abs() < 1e-9);
+            }
+            assert!(f.rest(&steps, steps.len() - 1) > 0.0);
+            let hourly = [1, 2, 5].map(|hour| step(run(0), hour));
+            assert_eq!([0, 1, 2].map(|i| f.rest(&hourly, i)), [FRAME_SECONDS; 3]);
+        }
+    }
+
+    #[test]
+    fn quarters_ahead_are_fetched_in_time_to_play() {
+        let mut f = forecast(vec![quarters(0, 18, 48)]);
+        f.next_frame = Some(0.0);
+        let ahead = |f: &Forecast| f.to_fetch(NOON).iter().map(|frame| frame.run.at(frame.lead) - NOON).max().unwrap() as f64 / HOUR_MS as f64;
+        assert!(ahead(&f) * HOUR_SECONDS >= AHEAD_SECONDS);
+        f.next_frame = None;
+        assert_eq!(f.to_fetch(NOON).len(), AHEAD + 1);
     }
 }

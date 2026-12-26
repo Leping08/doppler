@@ -3,7 +3,7 @@
 
 use super::field::Field;
 use super::noaa::{self, AS_IS, CELSIUS, GROUND, TEN_M, TWO_M, Time};
-use super::{Earlier, Found, Model, Part, Run};
+use super::{Earlier, Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Gfs;
@@ -30,8 +30,8 @@ impl Gfs {
         }
     }
 
-    fn find_fine(contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
-        let now = Time::At(hour);
+    fn find_fine(contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
+        let (now, hour) = (Time::At(lead), lead.in_hours());
         let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
         let mut earlier = None;
         let pieces = match field {
@@ -41,8 +41,8 @@ impl Gfs {
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
             // The average rate since it last started again, each second.
             _ => {
-                earlier = (since > 0).then_some(Earlier::Rest(since));
-                &[("PRATE", GROUND, Time::Over { from: since, to: hour, what: "ave" }, Part::Value(fallen(hour - since)?))]
+                earlier = (since > 0).then_some(Earlier::Rest(Lead::hours(since)));
+                &[("PRATE", GROUND, Time::Over { from: Lead::hours(since), to: lead, what: "ave" }, Part::Value(fallen(hour - since)?))]
             }
         };
         Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
@@ -113,8 +113,8 @@ impl Model for Gfs {
         (1..=120).chain((123..=384).step_by(3)).collect()
     }
 
-    fn has(&self, run: Run, hour: u16, field: Field) -> bool {
-        !run.fine || Self::is_fine(hour, field)
+    fn has(&self, run: Run, lead: Lead, field: Field) -> bool {
+        !run.fine || Self::is_fine(lead.in_hours(), field)
     }
 
     /// The first hours come about 3½ hours after a run starts, and the last about 5¼.
@@ -139,30 +139,30 @@ impl Model for Gfs {
         key.strip_prefix(&Self::folder(run))?.strip_suffix(if run.fine { ".grib2.idx" } else { ".idx" })?.parse().ok()
     }
 
-    fn file(&self, run: Run, hour: u16, _: Field) -> String {
-        format!("{}{hour:03}{}", Self::folder(run), if run.fine { ".grib2" } else { "" })
+    fn file(&self, run: Run, lead: Lead, _: Field) -> String {
+        format!("{}{:03}{}", Self::folder(run), lead.in_hours(), if run.fine { ".grib2" } else { "" })
     }
 
-    fn contents(&self, run: Run, hour: u16, field: Field) -> String {
-        self.file(run, hour, field) + ".idx"
+    fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
+        self.file(run, lead, field) + ".idx"
     }
 
-    fn find(&self, contents: &str, run: Run, hour: u16, field: Field) -> Result<Found> {
+    fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         if run.fine {
-            return Self::find_fine(contents, run, hour, field);
+            return Self::find_fine(contents, run, lead, field);
         }
-        let now = Time::At(hour);
+        let (now, hour) = (Time::At(lead), lead.in_hours());
         let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
         let mut earlier = None;
         let pieces = match field {
             Field::Radar => &[&[("REFC", "entire atmosphere", now, AS_IS)][..], &noaa::falling(now)].concat(),
-            Field::Precipitation => &[("APCP", GROUND, Time::Over { from: 0, to: hour, what: "acc" }, AS_IS)][..],
+            Field::Precipitation => &[("APCP", GROUND, Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, AS_IS)][..],
             // It gives no snowfall, only whether it mostly snowed since its short totals last started again.
             Field::Snowfall => {
-                earlier = (since > 0).then_some(Earlier::Rest(since));
+                earlier = (since > 0).then_some(Earlier::Rest(Lead::hours(since)));
                 &[
-                    ("CSNOW", GROUND, Time::Over { from: since, to: hour, what: "ave" }, Part::Share(|snowed| snowed)),
-                    ("APCP", GROUND, Time::Over { from: since, to: hour, what: "acc" }, Part::Value(|mm| mm * 10.0)),
+                    ("CSNOW", GROUND, Time::Over { from: Lead::hours(since), to: lead, what: "ave" }, Part::Share(|snowed| snowed)),
+                    ("APCP", GROUND, Time::Over { from: Lead::hours(since), to: lead, what: "acc" }, Part::Value(|mm| mm * 10.0)),
                 ]
             }
             Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn every_field_is_found() {
-        let places = |field| Gfs.find(LIST, RUN, 123, field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
+        let places = |field| Gfs.find(LIST, RUN, Lead::hours(123), field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
         for field in Gfs.fields() {
             places(*field);
         }
@@ -241,19 +241,19 @@ mod tests {
         assert_eq!(places(Field::Precipitation), [428052918], "the whole run's");
         assert_eq!(places(Field::Pressure), [428300000], "the one that holds up over mountains");
         assert_eq!(places(Field::Radar), [3379174, 429844105, 429803318, 429842996, 429843206], "what falls now, not lately");
-        assert!(Gfs.find(LIST, RUN, 120, Field::Radar).is_err(), "another hour");
-        assert!(Gfs.find(LIST, RUN, 123, Field::Helicity).is_err());
+        assert!(Gfs.find(LIST, RUN, Lead::hours(120), Field::Radar).is_err(), "another hour");
+        assert!(Gfs.find(LIST, RUN, Lead::hours(123), Field::Helicity).is_err());
     }
 
     #[test]
     fn snow_is_added_up_six_hours_at_a_time() {
-        let snow = Gfs.find(LIST, RUN, 123, Field::Snowfall).unwrap();
+        let snow = Gfs.find(LIST, RUN, Lead::hours(123), Field::Snowfall).unwrap();
         assert_eq!(snow.pieces.iter().map(|p| p.from).collect::<Vec<_>>(), [429951080, 427747522]);
-        assert_eq!(snow.earlier, Some(Earlier::Rest(120)));
+        assert_eq!(snow.earlier, Some(Earlier::Rest(Lead::hours(120))));
         let list = |span: &str| format!("1:0:d=2026122606:APCP:surface:{span} acc fcst:\n2:9:d=2026122606:CSNOW:surface:{span} ave fcst:\n");
         for (hour, span, earlier) in [(1, "0-1 hour", None), (6, "0-6 hour", None), (7, "6-7 hour", Some(6)), (24, "18-24 hour", Some(18)), (120, "114-120 hour", Some(114))] {
-            let snow = Gfs.find(&list(span), RUN, hour, Field::Snowfall).unwrap_or_else(|e| panic!("{hour}: {e}"));
-            assert_eq!(snow.earlier, earlier.map(Earlier::Rest));
+            let snow = Gfs.find(&list(span), RUN, Lead::hours(hour), Field::Snowfall).unwrap_or_else(|e| panic!("{hour}: {e}"));
+            assert_eq!(snow.earlier, earlier.map(|hour| Earlier::Rest(Lead::hours(hour))));
         }
         // Every hour it goes back to is one it has.
         assert!(Gfs.hours(RUN).iter().all(|hour| hour.saturating_sub(1) / 6 * 6 == 0 || Gfs.hours(RUN).contains(&((hour - 1) / 6 * 6))));
@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn the_finer_files_have_some_fields_and_rain_for_a_while() {
-        let find = |hour, field| Gfs.find(FINE_LIST, RUN.finer(), hour, field);
+        let find = |hour, field| Gfs.find(FINE_LIST, RUN.finer(), Lead::hours(hour), field);
         let places = |field| find(9, field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
         assert_eq!(places(Field::Temperature), [67905459]);
         assert_eq!(places(Field::DewPoint), [71460286, 16932066]);
@@ -286,7 +286,7 @@ mod tests {
         assert_eq!(places(Field::Precipitation), [100307563], "all of it, not only what falls in showers");
         assert!([Field::Radar, Field::Snowfall, Field::Gusts, Field::Pressure, Field::Cape].iter().all(|field| find(9, *field).is_err()));
         assert!(find(12, Field::Precipitation).is_err() && find(12, Field::Temperature).is_err(), "another hour");
-        let fine = |hour, field| Gfs.has(RUN.finer(), hour, field);
+        let fine = |hour, field| Gfs.has(RUN.finer(), Lead::hours(hour), field);
         assert!(fine(48, Field::Precipitation) && !fine(49, Field::Precipitation) && fine(384, Field::Temperature) && !fine(6, Field::Radar));
         let km = |field| Gfs.field_km(field);
         assert_eq!([km(Field::Wind), km(Field::Precipitation), km(Field::Snowfall)], [13.0, 13.0, 25.0]);
@@ -296,8 +296,8 @@ mod tests {
     fn rain_is_a_rate_for_as_long_as_it_was_averaged() {
         for (hour, span, hours, earlier) in [(1, "0-1", 1.0, None), (6, "0-6", 6.0, None), (9, "6-9", 3.0, Some(6)), (48, "42-48", 6.0, Some(42))] {
             let list = format!("1:0:d=2026122606:PRATE:surface:{span} hour ave fcst:\n");
-            let rain = Gfs.find(&list, RUN.finer(), hour, Field::Precipitation).unwrap_or_else(|e| panic!("{hour}: {e}"));
-            assert_eq!(rain.earlier, earlier.map(Earlier::Rest));
+            let rain = Gfs.find(&list, RUN.finer(), Lead::hours(hour), Field::Precipitation).unwrap_or_else(|e| panic!("{hour}: {e}"));
+            assert_eq!(rain.earlier, earlier.map(|hour| Earlier::Rest(Lead::hours(hour))));
             let Part::Value(fell) = rain.pieces[0].part else { panic!("it's a value") };
             assert!((fell(0.001) - 3.6 * hours).abs() < 1e-4, "a thousandth of a millimetre a second");
         }
@@ -306,11 +306,11 @@ mod tests {
 
     #[test]
     fn addresses_match_the_bucket() {
-        assert_eq!(Gfs.file(RUN.finer(), 6, Field::Wind), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf006.grib2");
+        assert_eq!(Gfs.file(RUN.finer(), Lead::hours(6), Field::Wind), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf006.grib2");
         assert_eq!(Gfs.listed(RUN.finer(), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf384.grib2.idx"), Some(384));
         assert_eq!(Gfs.listed(RUN.finer(), "gfs.20261226/06/atmos/gfs.t06z.sfluxgrbf384.grib2"), None, "its list isn't out yet");
         assert_eq!(Gfs.listed(RUN.finer(), "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f384.idx"), None);
-        assert_eq!(Gfs.file(RUN, 6, Field::Radar), "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f006");
+        assert_eq!(Gfs.file(RUN, Lead::hours(6), Field::Radar), "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f006");
         assert_eq!(Gfs.listed(RUN, "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f384.idx"), Some(384));
         assert_eq!(Gfs.listed(RUN, "gfs.20261226/06/atmos/gfs.t06z.pgrb2.0p25.f384"), None, "its list isn't out yet");
         assert_eq!(Gfs.listed(RUN, "gfs.20261226/12/atmos/gfs.t12z.pgrb2.0p25.f384.idx"), None);

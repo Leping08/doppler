@@ -1,10 +1,10 @@
-//! One field at one hour, ready for the map: its pieces put together, in the units and codes every model shares.
+//! One field at one time, ready for the map: its pieces put together, in the units and codes every model shares.
 
 use super::field::{DRY_RATE, Field, Kind};
 use super::grib::Message;
 use super::grid::Grid;
 use super::isobars::Isobars;
-use super::{HOUR_MS, Part, Run};
+use super::{HOUR_MS, Lead, Part, Run};
 use crate::geo::Point;
 use crate::net::Result;
 
@@ -12,7 +12,7 @@ use crate::net::Result;
 pub struct Picture {
     pub field: Field,
     pub run: Run,
-    pub hour: u16,
+    pub lead: Lead,
     pub grid: Grid,
     /// One for each cell, in the grid's own order. See [`Field::code`].
     pub codes: Vec<u16>,
@@ -30,17 +30,17 @@ pub struct Reading {
     pub bearing: Option<f64>,
 }
 
-/// Puts a field together. For a total that means every part of it, from the start of the run to the hour. Pieces for
-/// another run, hour or grid are refused: a picture must be what its label says.
+/// Puts a field together. For a total that means every part of it, from the start of the run to the time. Pieces for
+/// another run, time or grid are refused: a picture must be what its label says.
 #[cfg(test)]
-pub fn assemble(field: Field, run: Run, hour: u16, pieces: Vec<(Part, Message)>) -> Result<Picture> {
-    assemble_each(field, run, hour, pieces.into_iter().map(Ok))
+pub fn assemble(field: Field, run: Run, lead: Lead, pieces: Vec<(Part, Message)>) -> Result<Picture> {
+    assemble_each(field, run, lead, pieces.into_iter().map(Ok))
 }
 
 /// The same, from pieces read one at a time. Only a total's sum so far and the next piece are held at once, so that one in
 /// dozens of parts takes no more memory than any other field.
-pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterator<Item = Result<(Part, Message)>>) -> Result<Picture> {
-    let valid = run.at(hour);
+pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterator<Item = Result<(Part, Message)>>) -> Result<Picture> {
+    let valid = run.at(lead);
     let mut grid = None;
     let pieces = pieces.into_iter().map(|piece| {
         let (part, message) = piece?;
@@ -53,7 +53,7 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
         Ok((part, message))
     });
     if field == Field::Rate {
-        return rate(run, hour, pieces);
+        return rate(run, lead, pieces);
     }
 
     let mut periods = Vec::new();
@@ -67,7 +67,7 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
         let (part, message) = piece?;
         let period = [message.from_ms, message.to_ms];
         if !field.is_total() && message.to_ms != valid {
-            return Err("a field for another hour".into());
+            return Err("a field for another time".into());
         }
         match part {
             Part::Value(sum) => {
@@ -113,7 +113,7 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
         // Each part must take up where the last left off.
         let end = periods.iter().try_fold(run.ms, |at, [from, to]| (*from == at).then_some(*to));
         if end != Some(valid) || share.is_some() {
-            return Err("a total with a gap in it, or for another hour".into());
+            return Err("a total with a gap in it, or for another time".into());
         }
     }
     if let (Some(humidity), Some(pressure), None) = (&humidity, &pressure, &values) {
@@ -131,7 +131,7 @@ pub fn assemble_each(field: Field, run: Run, hour: u16, pieces: impl IntoIterato
     };
     let kind = |i: usize| kinds.get(i).and_then(|code| Kind::ALL.get(code.checked_sub(1)? as usize)).copied();
     let codes = values.into_iter().enumerate().map(|(i, value)| field.code(value, kind(i))).collect();
-    Ok(Picture::new(field, run, hour, grid, codes, bearings))
+    Ok(Picture::new(field, run, lead, grid, codes, bearings))
 }
 
 /// The temperature in degrees Celsius that air would have to cool to for dew, from the share of its weight that is water and its
@@ -147,10 +147,10 @@ fn dew_point(humidity: f32, pressure: f32) -> f32 {
 
 /// How much water falls each hour and how much of it is snow, from totals up to the hour. If they started before the step
 /// did, the same totals up to its start are taken away.
-fn rate(run: Run, hour: u16, pieces: impl Iterator<Item = Result<(Part, Message)>>) -> Result<Picture> {
+fn rate(run: Run, lead: Lead, pieces: impl Iterator<Item = Result<(Part, Message)>>) -> Result<Picture> {
     /// A cell with more than this much of one kind is that kind.
     const MOSTLY: f32 = 0.8;
-    let valid = run.at(hour);
+    let valid = run.at(lead);
     let mut grid = None;
     // What fell, and then how much of it was snow: up to the hour, less what's taken away.
     let mut fell: [Option<Vec<f32>>; 2] = [None, None];
@@ -214,7 +214,7 @@ fn rate(run: Run, hour: u16, pieces: impl Iterator<Item = Result<(Part, Message)
         Field::Rate.code(rate, Some(kind))
     };
     let codes = water.into_iter().zip(snow).enumerate().map(code).collect();
-    Ok(Picture::new(Field::Rate, run, hour, grid, codes, Vec::new()))
+    Ok(Picture::new(Field::Rate, run, lead, grid, codes, Vec::new()))
 }
 
 /// Where the wind blows from in every cell, turned to true north if it follows the grid.
@@ -237,14 +237,14 @@ fn bearing(degrees: f64) -> u8 {
 
 impl Picture {
     /// Works out everything that's drawn from it, so call this off the main thread.
-    pub(super) fn new(field: Field, run: Run, hour: u16, grid: Grid, codes: Vec<u16>, bearings: Vec<u8>) -> Self {
+    pub(super) fn new(field: Field, run: Run, lead: Lead, grid: Grid, codes: Vec<u16>, bearings: Vec<u8>) -> Self {
         let isobars = (field == Field::Pressure).then(|| Isobars::find(&grid, &codes));
-        Self { field, run, hour, grid, codes, bearings, isobars }
+        Self { field, run, lead, grid, codes, bearings, isobars }
     }
 
     /// When it's for, in Unix milliseconds.
     pub fn valid_ms(&self) -> i64 {
-        self.run.at(self.hour)
+        self.run.at(self.lead)
     }
 
     /// What the model says for the cell a place is in. None off its grid, or where it has no value.
@@ -256,15 +256,16 @@ impl Picture {
 
     /// A made-up winter storm over the middle of the country, for snapshots: a low, the front that trails from it, and
     /// snow in the cold air behind.
-    pub fn example(field: Field, run: Run, hour: u16) -> Self {
+    pub fn example(field: Field, run: Run, lead: Lead) -> Self {
         const COLS: usize = 640;
         const ROWS: usize = 300;
         let grid = Grid::lat_lon(COLS, ROWS, [23.0, -128.0], [52.9, -64.1], false).expect("it's sound");
+        let hours = (run.at(lead) - run.ms) as f32 / HOUR_MS as f32;
         let edge = |inside: f32| (inside / 0.8).clamp(0.0, 1.0);
         let mut bearings = Vec::new();
         let codes = (0..COLS * ROWS).map(|i| {
             let (lon, lat) = (-128.0 + (i % COLS) as f32 * 0.1, 23.0 + (i / COLS) as f32 * 0.1);
-            let (x, y) = ((lon + 95.0 - hour as f32 * 0.15) * 0.77, lat - 39.5);
+            let (x, y) = ((lon + 95.0 - hours * 0.15) * 0.77, lat - 39.5);
             let away = x.hypot(y);
             // How far ahead of the front, which bends back to the southwest.
             let ahead = if y < 0.0 { x + y * y * 0.08 } else { x + y * 0.3 };
@@ -274,7 +275,7 @@ impl Picture {
             let wet = (front.max(shield * 0.7) * ripple).max(0.0);
             let warm = 16.0 - (lat - 30.0) * 1.1 + 9.0 * (ahead / 2.0).tanh();
             let kind = if warm > 2.5 { Kind::Rain } else if warm > -1.0 { Kind::Mix } else { Kind::Snow };
-            let deep = (hour as f32 / 6.0).min(6.0);
+            let deep = (hours / 6.0).min(6.0);
             let value = match field {
                 Field::Radar => wet * 62.0 - 6.0,
                 Field::Rate => (wet - 0.15).max(0.0) * 14.0,
@@ -298,7 +299,7 @@ impl Picture {
             field.code(value, field.has_kinds().then_some(kind))
         });
         let codes = codes.collect();
-        Self::new(field, run, hour, grid, codes, bearings)
+        Self::new(field, run, lead, grid, codes, bearings)
     }
 
     /// The memory it takes.
@@ -337,7 +338,7 @@ mod tests {
     #[test]
     fn a_total_is_added_up_from_its_parts_and_never_with_one_missing() {
         let part = |from, to, values: &[f32]| (AS_IS, message(small(), from, to, values));
-        let total = |parts| assemble(Field::Precipitation, RUN, 9, parts);
+        let total = |parts| assemble(Field::Precipitation, RUN, Lead::hours(9), parts);
         let whole = total(vec![part(6, 9, &[1.0, 2.0, f32::NAN, 0.0]), part(0, 3, &[10.0]), part(3, 6, &[100.0])]).unwrap();
         assert_eq!(values(&whole), [Some(111), Some(112), None, Some(110)]);
         assert!(total(vec![part(0, 9, &[5.0])]).is_ok());
@@ -350,19 +351,19 @@ mod tests {
     #[test]
     fn a_picture_of_another_time_or_grid_is_refused() {
         let good = || message(small(), 6, 6, &[20.0]);
-        assert!(assemble(Field::Temperature, RUN, 6, vec![(AS_IS, good())]).is_ok());
-        assert!(assemble(Field::Temperature, RUN, 7, vec![(AS_IS, good())]).is_err());
-        assert!(assemble(Field::Temperature, Run::new(RUN.ms - HOUR_MS), 7, vec![(AS_IS, good())]).is_err());
-        assert!(assemble(Field::Wind, RUN, 6, vec![(Part::East, good())]).is_err(), "half a wind");
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![(AS_IS, good())]).is_ok());
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(7), vec![(AS_IS, good())]).is_err());
+        assert!(assemble(Field::Temperature, Run::new(RUN.ms - HOUR_MS), Lead::hours(7), vec![(AS_IS, good())]).is_err());
+        assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::East, good())]).is_err(), "half a wind");
         let other = Message { grid: hrrr(), ..message(hrrr(), 6, 6, &[1.0]) };
-        assert!(assemble(Field::Radar, RUN, 6, vec![(AS_IS, good()), (Part::Falling(|_| Some(Kind::Rain)), other)]).is_err());
+        assert!(assemble(Field::Radar, RUN, Lead::hours(6), vec![(AS_IS, good()), (Part::Falling(|_| Some(Kind::Rain)), other)]).is_err());
     }
 
     #[test]
     fn a_rate_is_what_fell_since_the_step_before() {
         let water = |to, values: &[f32]| (AS_IS, message(small(), 0, to, values));
         let snow = |to, values: &[f32]| (Part::Snow(|v| v), message(small(), 0, to, values));
-        let rate = |parts| assemble(Field::Rate, RUN, 12, parts);
+        let rate = |parts| assemble(Field::Rate, RUN, Lead::hours(12), parts);
         let known = |picture: &Picture| -> Vec<_> { picture.codes.iter().map(|c| Field::Rate.read(*c).map(|(v, kind)| ((v * 10.0).round() as i32, kind))).collect() };
         // Rain, snow, half of each, and less than rounding can tell.
         let now = || [water(12, &[16.0, 8.0, 9.0, 5.4]), snow(12, &[1.0, 7.0, 4.0, 0.0])];
@@ -395,23 +396,23 @@ mod tests {
     fn a_share_counts_only_part_of_its_own_total() {
         let share = |from, to, values: &[f32]| (Part::Share(|v| v), message(small(), from, to, values));
         let part = |from, to, values: &[f32]| (AS_IS, message(small(), from, to, values));
-        let total = |parts| assemble(Field::Snowfall, RUN, 12, parts);
+        let total = |parts| assemble(Field::Snowfall, RUN, Lead::hours(12), parts);
         let snow = total(vec![share(6, 12, &[1.0, 0.0, 0.5, 1.0]), part(6, 12, &[20.0]), share(0, 6, &[0.0, 0.0, 1.0, 1.0]), part(0, 6, &[100.0])]).unwrap();
         assert_eq!(values(&snow), [Some(20), Some(0), Some(110), Some(120)]);
         assert!(total(vec![share(0, 6, &[1.0]), part(0, 12, &[20.0])]).is_err(), "for another period");
         assert!(total(vec![part(0, 12, &[20.0]), share(0, 12, &[1.0])]).is_err(), "nothing left to share");
         assert!(total(vec![share(0, 12, &[1.0]), share(0, 12, &[1.0]), part(0, 12, &[20.0])]).is_err());
-        assert!(assemble(Field::Temperature, RUN, 12, vec![share(12, 12, &[1.0]), part(12, 12, &[20.0])]).is_err());
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(12), vec![share(12, 12, &[1.0]), part(12, 12, &[20.0])]).is_err());
     }
 
     #[test]
     fn a_wind_may_come_as_a_speed_and_a_bearing() {
         let still = |values: &[f32]| Message { winds_follow_grid: false, ..message(small(), 6, 6, values) };
-        let wind = assemble(Field::Wind, RUN, 6, vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[0.0, 90.0, 270.0, 360.0]))]).unwrap();
+        let wind = assemble(Field::Wind, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[0.0, 90.0, 270.0, 360.0]))]).unwrap();
         assert_eq!((wind.bearings.as_slice(), values(&wind)), (&[0, 64, 192, 0][..], vec![Some(10); 4]));
-        assert!(assemble(Field::Wind, RUN, 6, vec![(AS_IS, still(&[10.0]))]).is_err(), "no bearing");
-        assert!(assemble(Field::Wind, RUN, 6, vec![(Part::Bearing, still(&[10.0]))]).is_err(), "no speed");
-        assert!(assemble(Field::Gusts, RUN, 6, vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
+        assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0]))]).is_err(), "no bearing");
+        assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::Bearing, still(&[10.0]))]).is_err(), "no speed");
+        assert!(assemble(Field::Gusts, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
     }
 
     /// Set against NOAA's own dew points for the same places, from `gfs.t06z.pgrb2.0p25.f006` of 26 December 2026.
@@ -421,7 +422,7 @@ mod tests {
         let humidity = [0.009872394, 0.0026012468, 0.010419979, 0.00012094981];
         let pressure = [102468.47, 83650.87, 71441.27, 99526.07];
         let wanted = [14.13, -7.47, 9.53, -39.87];
-        let picture = |parts| assemble(Field::DewPoint, RUN, 6, parts);
+        let picture = |parts| assemble(Field::DewPoint, RUN, Lead::hours(6), parts);
         let (humid, press) = ((Part::Humidity, message(small(), 6, 6, &humidity)), (Part::GroundPressure, message(small(), 6, 6, &pressure)));
         let dew = picture(vec![humid.clone(), press.clone()]).unwrap();
         for (code, wanted) in dew.codes.iter().zip(wanted) {
@@ -430,14 +431,14 @@ mod tests {
         }
         assert!(picture(vec![humid.clone()]).is_err() && picture(vec![press.clone()]).is_err(), "half of it");
         assert!(picture(vec![humid.clone(), press.clone(), (AS_IS, message(small(), 6, 6, &[1.0]))]).is_err());
-        assert!(assemble(Field::Temperature, RUN, 6, vec![humid, press]).is_err());
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![humid, press]).is_err());
         assert!(dew_point(f32::NAN, 1e5).is_nan() && dew_point(0.0, 1e5) < -90.0);
     }
 
     #[test]
     fn a_piece_that_cannot_be_read_spoils_the_picture() {
         let part = |from, to| Ok((AS_IS, message(small(), from, to, &[5.0])));
-        let total = |parts: Vec<Result<(Part, Message)>>| assemble_each(Field::Precipitation, RUN, 12, parts);
+        let total = |parts: Vec<Result<(Part, Message)>>| assemble_each(Field::Precipitation, RUN, Lead::hours(12), parts);
         assert!(total(vec![part(6, 12), part(0, 6)]).is_ok());
         assert!(total(vec![part(6, 12), part(0, 6), Err("damaged".into())]).is_err());
     }
@@ -447,7 +448,7 @@ mod tests {
         let falls = |kind, on: &[f32]| (kind, message(small(), 6, 6, on));
         let rain = Part::Falling(|on| (on > 0.5).then_some(Kind::Rain));
         let snow = Part::Falling(|on| (on > 0.5).then_some(Kind::Snow));
-        let picture = assemble(Field::Radar, RUN, 6, vec![(AS_IS, message(small(), 6, 6, &[30.0])), falls(rain, &[1.0, 0.0, 1.0, 0.0]), falls(snow, &[0.0, 1.0, 1.0, 0.0])]).unwrap();
+        let picture = assemble(Field::Radar, RUN, Lead::hours(6), vec![(AS_IS, message(small(), 6, 6, &[30.0])), falls(rain, &[1.0, 0.0, 1.0, 0.0]), falls(snow, &[0.0, 1.0, 1.0, 0.0])]).unwrap();
         let kinds: Vec<_> = picture.codes.iter().map(|c| Field::Radar.read(*c).unwrap().1).collect();
         assert_eq!(kinds, [Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix), None]);
     }
@@ -456,7 +457,7 @@ mod tests {
     #[test]
     fn winds_that_follow_the_grid_are_turned_to_true_north() {
         // Blowing up the grid's columns at 10 m/s, so from its south.
-        let wind = assemble(Field::Wind, RUN, 6, vec![(Part::East, message(hrrr(), 6, 6, &[0.0])), (Part::North, message(hrrr(), 6, 6, &[10.0]))]).unwrap();
+        let wind = assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::East, message(hrrr(), 6, 6, &[0.0])), (Part::North, message(hrrr(), 6, 6, &[10.0]))]).unwrap();
         for (lat, lon) in [(40.7, -74.0), (47.6, -122.3), (35.4, -97.5), (25.8, -80.2)] {
             let reading = wind.at(Point::from_lat_lon(lat, lon)).unwrap();
             let wanted = 180.0 + 38.5f64.to_radians().sin() * (lon + 97.5);
