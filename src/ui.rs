@@ -6,6 +6,7 @@ mod compare;
 mod dock;
 mod fires;
 mod forecast;
+mod hurricanes;
 mod layers;
 mod nearby;
 mod names;
@@ -24,6 +25,7 @@ mod warnings;
 
 pub use cells::cell_at;
 pub use fires::{burned_at, fire_at};
+pub use hurricanes::{cone_at, hurricane_at};
 pub use places::place_at;
 pub use scenes::SCENES;
 
@@ -168,7 +170,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn ground(s: &State, side: Side) -> El {
     let mut ground = el().key("ground").w_full().h_full().child(map(s, side)).child(section::line(s)).child(labels(s, side));
     if s.speaks(side) {
-        ground = ground.child(measure_pill(s)).child(rotation_card(s)).child(cells::card(s)).child(fires::card(s));
+        ground = ground.child(measure_pill(s)).child(rotation_card(s)).child(cells::card(s)).child(fires::card(s)).child(hurricanes::card(s));
     }
     ground.child(nearby::spot(s))
 }
@@ -183,10 +185,10 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     let stations = stations::note(s, crate::recovery::now_ms()).map(|(words, doubtful)| (words.to_owned(), doubtful));
     let line = |key: &'static str, (words, doubtful): (String, bool)| {
         let line = text(words).font(SMALL).color(if doubtful { t.amber() } else { t.soft() });
-        (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0), NOTE_H)
+        (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0).inert(), NOTE_H)
     };
-    let key = satellite::key(s).map(|key| (key, satellite::KEY_H + 6.0));
-    let notes = [cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)), streets::note(s).map(|n| line("streets", n))];
+    let key = satellite::key(s).map(|key| (key.inert(), satellite::KEY_H + 6.0));
+    let notes = [hurricanes::list(s), hurricanes::note(s).map(|n| line("hurricanes", n)), cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)), streets::note(s).map(|n| line("streets", n))];
     let ahead = forecast::map_notes(s).into_iter().zip(["forecast-warnings", "forecast-area"]).map(|(words, key)| line(key, (words, false)));
     ahead.chain(notes.into_iter().flatten()).collect()
 }
@@ -220,11 +222,11 @@ fn notes_h(s: &State) -> f32 {
 fn layer_notes(s: &State) -> El {
     let (notes, heights): (Vec<El>, Vec<f32>) = notes(s).into_iter().unzip();
     let top = above_dock(s, heights.iter().sum::<f32>() - 6.0);
-    col().key("layer-notes").absolute(MARGIN, top).frame_motion(Anim::INSTANT).inert().gap(6.0).items_start().children(notes)
+    col().key("layer-notes").absolute(MARGIN, top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes)
 }
 
 fn map(s: &State, side: Side) -> El {
-    let over_mark = s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some() || fire_at(s, at).is_some());
+    let over_mark = s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some() || fire_at(s, at).is_some() || hurricane_at(s, at).is_some());
     let cursor = match (s.measuring_cursor(), s.hovered_site) {
         _ if s.is_picking() => Cursor::Crosshair,
         (Some(cursor), _) => cursor,
@@ -310,6 +312,7 @@ fn labels(s: &State, side: Side) -> El {
     layer = layer.child(places::pins(s, &mut taken));
     layer = layer.child(forecast::marks::centers(s, side, &mut taken));
     layer = layer.child(sun::marks(s, &mut taken));
+    layer = layer.child(hurricanes::marks(s, &mut taken));
     layer = layer.child(cells::names(s, &mut taken));
     layer = layer.child(fires::names(s, &mut taken));
     let (plots, station_card) = stations::plots(s, &mut taken);

@@ -318,7 +318,8 @@ impl State {
     pub fn select(&mut self, key: &str) {
         let Some(warning) = self.warnings.list.iter().find(|w| w.key == key) else { return };
         let shape = warning.bounds().zip(warning.center());
-        (self.selected, self.cells.selected) = (Some(key.into()), None);
+        self.close_cards();
+        self.selected = Some(key.into());
         self.list_open = true;
         // Without a shape there's nowhere to go: its details open where the map is.
         let Some(((min, max), center)) = shape else { return };

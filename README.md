@@ -49,6 +49,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | A | Wildfires burning now in the US, and the ground they've burned. Click one for its size, containment and latest report. Smaller ones appear as you zoom in |
+| J | Hurricane tracks: the National Hurricane Center's forecast for each tropical storm, with where it has been, how strong it may be, the cone its centre may stay in, and coasts under a watch or warning. Click one for more, or choose it in the list to go there |
 | U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. The layers panel can add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
 | H | Road and county names, which appear as you zoom in |
 | Y | Show every layer and view in one panel |
@@ -184,6 +185,17 @@ left.
   area, and one can be weeks older than the fire's latest report, so the card dates both. If the list can't be had, the
   map says so rather than showing no fires. `gpu/fires.rs` draws the burned ground under the radar and smoke, with a thin
   outline and a flame over them, and `ui/fires.rs` has the names and the card. Fires are of now, even over a forecast.
+- `hurricanes.rs` follows the National Hurricane Center's list of the storms active in the Atlantic and the eastern and
+  central Pacific. It asks every ten minutes while the layer is on, and fetches a storm's files only when they change.
+  Advisories come every six hours, or every three with a coast under a watch or warning, and the card says when one is
+  overdue. `hurricanes/advisory.rs` reads them, and `hurricanes/shapefile.rs` opens the files they come in.
+- The cone is where a storm's centre may go, not how big the storm is, and the centre stays inside about two times in
+  three. A number on the track is the hurricane's category, S is a tropical storm, D is a depression, and a hollow mark is a
+  storm that's no longer tropical. The times are on your own clock. Over a forecast these are still the Hurricane Center's, and
+  the model may have the storm somewhere else. A track goes on past 180 degrees, but the map has
+  no land there.
+- `gpu/hurricanes.rs` draws the cones, tracks and coasts, with the cone's tint under the radar so that no echo changes
+  colour. `ui/hurricanes.rs` writes the marks, the list and the card.
 - `sun.rs` works out where the sun is on your Mac, with NOAA's solar equations. Rising and setting times are for
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
   minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
@@ -214,7 +226,7 @@ left.
 - `names.rs` holds county names and interstate shields.
 - `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
   `ui/dock.rs` along the bottom, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
-  cells, stations and wildfires share, and `ui/scenes.rs` has the made-up states that pictures start from.
+  cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it

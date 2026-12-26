@@ -270,6 +270,7 @@ impl State {
                 self.tell_national(Show::of(self.mosaics.wanted));
                 self.tend_stations();
                 self.tend_fires();
+                self.tend_hurricanes();
                 self.ask_rainfall();
             }
         } else if now_ms - *self.machine.hidden_ms.get_or_insert(now_ms) > REST_AFTER_MS && !self.machine.resting {
@@ -284,6 +285,7 @@ impl State {
             }
             self.tend_stations();
             self.tend_fires();
+            self.tend_hurricanes();
         }
         self.follow_cells(self.machine.resting);
     }

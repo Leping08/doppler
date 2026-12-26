@@ -5,6 +5,7 @@ mod clouds;
 mod fires;
 mod forecast;
 mod ground;
+mod hurricanes;
 mod sun;
 
 use std::collections::HashMap;
@@ -144,6 +145,7 @@ struct Engine {
     ruler: Option<Ruler>,
     tracks: Option<cells::Tracks>,
     fires: Option<fires::Fires>,
+    hurricanes: Option<hurricanes::Hurricanes>,
     path: Option<Path>,
     couplet: Option<Couplet>,
     ground: ground::Ground,
@@ -192,6 +194,7 @@ impl Engine {
             ruler: None,
             tracks: None,
             fires: None,
+            hurricanes: None,
             path: None,
             couplet: None,
             ground: ground::Ground::new(device),
@@ -337,6 +340,10 @@ impl Engine {
         if let Some(sun) = scene.sun {
             sun::draw(pass, &pipelines.sun, sun, scene, base);
         }
+        // Only an outline over a forecast, which may cover some of it.
+        if let Some(hurricanes) = self.hurricanes.as_ref().filter(|_| !scene.ahead) {
+            hurricanes.draw_cones(pass, &pen, ink);
+        }
         if let Some(fires) = &self.fires {
             fires.draw_ground(pass, &pen, &paint);
         }
@@ -389,6 +396,10 @@ impl Engine {
         layer(Layer::State, line(3.0, halo, border[0]));
         layer(Layer::State, line(1.1, ink, border[1]));
 
+        // Warnings go over them: those are for the next minutes, not days.
+        if let Some(hurricanes) = &self.hurricanes {
+            hurricanes.draw(pass, &pen, &paint, scene.hurricane);
+        }
         if let Some(fires) = &self.fires {
             fires.draw_marks(pass, &pen, &paint, scene.fires, scene.fire);
         }
@@ -789,6 +800,8 @@ struct Scene<'a> {
     /// How many wildfires have a mark, and the one selected.
     fires: usize,
     fire: Option<&'a str>,
+    /// The hurricane whose card is open.
+    hurricane: Option<&'a str>,
     sweep: Option<&'a Arc<Sweep>>,
     clouds: Option<&'a Arc<Picture>>,
     grid: Option<&'a Arc<Grid>>,
@@ -841,6 +854,10 @@ impl Compositor<State> for Map {
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
         engine.fires = fires::Fires::prepare(engine.fires.take(), f.device, state.layers.fires.then_some(&state.fires));
+        let hurricanes = (!state.shown_hurricanes().is_empty()).then_some(&state.hurricanes.list);
+        if !hurricanes.is_some_and(|list| engine.hurricanes.as_ref().is_some_and(|h| h.is_of(list))) {
+            engine.hurricanes = hurricanes.map(|list| hurricanes::Hurricanes::new(f.device, list));
+        }
         // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
         engine.path = state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
@@ -875,6 +892,7 @@ impl Compositor<State> for Map {
                 selected: state.selected.as_deref(),
                 fires: state.fires.marked(state.camera).len(),
                 fire: state.fires.selected.as_deref(),
+                hurricane: state.hurricanes.selected.as_deref(),
                 clouds: state.clouds(),
                 sweep: state.sweep_in(side).filter(|_| !hidden),
                 grid: grid.as_ref(),

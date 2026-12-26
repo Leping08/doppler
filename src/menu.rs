@@ -15,7 +15,7 @@ use crate::satellite::kind::Kind;
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
-        &[Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::Layer(Layer::Fires), Command::Layer(Layer::Sun), Command::Layer(Layer::SunCard), Command::Layer(Layer::SunRing), Command::Layer(Layer::Names)],
+        &[Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::Layer(Layer::Fires), Command::Layer(Layer::Hurricanes), Command::Layer(Layer::Sun), Command::Layer(Layer::SunCard), Command::Layer(Layer::SunRing), Command::Layer(Layer::Names)],
         &[
             Command::Clouds(Kind::Infrared),
             Command::Clouds(Kind::WaterVapor),

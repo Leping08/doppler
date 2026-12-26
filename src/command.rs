@@ -81,6 +81,7 @@ impl Command {
         Command::NextClouds,
         Command::Layer(Layer::Stations),
         Command::Layer(Layer::Fires),
+        Command::Layer(Layer::Hurricanes),
         Command::Layer(Layer::Sun),
         Command::Layer(Layer::SunCard),
         Command::Layer(Layer::SunRing),
@@ -309,6 +310,6 @@ mod tests {
             assert!(Command::ALL.contains(&Command::Layer(layer)));
         }
         assert_eq!(Command::for_key("+"), Some(Command::ZoomIn));
-        assert_eq!(Command::for_key("j"), None);
+        assert_eq!(Command::for_key("?"), None);
     }
 }

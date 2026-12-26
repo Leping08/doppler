@@ -148,6 +148,12 @@ impl Units {
         format!("{} {}", whole(self.wind_number(metres_per_second)), self.wind.name())
     }
 
+    /// A hurricane's wind, to the nearest five as the Hurricane Center gives it: it isn't known any better.
+    pub fn rough_wind(self, metres_per_second: f64) -> String {
+        let to = if self.wind == Wind::MetresPerSecond { 1.0 } else { 5.0 };
+        format!("{} {}", whole(self.wind_number(metres_per_second) / to) * to as i64, self.wind.name())
+    }
+
     pub fn temperature(self, celsius: f64) -> String {
         format!("{}\u{b0}", whole(self.temperature_number(celsius)))
     }

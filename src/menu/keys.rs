@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn globe_shortcuts_are_the_systems_unless_our_menus_would_take_them() {
-        for key in ['j', 'J', ';'] {
+        for key in [';', '/', '\''] {
             assert!(is_systems(key as u16), "{key}");
         }
         for key in ['n', 'N', 'c', 'B', 'e', 'q', '0', ' '] {

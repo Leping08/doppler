@@ -117,6 +117,57 @@ pub const SCENES: &[Scene] = &[
     ("cells", cells),
     ("cells-none", State::show_no_cells),
     ("cells-live", |s| s.layers.cells = true),
+    ("hurricanes", hurricanes::scene),
+    ("hurricanes-national", |s| {
+        s.show_two_hurricanes();
+        (s.national, s.camera) = (true, geo::country([1280.0, 820.0]));
+    }),
+    ("hurricanes-far", |s| {
+        s.show_two_hurricanes();
+        hurricanes::scene_chosen(s, "al132024");
+    }),
+    ("hurricanes-dateline", |s| {
+        s.show_hurricane_at_the_date_line();
+        hurricanes::scene_chosen(s, "ep152026");
+    }),
+    ("hurricanes-ending", |s| {
+        s.show_odd_hurricanes();
+        hurricanes::scene_chosen(s, "al132023");
+    }),
+    ("hurricanes-unnamed", |s| {
+        s.show_odd_hurricanes();
+        hurricanes::scene_chosen(s, "ep192026");
+    }),
+    ("hurricanes-none", State::show_no_hurricanes),
+    ("hurricanes-lost", |s| {
+        s.show_no_hurricanes();
+        s.lose_hurricanes(3);
+    }),
+    ("hurricanes-old", |s| {
+        hurricanes::scene(s);
+        s.lose_hurricanes(14);
+    }),
+    ("hurricanes-forecast", |s| {
+        forecast::scene(s, Field::Wind);
+        let camera = s.camera;
+        hurricanes::scene(s);
+        s.camera = geo::Camera { center: s.camera.center, ..camera };
+    }),
+    ("hurricanes-clouds", |s| {
+        crate::satellite::example(s);
+        hurricanes::scene(s);
+    }),
+    ("hurricanes-smoke", |s| {
+        fires::scene_smoke(s);
+        hurricanes::scene_wide(s);
+    }),
+    ("hurricanes-crowded", |s| {
+        crate::satellite::example(s);
+        fires::scene_national(s);
+        (s.layers.stations, s.layers.cells) = (true, true);
+        hurricanes::scene_wide(s);
+    }),
+    ("hurricanes-live", |s| s.layers.hurricanes = true),
     ("section", section::scene),
     ("section-light", |s| {
         section::scene(s);
