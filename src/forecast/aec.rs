@@ -44,7 +44,7 @@ pub fn unpack(data: &[u8], bits: u8, flags: u8, block: u8, interval: u16, count:
     let mut reader = Reader { data, at: 0 };
     let coding = Coding { bits: bits as u32, name_bits, block: block as usize, most: u32::MAX >> (32 - bits), steps: flags & STEPS != 0 };
     let size = block as usize * interval as usize;
-    let mut numbers = Vec::new();
+    let mut numbers = Vec::with_capacity(count.next_multiple_of(block as usize));
     while numbers.len() < count {
         let start = numbers.len();
         while numbers.len() - start < size && numbers.len() < count {

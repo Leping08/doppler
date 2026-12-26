@@ -177,6 +177,7 @@ left.
 - `location.rs` asks macOS where you are, only when you choose to go there.
 - `command.rs` lists everything you can do, with its name and key, and `menu.rs` builds the menu bar from
   it.
+- `memory.rs` hands large blocks of memory back to macOS as soon as they're done with, which macOS doesn't do itself.
 - `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement. `files.rs` saves
   both your settings and your places without losing a file it couldn't read.
 - `names.rs` holds county names and interstate shields.

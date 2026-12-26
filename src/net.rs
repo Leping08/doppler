@@ -118,7 +118,7 @@ impl Client {
             return Err("the server didn't send the part asked for".into());
         }
         let mut body = answer.body_mut().with_config().limit(most + 1).reader();
-        let (mut bytes, mut chunk) = (Vec::new(), vec![0; 64 << 10]);
+        let (mut bytes, mut chunk) = (Vec::with_capacity(to.map_or(0, |to| (to - from) as usize)), vec![0; 64 << 10]);
         while wanted() {
             match body.read(&mut chunk)? {
                 0 if to.is_some_and(|to| bytes.len() as u64 != to - from) => return Err("a part of a file that was cut off".into()),

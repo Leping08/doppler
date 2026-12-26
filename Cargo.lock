@@ -181,6 +181,7 @@ dependencies = [
  "earcutr",
  "flate2",
  "jiff",
+ "libc",
  "nexrad-data",
  "nexrad-decode",
  "objc2",

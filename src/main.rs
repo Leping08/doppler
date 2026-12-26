@@ -17,6 +17,8 @@ mod gpu;
 mod layers;
 mod level3;
 mod location;
+#[cfg(target_os = "macos")]
+mod memory;
 mod menu;
 mod mosaic;
 mod names;
@@ -1504,6 +1506,10 @@ fn start_feeds(app: AppHandle<State>) {
         s.ask();
     });
 }
+
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static MEMORY: memory::Memory = memory::Memory;
 
 fn main() {
     let spec = AppSpec {
