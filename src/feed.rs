@@ -11,8 +11,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use crate::geo::{Kind, Site};
-use crate::net::{Client, Result};
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::net::Result;
+use crate::recovery::{Connection, Woke, now_ms};
 use crate::sweep::{Builder, Scan, same_tilt};
 
 const BUCKET: &str = "https://unidata-nexrad-level2-chunks.s3.amazonaws.com";
@@ -132,35 +132,26 @@ fn history(ask: Ask) -> Box<dyn Follow> {
 fn drive(asks: &Receiver<Ask>, publish: &Publish, begin: fn(Ask) -> Box<dyn Follow>) {
     let Ok(ask) = asks.recv() else { return };
     let (mut feed, mut site) = (begin(ask), ask.site);
-    let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
+    let mut connection = Connection::new();
     loop {
-        let next = feed.step(&Bucket { get: &|url| client.bytes(url), site }, publish);
+        let next = feed.step(&Bucket { get: &|url| connection.client.bytes(url), site }, publish);
         let pause = next.unwrap_or_else(|error| {
             eprintln!("{}: {error}", site.id);
             publish(site, feed.failed());
             feed.recheck();
-            failures += 1;
-            Some(retry_after(failures))
+            Some(connection.failed())
         });
         // With more to do at once, it hasn't yet got through what failed.
         if feed.caught_up() {
-            failures = 0;
+            connection.worked();
         }
-        let woke = match pause {
-            Some(time) => wait(asks, &mut watch, time),
-            None => asks.recv().map_or(Woke::Quit, Woke::Asked),
-        };
-        match woke {
+        match connection.wait(asks, pause) {
             Woke::Due => {}
-            Woke::Slept => {
-                feed.recheck();
-                // Connections opened before the sleep are dead, but would look young.
-                (client, failures) = (Client::new(), 0);
-            }
-            Woke::Asked(ask) => {
-                for ask in std::iter::once(ask).chain(asks.try_iter()) {
+            Woke::Slept => feed.recheck(),
+            Woke::Asked(asked) => {
+                for ask in asked {
                     if ask.want == Want::Newest {
-                        client = Client::new();
+                        connection.reconnect();
                     }
                     if std::ptr::eq(ask.site, site) {
                         feed.hear(ask);
@@ -168,7 +159,6 @@ fn drive(asks: &Receiver<Ask>, publish: &Publish, begin: fn(Ask) -> Box<dyn Foll
                         (feed, site) = (begin(ask), ask.site);
                     }
                 }
-                failures = 0;
             }
             Woke::Quit => return,
         }

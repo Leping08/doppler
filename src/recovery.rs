@@ -110,9 +110,14 @@ impl Connection {
         (self.client, self.failures) = (Client::new(), 0);
     }
 
-    /// Waits as [`wait`] does, then takes every ask at hand. It has already reconnected if the Mac slept.
-    pub fn wait<T>(&mut self, asks: &Receiver<T>, time: Duration) -> Woke<Vec<T>> {
-        match wait(asks, &mut self.watch, time) {
+    /// Waits as [`wait`] does, or with no time until there's an ask, then takes every ask at hand. It has already
+    /// reconnected if the Mac slept.
+    pub fn wait<T>(&mut self, asks: &Receiver<T>, time: impl Into<Option<Duration>>) -> Woke<Vec<T>> {
+        let woke = match time.into() {
+            Some(time) => wait(asks, &mut self.watch, time),
+            None => asks.recv().map_or(Woke::Quit, Woke::Asked),
+        };
+        match woke {
             Woke::Asked(ask) => {
                 self.failures = 0;
                 Woke::Asked(std::iter::once(ask).chain(asks.try_iter()).collect())
