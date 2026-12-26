@@ -866,7 +866,7 @@ impl Compositor<State> for Map {
                 product,
                 unfold: state.unfold,
                 motion: state.motion_removed(product),
-                here: state.here,
+                here: state.location.at,
                 opacity: state.radar_opacity() * (1.0 - fade),
                 smooth: state.smooth,
                 theme: state.theme,

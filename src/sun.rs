@@ -477,7 +477,7 @@ mod tests {
         (s.layers.sun, s.size) = (true, [1280.0, 820.0]);
         s.camera = Camera::around(point(OKLAHOMA_CITY), 90_000.0, s.size);
         assert!(s.sun_spot().unwrap().middle);
-        s.here = Some(Point::from_lat_lon(35.9, -97.0));
+        s.location.at = Some(Point::from_lat_lon(35.9, -97.0));
         assert_eq!(s.sun_spot().unwrap().name, "Your location");
         s.places = vec![crate::places::Place::new("Work", Point::from_lat_lon(35.5, -97.5)), crate::places::Place::new("Away", point(ANCHORAGE))];
         assert_eq!(s.sun_spot().unwrap().name, "Work");

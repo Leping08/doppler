@@ -42,7 +42,7 @@ pub const SCENES: &[Scene] = &[
         s.size = [1280.0, 820.0];
         s.camera = geo::Camera::around(s.site.at, 80_000.0, s.size);
     }),
-    ("here", |s| s.here = Some(geo::Point::from_lat_lon(36.53, -87.36))),
+    ("here", |s| s.location.at = Some(geo::Point::from_lat_lon(36.53, -87.36))),
     ("national", |s| (s.national, s.camera) = (true, geo::country(s.size))),
     ("light", |s| s.theme = Theme::Light),
     // Look at these two with `--window settings`.

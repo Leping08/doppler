@@ -57,7 +57,7 @@ use command::Command;
 use compare::Side;
 use geo::{Camera, Flight, Point, SITES, Site};
 use layers::{Layer, Layers};
-use location::Locator;
+use location::{Location, Locator};
 use mosaic::Mosaic;
 use notify::{Notifier, Permission, Told};
 use palette::{Moment, Product};
@@ -249,14 +249,7 @@ pub struct State {
     told: Vec<Told>,
     /// The warning a clicked alert is about, until it can be opened.
     clicked: Option<String>,
-    pub here: Option<Point>,
-    /// The zones `here` lies in, once they've been looked up.
-    here_zones: Vec<String>,
-    /// The Weather Service says it doesn't cover `here`.
-    here_outside: bool,
-    /// When `here` was found, in Unix milliseconds.
-    here_ms: i64,
-    pub locating: bool,
+    pub location: Location,
     /// Something to tell the user, and when to stop.
     notice: Option<(&'static str, f64)>,
 
@@ -265,7 +258,6 @@ pub struct State {
     national_feed: Option<Sender<mosaic::Show>>,
     warnings_feed: Option<Sender<()>>,
     machine: Machine,
-    locator: Option<Locator>,
     notifier: Option<Notifier>,
     zone_finder: Option<zones::Finder>,
     menu: Option<menu::MenuBar>,
@@ -371,11 +363,7 @@ impl State {
             permission: None,
             told: Vec::new(),
             clicked: None,
-            here: None,
-            here_zones: Vec::new(),
-            here_outside: false,
-            here_ms: 0,
-            locating: false,
+            location: Location::default(),
             // The clock starts at nought.
             notice: kept.unreadable.then_some(("Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones", NOTICE_SECONDS)),
             kept,
@@ -384,7 +372,6 @@ impl State {
             national_feed: None,
             warnings_feed: None,
             machine: Machine::new(),
-            locator: None,
             notifier: None,
             zone_finder: None,
             menu: None,
@@ -662,61 +649,11 @@ impl State {
         self.storm_motion().filter(|_| product == Product::StormRelative).map_or([0.0; 2], Motion::velocity)
     }
 
-    // ---- where the user is
-
-    /// Goes to where the user was last found, if they have been, and asks again: they may have moved.
-    pub fn locate(&mut self) {
-        if self.here.is_some() {
-            self.go_here();
-        }
-        if let Some(locator) = &self.locator {
-            self.locating = true;
-            locator.request();
-        }
-    }
-
-    fn hear_location(&mut self, found: Result<Point, &'static str>) {
-        if !std::mem::take(&mut self.locating) {
-            return;
-        }
-        match found {
-            Ok(here) => {
-                const MOVED_M: f64 = 1000.0;
-                self.here_ms = recovery::now_ms();
-                if self.here.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M) {
-                    (self.here, self.here_zones, self.here_outside) = (Some(here), Vec::new(), false);
-                    self.find_zones();
-                    self.go_here();
-                }
-            }
-            Err(why) => self.say(why),
-        }
-    }
-
-    /// Drops a location found a while before the Mac slept: a laptop may have travelled since.
-    pub fn doubt_here(&mut self, now_ms: i64) {
-        const KEEP_MS: i64 = 3600 * 1000;
-        if now_ms - self.here_ms > KEEP_MS {
-            self.here = None;
-        }
-    }
-
-    fn go_here(&mut self) {
-        let Some(here) = self.here else { return };
-        let site = self.radar_over(here);
-        if geo::distance_bearing(site.at, here).0 > geo::RANGE_M {
-            self.say("No radar here covers your location");
-            return;
-        }
-        (self.picker, self.selected) = (None, None);
-        self.follow(site);
-        self.fly(Camera::around(here, 90_000.0, self.size));
-    }
+    // ---- the places they care about
 
     /// Everywhere the user cares about: their saved places, then where they are, if it's known.
     pub fn watched(&self) -> Vec<Place> {
-        let here = self.here.map(|at| Place { zones: self.here_zones.clone(), outside: self.here_outside, ..Place::new("Your location", at) });
-        self.places.iter().cloned().chain(here).collect()
+        self.places.iter().cloned().chain(self.location.place()).collect()
     }
 
     /// Keeps the saved places for the next launch.
@@ -760,10 +697,7 @@ impl State {
             finder.heard(at, found.as_deref(), Instant::now());
         }
         let Some(found) = found else { return };
-        if self.here.is_some_and(|here| zones::coordinates(here) == at) {
-            self.here_zones.clone_from(&found);
-            self.here_outside = found.is_empty();
-        }
+        self.location.hear_zones(at, &found);
         let mut changed = false;
         for place in self.places.iter_mut().filter(|p| p.zones.is_empty() && zones::coordinates(p.at()) == at) {
             place.zones.clone_from(&found);
@@ -990,7 +924,7 @@ impl State {
 
     /// The ground at a point on the map, or the radar or user's location it's close to.
     fn snap(&self, at: [f32; 2]) -> Point {
-        let here = self.here.filter(|&p| self.away(p, at) < 10.0);
+        let here = self.location.at.filter(|&p| self.away(p, at) < 10.0);
         here.or_else(|| self.site_at(at).map(|s| s.at)).unwrap_or_else(|| self.camera.unproject(at, self.size))
     }
 
@@ -1105,7 +1039,7 @@ impl State {
         let snapped = self.snap(at);
         if self.is_picking() {
             // Never a radar's dot: a place saved miles off would be watched in the wrong spot.
-            self.name_place(self.here.filter(|&p| self.away(p, at) < 10.0).unwrap_or(ground));
+            self.name_place(self.location.at.filter(|&p| self.away(p, at) < 10.0).unwrap_or(ground));
         } else if self.metering().is_some() {
             self.rotation = Some(Meter::at(ground));
         } else if let Some(m) = self.ruling_mut() {
@@ -1491,7 +1425,7 @@ fn start_feeds(app: AppHandle<State>) {
     let permitted = app.clone();
     let own = app.clone();
     app.update(move |s, _| {
-        s.locator = Some(Locator::new(move |found| located.update(move |s, _| s.hear_location(found))));
+        s.location.locator = Some(Locator::new(move |found| located.update(move |s, _| s.hear_location(found))));
         // A snapshot shows the permission its scene sets, and never posts.
         s.notifier = (!rune::is_headless()).then(|| Notifier::new(move |p| permitted.update(move |s, _| s.hear_permission(p))));
         s.check_alerts();
@@ -1562,23 +1496,6 @@ mod tests {
         s.click([x + 9.0, y], 1);
         let Some(Editing::Naming { at, .. }) = &s.editing else { panic!("no name asked for") };
         assert!(geo::distance_bearing(ground, *at).0 < 100.0);
-    }
-
-    #[test]
-    fn a_new_location_replaces_the_old_one_and_an_old_one_is_dropped_after_sleep() {
-        let mut s = State::new();
-        s.size = [1280.0, 820.0];
-        let (norman, tulsa) = (Point::from_lat_lon(35.22, -97.44), Point::from_lat_lon(36.15, -95.99));
-        for at in [norman, tulsa] {
-            s.locating = true;
-            s.hear_location(Ok(at));
-            assert_eq!(s.here, Some(at));
-        }
-        let found = s.here_ms;
-        s.doubt_here(found + 60_000);
-        assert!(s.here.is_some());
-        s.doubt_here(found + 2 * 3600 * 1000);
-        assert!(s.here.is_none());
     }
 
     #[test]
@@ -1860,7 +1777,7 @@ mod tests {
     fn zones_found_reach_every_place_there_and_no_other() {
         let mut s = State::new();
         let (home, away) = (Point::from_lat_lon(31.45, -82.885), Point::from_lat_lon(35.4676, -97.5164));
-        s.here = Some(home);
+        s.location.at = Some(home);
         s.places = vec![Place::new("Home", home), Place::new("Away", away)];
         s.hear_zones("31.4500,-82.8850", None);
         assert!(s.watched().iter().all(|p| p.zones.is_empty()), "a failure leaves them unknown");

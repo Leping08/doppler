@@ -115,7 +115,7 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
     }
     let mut add = row().w_full().px(10.0).pb(10.0).gap(6.0).flex_wrap();
     add = add.child(action(t, "pick-place", if s.is_picking() { "Cancel" } else { "Add from the map" }, State::pick_place));
-    if let Some(here) = s.here {
+    if let Some(here) = s.location.at {
         add = add.child(action(t, "add-here", "Add your location", move |s| s.name_place(here)));
     }
     let content = col().child(list).child(add).child(rule(t)).child(alert_note(s));
@@ -281,7 +281,7 @@ pub fn scene(s: &mut State) {
     };
     let places = [("Home", 48_000.0, 275.0), ("Lake house", 120_000.0, 140.0), ("Grandma and Grandpa\u{2019}s house", 95_000.0, 35.0)];
     s.places = places.map(|(name, metres, bearing)| Place { zones: vec!["OKC109".into()], ..Place::new(name, at(metres, bearing)) }).to_vec();
-    s.here = Some(at(60_000.0, 200.0));
+    s.location.at = Some(at(60_000.0, 200.0));
     (s.warnings, s.warnings_link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
     (s.places_open, s.permission) = (true, Some(notify::Permission::Allowed));
     s.name_place(at(60_000.0, 200.0));

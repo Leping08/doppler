@@ -576,9 +576,9 @@ fn site_button(s: &State) -> El {
 
 fn locate_button(s: &State) -> El {
     let t = s.theme;
-    let color = if s.here.is_some() { t.accent() } else { t.ink() };
-    let arrow = Shape::new().fill(vec![[12.7, 1.3], [8.1, 12.9], [6.5, 7.5], [1.1, 5.9]], if s.locating { t.soft() } else { color });
-    round_button(t, "locate", if s.locating { "Finding your location" } else { "Go to my location" }, arrow, |s, _| s.locate())
+    let color = if s.location.at.is_some() { t.accent() } else { t.ink() };
+    let arrow = Shape::new().fill(vec![[12.7, 1.3], [8.1, 12.9], [6.5, 7.5], [1.1, 5.9]], if s.location.asking { t.soft() } else { color });
+    round_button(t, "locate", if s.location.asking { "Finding your location" } else { "Go to my location" }, arrow, |s, _| s.locate())
 }
 
 /// A globe: out to the whole country, and back.
