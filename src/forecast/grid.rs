@@ -104,6 +104,23 @@ impl Grid {
         inside.then_some([col, row])
     }
 
+    /// The place at a column and row, which needn't be whole.
+    pub fn at(&self, col: f64, row: f64) -> Point {
+        match self.shape {
+            Shape::LatLon { lat, lon, lat_step, lon_step, .. } => Point::from_lat_lon(lat + row * lat_step, turn(lon + col * lon_step)),
+            Shape::Lambert { cone, up_lon, reach, pole } => {
+                let (across, down) = ((col - pole[0]) / reach[0], (pole[1] - row) / reach[1]);
+                let lat = 90.0 - 2.0 * across.hypot(down).powf(1.0 / cone).atan().to_degrees();
+                Point::from_lat_lon(lat, turn(up_lon + across.atan2(down).to_degrees() / cone))
+            }
+        }
+    }
+
+    /// The last column meets the first.
+    pub fn wraps(&self) -> bool {
+        matches!(self.shape, Shape::LatLon { wraps: true, .. })
+    }
+
     /// The index of the cell a place lies in.
     pub fn cell(&self, at: Point) -> Option<usize> {
         let [col, row] = self.place(at)?.map(|n| n.round() as usize);
@@ -188,6 +205,17 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_and_its_place_lead_to_each_other() {
+        let world = Grid::lat_lon(1440, 721, [90.0, 180.0], [-90.0, 179.75], false).unwrap();
+        for grid in [hrrr(), world] {
+            for (col, row) in [(3.0, 5.0), (700.25, 300.5), (1400.0, 700.0)] {
+                let [x, y] = grid.place(grid.at(col, row)).unwrap();
+                assert!((x - col).abs() < 1e-6 && (y - row).abs() < 1e-6, "{col},{row} came back as {x},{y}");
+            }
+        }
+    }
+
+    #[test]
     fn grids_that_make_no_sense_are_refused() {
         assert!(Grid::lat_lon(10, 10, [95.0, 0.0], [20.0, 9.0], false).is_err());
         assert!(Grid::lat_lon(10, 10, [20.0, 0.0], [20.0, 9.0], false).is_err());
@@ -199,14 +227,8 @@ mod tests {
     #[test]
     fn the_grids_columns_lean_as_its_cells_do() {
         let grid = hrrr();
-        let Shape::Lambert { cone, up_lon, reach, pole } = grid.shape else { unreachable!() };
-        let on_globe = |col: f64, row: f64| {
-            let (x, y) = ((col - pole[0]) / reach[0], (pole[1] - row) / reach[1]);
-            let lat = 90.0 - 2.0 * x.hypot(y).powf(1.0 / cone).atan().to_degrees();
-            Point::from_lat_lon(lat, turn(up_lon + x.atan2(y).to_degrees() / cone))
-        };
         for (col, row) in [(0, 0), (1798, 1058), (899, 529), (1500, 200)] {
-            let (here, above) = (on_globe(col as f64, row as f64), on_globe(col as f64, row as f64 + 0.01));
+            let (here, above) = (grid.at(col as f64, row as f64), grid.at(col as f64, row as f64 + 0.01));
             let bearing = crate::geo::distance_bearing(here, above).1;
             assert!(turn(bearing - grid.lean(col, row)).abs() < 0.05, "{col},{row} leans {} rather than {bearing}", grid.lean(col, row));
         }

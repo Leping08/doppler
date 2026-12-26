@@ -73,7 +73,7 @@ const VALUE_BITS: u16 = (1 << KIND_SHIFT) - 1;
 /// Steps between the least value and the most.
 const STEPS: f32 = (VALUE_BITS - 1) as f32;
 /// Colours in a row of [`Field::table`]. There's a row for no kind, then one for each.
-pub const COLORS: usize = 1024;
+pub const COLORS: usize = 4096;
 
 impl Field {
     pub const ALL: [Field; 11] = [
@@ -200,70 +200,102 @@ impl Field {
 
     // ---- colours
 
-    /// The same in dark and light, as the radar's are.
+    /// The same in dark and light, as the radar's are. A test holds them to steps that can be told apart, with common kinds
+    /// of colour blindness too.
     fn stops(self) -> &'static [Stop] {
         match self {
             // The radar's own, rain's depths and snow's are elsewhere.
             Field::Radar | Field::Rate | Field::Precipitation | Field::Snowfall => &[],
-            // Freezing falls where blue meets green.
+            // The palest blue meets a dark teal at freezing. Lightness runs up to it, up again to mild and down through heat,
+            // so that a couple of degrees show anywhere, and without telling red from green.
             Field::Temperature => &[
-                (-45.0, [236, 214, 246, 225]),
-                (-34.0, [178, 128, 214, 225]),
-                (-23.0, [104, 78, 184, 225]),
-                (-12.0, [54, 96, 200, 225]),
-                (-4.0, [70, 156, 226, 225]),
-                (-0.2, [168, 216, 240, 225]),
-                (0.2, [96, 178, 152, 225]),
-                (8.0, [82, 164, 92, 225]),
-                (16.0, [178, 200, 84, 225]),
-                (22.0, [244, 214, 92, 225]),
-                (28.0, [240, 156, 60, 225]),
-                (34.0, [218, 78, 48, 225]),
-                (40.0, [150, 28, 52, 225]),
-                (47.0, [92, 18, 66, 225]),
+                (-51.1, [255, 232, 224, 240]),
+                (-43.3, [222, 148, 147, 240]),
+                (-37.2, [152, 33, 88, 240]),
+                (-31.7, [215, 163, 213, 240]),
+                (-25.0, [133, 54, 146, 240]),
+                (-19.4, [53, 22, 102, 240]),
+                (-13.3, [40, 74, 178, 240]),
+                (-6.7, [53, 157, 228, 240]),
+                (0.0, [194, 242, 248, 240]),
+                (0.0, [0, 71, 78, 240]),
+                (3.9, [0, 127, 108, 240]),
+                (8.6, [81, 179, 107, 240]),
+                (13.3, [180, 218, 131, 240]),
+                (16.9, [244, 244, 165, 240]),
+                (20.0, [255, 206, 39, 240]),
+                (24.4, [238, 123, 0, 240]),
+                (30.0, [193, 42, 22, 240]),
+                (35.6, [123, 5, 25, 240]),
+                (40.6, [60, 8, 26, 240]),
+                (45.6, [145, 27, 106, 240]),
+                (51.7, [220, 170, 222, 240]),
             ],
-            // Brown is dry, and green to violet is humid.
+            // Brown is dry, and teal to violet is humid.
             Field::DewPoint => &[
-                (-30.0, [78, 56, 44, 225]),
-                (-12.0, [136, 104, 76, 225]),
-                (0.0, [192, 170, 138, 225]),
-                (8.0, [214, 214, 184, 225]),
-                (12.0, [148, 196, 140, 225]),
-                (16.0, [74, 158, 92, 225]),
-                (20.0, [30, 126, 110, 225]),
-                (24.0, [38, 92, 168, 225]),
-                (28.0, [118, 66, 176, 225]),
+                (-40.0, [34, 17, 11, 240]),
+                (-28.9, [87, 51, 32, 240]),
+                (-17.8, [152, 100, 56, 240]),
+                (-8.9, [206, 162, 106, 240]),
+                (-1.7, [245, 236, 198, 240]),
+                (3.3, [131, 204, 181, 240]),
+                (7.8, [48, 157, 139, 240]),
+                (12.2, [0, 103, 99, 240]),
+                (15.6, [0, 63, 79, 240]),
+                (18.3, [0, 124, 171, 240]),
+                (21.1, [130, 193, 226, 240]),
+                (23.9, [93, 105, 203, 240]),
+                (26.7, [78, 21, 134, 240]),
+                (30.0, [203, 90, 183, 240]),
             ],
+            // Calm is dark, and it brightens to a strong wind before it turns to orange, red and violet.
             Field::Wind | Field::Gusts => &[
-                (0.0, [92, 108, 132, 40]),
-                (3.0, [96, 126, 164, 110]),
-                (7.0, [76, 140, 204, 205]),
-                (11.0, [54, 168, 172, 225]),
-                (15.0, [104, 188, 98, 225]),
-                (20.0, [240, 208, 84, 225]),
-                (26.0, [238, 138, 54, 225]),
-                (33.0, [208, 50, 54, 225]),
-                (45.0, [178, 52, 150, 225]),
-                (60.0, [246, 214, 246, 225]),
+                (0.0, [31, 33, 43, 240]),
+                (2.0, [51, 54, 107, 240]),
+                (4.0, [48, 87, 163, 240]),
+                (6.0, [39, 133, 189, 240]),
+                (8.0, [44, 178, 191, 240]),
+                (10.5, [115, 222, 164, 240]),
+                (13.5, [246, 245, 147, 240]),
+                (17.0, [255, 195, 26, 240]),
+                (21.0, [236, 111, 0, 240]),
+                (26.0, [186, 31, 28, 240]),
+                (33.0, [107, 0, 33, 240]),
+                (40.0, [176, 27, 142, 240]),
+                (50.0, [232, 162, 229, 240]),
+                (60.0, [253, 235, 253, 240]),
             ],
+            // Lows are blue to violet and highs gold to dark red, darker the further they are from the usual.
             Field::Pressure => &[
-                (960.0, [92, 48, 150, 190]),
-                (985.0, [78, 92, 190, 170]),
-                (1000.0, [86, 148, 206, 140]),
-                (1013.0, [150, 172, 180, 90]),
-                (1025.0, [222, 172, 104, 140]),
-                (1040.0, [206, 110, 66, 170]),
-                (1055.0, [150, 48, 48, 190]),
+                (940.0, [237, 175, 203, 240]),
+                (955.0, [173, 61, 154, 240]),
+                (971.0, [66, 16, 103, 240]),
+                (982.0, [59, 51, 168, 240]),
+                (992.0, [32, 104, 203, 240]),
+                (1001.0, [78, 156, 218, 240]),
+                (1008.0, [149, 205, 233, 240]),
+                (1013.0, [230, 243, 232, 240]),
+                (1017.0, [240, 219, 132, 240]),
+                (1022.0, [231, 162, 38, 240]),
+                (1027.0, [201, 104, 17, 240]),
+                (1033.0, [153, 52, 30, 240]),
+                (1040.0, [101, 13, 26, 240]),
+                (1050.0, [43, 7, 18, 240]),
+                (1065.0, [149, 64, 116, 240]),
             ],
             Field::Cape => &[
-                (100.0, [96, 150, 170, 0]),
-                (250.0, [96, 160, 170, 120]),
-                (1000.0, [122, 186, 108, 215]),
-                (2000.0, [244, 210, 84, 225]),
-                (3000.0, [238, 136, 52, 225]),
-                (4000.0, [208, 50, 54, 225]),
-                (5500.0, [184, 56, 158, 225]),
-                (7500.0, [244, 206, 244, 225]),
+                (50.0, [47, 47, 106, 0]),
+                (200.0, [52, 66, 152, 190]),
+                (450.0, [42, 117, 186, 240]),
+                (750.0, [43, 165, 194, 240]),
+                (1150.0, [107, 219, 164, 240]),
+                (1700.0, [246, 245, 147, 240]),
+                (2400.0, [254, 191, 18, 240]),
+                (3200.0, [234, 106, 9, 240]),
+                (4000.0, [186, 31, 28, 240]),
+                (5000.0, [103, 2, 35, 240]),
+                (6200.0, [179, 32, 145, 240]),
+                (7500.0, [232, 173, 229, 240]),
             ],
             Field::Helicity => &[
                 (10.0, [92, 120, 160, 0]),
@@ -452,10 +484,19 @@ fn blend(stops: &[Stop], value: f32) -> [u8; 4] {
     std::array::from_fn(|i| (a[i] as f32 + (b[i] as f32 - a[i] as f32) * t).round() as u8)
 }
 
+/// The colour of a depth's band, which leans toward the next one's as the depth nears it. A small step is left between them,
+/// so that the edge of each still shows.
 fn band(bands: &[(f64, [u8; 4])], mm: f32) -> [u8; 4] {
+    const LEAN: f64 = 0.78;
+    let inches = mm as f64 / MM_PER_INCH;
     match bands.partition_point(|b| b.0 * MM_PER_INCH <= mm as f64) {
         0 => [0; 4],
-        n => bands[n - 1].1,
+        n => {
+            let (from, a) = bands[n - 1];
+            let Some((to, b)) = bands.get(n) else { return a };
+            let t = ((inches - from) / (to - from)).clamp(0.0, 1.0) * LEAN;
+            std::array::from_fn(|i| (a[i] as f64 + (b[i] as f64 - a[i] as f64) * t).round() as u8)
+        }
     }
 }
 
@@ -536,5 +577,68 @@ mod tests {
         let i = ((45.0f32 + 10.0) / 95.0 * (COLORS - 1) as f32).round() as usize;
         let close = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3);
         assert!(close(table[i], Field::Radar.color(45.0, None)) && close(table[2 * COLORS + i], Field::Radar.color(45.0, Some(Kind::Snow))));
+    }
+
+    /// Lightness, and how green to red and blue to yellow a colour is, on a scale where equal steps look equal: Oklab.
+    fn looks([r, g, b]: [f64; 3]) -> [f64; 3] {
+        let l = (0.412_221 * r + 0.536_333 * g + 0.051_446 * b).cbrt();
+        let m = (0.211_903 * r + 0.680_700 * g + 0.107_397 * b).cbrt();
+        let s = (0.088_302 * r + 0.281_719 * g + 0.629_979 * b).cbrt();
+        [0.210_454 * l + 0.793_618 * m - 0.004_072 * s, 1.977_998 * l - 2.428_592 * m + 0.450_594 * s, 0.025_904 * l + 0.782_772 * m - 0.808_676 * s]
+    }
+
+    #[test]
+    fn small_changes_show_whatever_colours_the_eye_can_tell_apart() {
+        // As everyone else sees them, then without green cones and without red ones, by Machado's figures.
+        const EYES: [[[f64; 3]; 3]; 3] = [
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[0.367_322, 0.860_646, -0.227_968], [0.280_085, 0.672_501, 0.047_413], [-0.011_820, 0.042_940, 0.968_881]],
+            [[0.152_286, 1.052_583, -0.204_868], [0.114_503, 0.786_281, 0.099_216], [-0.003_882, -0.048_116, 1.051_998]],
+        ];
+        // Each field's everyday values, and a change that should show: 2.5 degrees Fahrenheit, 2 hPa, or 3 mph.
+        let fields = [
+            (Field::Temperature, -30.0, 42.0, 1.39),
+            (Field::DewPoint, -30.0, 27.0, 1.39),
+            (Field::Wind, 0.0, 45.0, 1.35),
+            (Field::Pressure, 972.0, 1050.0, 2.0),
+            (Field::Cape, 400.0, 4500.0, 200.0),
+        ];
+        for (field, from, to, change) in fields {
+            for (eye, cones) in EYES.iter().enumerate() {
+                let seen = |value: f32| {
+                    let linear = [0, 1, 2].map(|i| (field.color(value, None)[i] as f64 / 255.0).powf(2.2));
+                    looks(cones.map(|row| (0..3).map(|i| row[i] * linear[i]).sum::<f64>().max(0.0)))
+                };
+                let count = ((to - from) / change * 4.0) as usize;
+                let steps: Vec<f64> = (0..count).map(|i| from + i as f32 * change / 4.0).map(|value| {
+                    let (a, b) = (seen(value), seen(value + change));
+                    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
+                }).collect();
+                // About 0.02 can just be told apart. Where lightness turns round, some eyes have less to go by.
+                let plain = steps.iter().filter(|step| **step >= 0.02).count() as f64 / count as f64;
+                let least = steps.iter().copied().fold(f64::MAX, f64::min);
+                assert!(plain > 0.9 && (eye > 0 || least > 0.008), "{field:?} for eye {eye}: {plain:.2} of steps show, the least by {least:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn freezing_is_a_clear_break() {
+        let [below, above] = [-0.05, 0.05].map(|c| Field::Temperature.color(c, None));
+        assert!(below[..3].iter().zip(&above[..3]).all(|(a, b)| a.abs_diff(*b) > 150), "{below:?} {above:?}");
+        // The table has it within a tenth of a degree.
+        let table = Field::Temperature.table();
+        let at = |c: f32| table[((c + 90.0) / 155.0 * (COLORS - 1) as f32).round() as usize];
+        assert_eq!((at(-0.1)[0] > 180, at(0.1)[0] < 10), (true, true));
+    }
+
+    #[test]
+    fn depths_shade_toward_the_next_band_and_keep_its_edge() {
+        let color = |inches: f64| Field::Precipitation.color((inches * MM_PER_INCH) as f32 + 1e-4, None);
+        assert_eq!(color(1.0), BANDS[4].1, "each band starts at the colour in the legend");
+        assert!(color(0.25) != color(0.35) && color(0.35) != color(0.48));
+        let edge: u32 = color(0.499).iter().zip(color(0.501)).map(|(a, b)| a.abs_diff(b) as u32).sum();
+        assert!(edge > 10, "{edge}");
+        assert_eq!(color(40.0), BANDS[12].1);
     }
 }

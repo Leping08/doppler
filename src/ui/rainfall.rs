@@ -113,7 +113,7 @@ fn close(t: Theme) -> El {
 /// Each band's colour and where it starts, with a mark at the pointer's.
 fn scale(s: &State, total: Option<&Total>) -> El {
     let unit = s.units.rain(MM_PER_INCH).split(' ').next_back().unwrap_or_default().to_owned();
-    let depths: Vec<_> = BANDS.iter().map(|(inches, color)| (s.units.rain(inches * MM_PER_INCH), *color)).collect();
+    let depths: Vec<_> = BANDS.iter().map(|(inches, color)| (s.units.rain(inches * MM_PER_INCH), vec![*color])).collect();
     let marked = s.pointer.zip(total).and_then(|(at, total)| match total.at(s.camera.unproject(at, s.size)) {
         // Less than the first band is at its start.
         Reading::Rain(mm) => Some(band(mm).unwrap_or(0)),
@@ -122,14 +122,15 @@ fn scale(s: &State, total: Option<&Total>) -> El {
     bands(s.theme, &depths, unit, marked)
 }
 
-/// Depths in words and the colour from each to the next. `marked` is the band at the pointer.
-pub fn bands(t: Theme, depths: &[(String, [u8; 4])], unit: String, marked: Option<usize>) -> El {
+/// Depths in words and the colours from each to the next. `marked` is the band at the pointer.
+pub fn bands(t: Theme, depths: &[(String, Vec<[u8; 4]>)], unit: String, marked: Option<usize>) -> El {
     let width = BAND_W * depths.len() as f32;
     let mut bar = row().key("bands").absolute(0.0, 4.0).w(width).h(9.0).clip_rounded(4.0);
     let unit = row().key("unit").absolute(width + 6.0, 1.5).child(text(unit).font(SMALL).color(t.soft()));
     let mut scale = el().key("rainfall-scale").inert().w(width + 26.0).h(30.0).child(unit);
-    for (i, (depth, [r, g, b, a])) in depths.iter().enumerate() {
-        bar = bar.child(el().w(BAND_W).h(9.0).fill(rgb([*r, *g, *b]).alpha(*a as f32 / 255.0)));
+    for (i, (depth, shades)) in depths.iter().enumerate() {
+        let shade = |[r, g, b, a]: &[u8; 4]| el().w(BAND_W / shades.len() as f32).h(9.0).fill(rgb([*r, *g, *b]).alpha(*a as f32 / 255.0));
+        bar = bar.children(shades.iter().map(shade));
         scale = scale.child(row().key(format!("depth-{i}")).absolute(i as f32 * BAND_W, 16.0).child(text(short(depth)).font(TICK).color(t.soft())));
     }
     scale = scale.child(bar);

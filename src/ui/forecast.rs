@@ -346,7 +346,11 @@ fn legend(s: &State) -> El {
     if let Some((bands, inch)) = depths {
         let unit = inch.split(' ').next_back().unwrap_or_default().to_owned();
         let depth = |inches: f64| if field == Field::Snowfall { s.units.snow(inches * MM_PER_INCH) } else { s.units.rain(inches * MM_PER_INCH) };
-        let bands: Vec<_> = bands.iter().map(|(inches, color)| (depth(*inches), *color)).collect();
+        // Each with its shades up to the next, or up to twice its depth for the last.
+        const SHADES: usize = 6;
+        let shades = |from: f64, to: f64| (0..SHADES).map(|i| field.color(((from + (to - from) * i as f64 / SHADES as f64) * MM_PER_INCH) as f32 + 1e-3, None)).collect();
+        let next = |i: usize| bands.get(i + 1).map_or(bands[i].0 * 2.0, |band| band.0);
+        let bands: Vec<_> = bands.iter().enumerate().map(|(i, (inches, _))| (depth(*inches), shades(*inches, next(i)))).collect();
         let value = reading.and_then(|r| if field == Field::Snowfall { snow_band(r.value) } else { band(r.value) });
         return rainfall::bands(t, &bands, unit, value);
     }
