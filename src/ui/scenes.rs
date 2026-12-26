@@ -37,7 +37,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("sun-storm", sun::scene_storm),
     ("sun-crowded", sun::scene_crowded),
-    ("tilt", |s| s.tilt = 1.8),
+    ("tilt", |s| s.radar.tilt = 1.8),
     ("names", |s| {
         s.size = [1280.0, 820.0];
         s.camera = geo::Camera::around(s.site.at, 80_000.0, s.size);

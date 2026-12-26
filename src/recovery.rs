@@ -224,7 +224,7 @@ impl State {
     }
 
     fn links(&mut self) -> impl Iterator<Item = &mut Link> {
-        [&mut self.link, &mut self.mosaics.link, &mut self.rainfall.link, &mut self.warnings.link].into_iter().chain(&mut self.forecast.links)
+        [&mut self.radar.link, &mut self.mosaics.link, &mut self.rainfall.link, &mut self.warnings.link].into_iter().chain(&mut self.forecast.links)
     }
 
     fn set_links(&mut self, to: Link) {
@@ -260,7 +260,7 @@ impl State {
             self.machine.hidden_ms = None;
             if std::mem::take(&mut self.machine.resting) {
                 // A scan that landed as the feeds went to rest is not a sign they're back.
-                (self.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
+                (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
                 self.tell_radar(Want::Newest);
                 self.tell_national(Show::of(self.mosaics.wanted));
                 self.tend_stations();
@@ -270,7 +270,7 @@ impl State {
             self.machine.resting = true;
             self.hold_frame();
             // So that the window doesn't come back claiming to be live.
-            (self.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
+            (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
             self.tell_radar(Want::Nothing);
             self.rainfall.tell(rainfall::Ask::Rest);
             if self.mosaics.wanted {
@@ -287,12 +287,6 @@ impl State {
             true if self.machine.resting => Show::Paused,
             on => Show::of(on),
         });
-    }
-
-    fn tell_radar(&self, want: Want) {
-        if let Some(feed) = &self.feed {
-            feed.ask(self.asking(want));
-        }
     }
 
     /// Keeps a paused loop's frame through the scans that are about to arrive, however old it is.
@@ -318,9 +312,9 @@ pub fn outage(s: &mut State) {
     }
     sweep.newest_ms = last;
     let sweep = std::sync::Arc::new(sweep);
-    let scan = |back: i64| Scan { id: ((9 - back) as u64, 0), tilt: s.tilt, start_ms: last - back * 5 * 60_000, sweeps: [Some(sweep.clone()), None, None, None, None] };
-    s.scans = (0..9).rev().map(scan).collect();
-    s.tilts = vec![s.tilt];
+    let scan = |back: i64| Scan { id: ((9 - back) as u64, 0), tilt: s.radar.tilt, start_ms: last - back * 5 * 60_000, sweeps: [Some(sweep.clone()), None, None, None, None] };
+    s.radar.scans = (0..9).rev().map(scan).collect();
+    s.radar.tilts = vec![s.radar.tilt];
     let (lat, lon, ends) = (s.site.at.lat(), s.site.at.lon(), jiff::Timestamp::from_millisecond(now_ms() + 9 * 60_000).unwrap_or_default());
     let ring = [[-1.2, -0.5], [-0.5, -0.7], [-0.4, -0.2], [-1.1, 0.0], [-1.2, -0.5]].map(|[x, y]| [lon + x, lat + y]);
     let warning = format!(
@@ -446,7 +440,7 @@ mod tests {
         s.rest(false, 10 * 60_000);
         assert!(!s.machine.resting, "being seen starts the count again");
         s.rest(false, 12 * 60_000);
-        assert!(s.machine.resting && s.link == Link::Connecting);
+        assert!(s.machine.resting && s.radar.link == Link::Connecting);
         assert!(s.warnings.link == Link::Live, "warnings never rest");
         s.rest(true, 12 * 60_000);
         assert!(!s.machine.resting);
@@ -480,7 +474,7 @@ mod tests {
             s.hear_radar(s.site, scan(now_ms() - 60_000));
             s.hear_radar(s.site, Update::Offline);
             s.hear_radar(s.site, answer);
-            assert!(s.link == Link::Connecting);
+            assert!(s.radar.link == Link::Connecting);
         }
     }
 

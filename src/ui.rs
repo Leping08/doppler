@@ -1030,7 +1030,7 @@ fn shown_time(s: &State) -> El {
 fn tilt_stepper(s: &State) -> El {
     let t = s.theme;
     let index = s.tilt_index();
-    let (up, down) = (index.is_some_and(|i| i + 1 < s.tilts.len()), index.is_some_and(|i| i > 0));
+    let (up, down) = (index.is_some_and(|i| i + 1 < s.radar.tilts.len()), index.is_some_and(|i| i > 0));
     let arrow = |key: &'static str, label: &'static str, on: bool, points: Vec<[f32; 2]>, by: i32| {
         let color = if on { t.ink() } else { t.soft().alpha(0.35) };
         row()
@@ -1050,14 +1050,14 @@ fn tilt_stepper(s: &State) -> El {
     row()
         .key("tilt")
         .role("group")
-        .label(format!("Tilt {:.1} degrees", s.tilt))
+        .label(format!("Tilt {:.1} degrees", s.radar.tilt))
         .h(24.0)
         .px(2.0)
         .items_center()
         .radius(7.0)
         .fill(t.tint(0.05))
         .child(arrow("tilt-down", "Lower tilt", down, vec![[1.5, 3.5], [5.0, 7.0], [8.5, 3.5]], -1))
-        .child(row().grow(1.0).justify_center().child(text(format!("{:.1}\u{b0}", s.tilt)).font(CLOCK).color(t.ink())))
+        .child(row().grow(1.0).justify_center().child(text(format!("{:.1}\u{b0}", s.radar.tilt)).font(CLOCK).color(t.ink())))
         .child(arrow("tilt-up", "Higher tilt", up, vec![[1.5, 6.5], [5.0, 3.0], [8.5, 6.5]], 1))
 }
 
@@ -1331,7 +1331,7 @@ mod tests {
                 scenes::watches(s);
                 crate::recovery::outage(s);
                 scenes::watches(s);
-                (s.link, s.site) = (Link::Connecting, geo::site(id).unwrap());
+                (s.radar.link, s.site) = (Link::Connecting, geo::site(id).unwrap());
             });
             let [x, _, w, _] = bounds(&found, "warnings");
             if x + w > 920.0 {

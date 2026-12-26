@@ -69,7 +69,7 @@ impl State {
 
     /// How far the national picture has faded in. It stays until a radar's first sweep lands.
     fn national_target(&self) -> f32 {
-        let waiting = self.link == Link::Connecting && self.scan().is_none();
+        let waiting = self.radar.link == Link::Connecting && self.scan().is_none();
         ((self.national || waiting) && !self.mosaics.list.is_empty()) as u32 as f32
     }
 

@@ -503,8 +503,8 @@ mod tests {
         let mut s = state([10, 15, 40].map(|m| volume(m * MINUTE)).to_vec());
         let format = crate::sweep::Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
         let sweep = std::sync::Arc::new(crate::sweep::Sweep::new(crate::palette::Moment::Reflectivity, format));
-        let scan = |m: i64| crate::Scan { id: (m as u64, 0), tilt: 0.5, start_ms: m * MINUTE, sweeps: [Some(sweep.clone()), None, None, None, None] };
-        s.scans = [5, 10, 17, 30, 41, 46].map(scan).to_vec();
+        let scan = |m: i64| crate::sweep::Scan { id: (m as u64, 0), tilt: 0.5, start_ms: m * MINUTE, sweeps: [Some(sweep.clone()), None, None, None, None] };
+        s.radar.scans = [5, 10, 17, 30, 41, 46].map(scan).to_vec();
         let mut at = |frame: usize| {
             s.show_frame(frame);
             match s.showing_cells_at(47 * MINUTE).unwrap() {

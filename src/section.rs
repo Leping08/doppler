@@ -268,7 +268,7 @@ impl State {
         let section = self.sectioning()?;
         let (from, to) = section.line.from.zip(section.line.to)?;
         let shown = if self.at_newest() { None } else { self.scan() };
-        let sweeps = choose(&self.scans, shown, self.product.moment());
+        let sweeps = choose(&self.radar.scans, shown, self.product.moment());
         let view = View { from, to, product: self.product, unfold: self.unfold, smooth: self.smooth, motion: self.motion_removed(self.product), theme: self.theme, size };
         let mut last = section.last.borrow_mut();
         let same = |s: &Source| s.view == view && s.sweeps.len() == sweeps.len() && s.sweeps.iter().zip(&sweeps).all(|(a, b)| a.as_ptr() == Arc::as_ptr(b));
@@ -480,7 +480,7 @@ mod tests {
     fn the_slice_is_made_again_only_when_what_it_shows_changes() {
         let mut s = State::new();
         (s.site, s.size) = (site(), [1280.0, 820.0]);
-        s.scans = example(60_000.0, NOW);
+        s.radar.scans = example(60_000.0, NOW);
         let View { from, to, .. } = view(Product::Reflectivity);
         s.section = Some(Section::between(from, to));
         let first = s.slice([40, 30]).unwrap();
@@ -489,7 +489,7 @@ mod tests {
         s.product = Product::Velocity;
         let second = s.slice([40, 30]).unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
-        s.scans[3].sweeps[Moment::Velocity as usize] = Some(even(Moment::Velocity, VELOCITY, 1.8, NOW, None));
+        s.radar.scans[3].sweeps[Moment::Velocity as usize] = Some(even(Moment::Velocity, VELOCITY, 1.8, NOW, None));
         assert!(!Arc::ptr_eq(&second, &s.slice([40, 30]).unwrap()), "new radials");
     }
 

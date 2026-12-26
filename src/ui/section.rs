@@ -284,8 +284,8 @@ fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
     let bearings = s.section_ends().map(|(a, b)| [a, b].map(|end| geo::distance_bearing(s.site.at, end).1));
     let reached = |sweep: &Sweep| bearings.into_iter().flatten().any(|b| sweep.row_ms(sweep.row_at(b)) > 0);
     let has_come = |scan: &Scan| scan.sweeps[s.product.moment() as usize].as_ref().is_some_and(|sweep| reached(sweep));
-    let come = s.tilts.iter().filter(|t| s.scans.iter().any(|scan| same_tilt(scan.tilt, **t) && has_come(scan))).count();
-    let count = match s.tilts.len() {
+    let come = s.radar.tilts.iter().filter(|t| s.radar.scans.iter().any(|scan| same_tilt(scan.tilt, **t) && has_come(scan))).count();
+    let count = match s.radar.tilts.len() {
         all if s.at_newest() && all > come => format!("{come} of {all} tilts so far"),
         // Steep beams pass over what's far off.
         all if s.at_newest() && all > slice.tilts && !slice.left_out => format!("{} of {all} tilts reach this line", slice.tilts),
@@ -294,7 +294,7 @@ fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
     let old = !s.at_newest() || !s.is_live();
     notes.push((format!("Scanned {when} \u{b7} {count}"), if old { t.amber() } else { t.soft() }));
     if !s.at_newest() {
-        notes.push((format!("Only the {:.1}\u{b0} tilt keeps its past scans. Go back to live for the rest", s.tilt), t.amber()));
+        notes.push((format!("Only the {:.1}\u{b0} tilt keeps its past scans. Go back to live for the rest", s.radar.tilt), t.amber()));
     }
     if slice.left_out {
         notes.push(("Some tilts are left out: their scans are too old to go with these".to_owned(), t.amber()));
@@ -317,7 +317,7 @@ pub fn scene(s: &mut State) {
     const EAST_M: f64 = 52_000.0;
     let at = geo::destination(s.site.at, EAST_M, 90.0);
     let scans = crate::section::example(EAST_M, jiff::Timestamp::now().as_millisecond());
-    s.tilts = scans.iter().map(|scan| scan.tilt).collect();
+    s.radar.tilts = scans.iter().map(|scan| scan.tilt).collect();
     let camera = geo::Camera::around(at, 60_000.0, [1280.0, 820.0]);
     for scan in scans {
         s.show_example(scan, camera);
@@ -379,14 +379,14 @@ mod tests {
         let mut s = State::new();
         scene(&mut s);
         // The steepest tilts of a real volume stop well short of the lowest: 19.5 degrees reaches 62 km.
-        for scan in s.scans.iter_mut().filter(|scan| scan.tilt > 10.0) {
+        for scan in s.radar.scans.iter_mut().filter(|scan| scan.tilt > 10.0) {
             let short = Format { gates: 240, ..scan.sweeps[Moment::Reflectivity as usize].as_ref().unwrap().format };
             let ms = scan.start_ms;
             let mut sweep = Sweep::made_up(Moment::Reflectivity, short, |_| ms, |_, _| Some(30.0));
             sweep.elevation_deg = scan.tilt;
             scan.sweeps[Moment::Reflectivity as usize] = Some(std::sync::Arc::new(sweep));
         }
-        assert_eq!(s.scans.len(), s.tilts.len(), "every tilt is in");
+        assert_eq!(s.radar.scans.len(), s.radar.tilts.len(), "every tilt is in");
         let [a, b] = [80.0, 100.0].map(|bearing| geo::destination(s.site.at, 90_000.0, bearing));
         s.section = Some(Section::between(a, b));
         let slice = s.slice([570, 200]).unwrap();
@@ -400,8 +400,8 @@ mod tests {
         let mut s = State::new();
         scene(&mut s);
         s.product = Product::Velocity;
-        s.scans.last_mut().unwrap().sweeps[Moment::Velocity as usize] = None;
-        let all = s.tilts.len();
+        s.radar.scans.last_mut().unwrap().sweeps[Moment::Velocity as usize] = None;
+        let all = s.radar.tilts.len();
         let words = &notes(&s, &s.slice([570, 200]).unwrap())[0].0;
         assert!(words.ends_with(&format!("{} of {all} tilts so far", all - 1)), "{words}");
     }

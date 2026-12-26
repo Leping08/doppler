@@ -11,9 +11,10 @@ use serde_json::Value;
 use crate::geo::{self, Camera, Point};
 use crate::layers::Layers;
 use crate::palette::Product;
+use crate::radar::LOWEST_TILT;
 use crate::theme::Appearance;
 use crate::units::Units;
-use crate::{LOWEST_TILT, State, files, forecast, ui};
+use crate::{State, files, forecast, ui};
 
 const FILE: &str = "settings.json";
 /// Where versions up to 0.2 kept the radar and the look.
@@ -193,7 +194,7 @@ impl State {
             site: self.site.id.into(),
             // What the user chose, even while an airport radar can't show it.
             product: self.put_away.map_or(self.product, |[left, right]| self.focus().pick(left, right)),
-            tilt: self.tilt,
+            tilt: self.radar.tilt,
             // Until the map is laid out, it's still where it was left.
             view: match self.size[0] == 0.0 {
                 true => self.kept.saved.view,
@@ -220,7 +221,7 @@ impl State {
     /// Saves any change now.
     pub fn save_prefs(&mut self) {
         // As with places: tests have no feed, and snapshots must leave the user's settings alone.
-        if self.feed.is_none() || rune::is_headless() {
+        if self.radar.feed.is_none() || rune::is_headless() {
             return;
         }
         let now = self.prefs();
@@ -391,7 +392,7 @@ mod tests {
     #[test]
     fn the_map_reopens_over_the_same_ground_in_a_window_of_any_size() {
         let first = reopened(changed(), [1280.0, 820.0]);
-        assert_eq!((first.site.id, first.product, first.tilt), ("KBHX", Product::StormRelative, 1.32));
+        assert_eq!((first.site.id, first.product, first.radar.tilt), ("KBHX", Product::StormRelative, 1.32));
         assert_eq!(first.prefs(), changed(), "reopening changes nothing");
         let small = reopened(changed(), [920.0, 560.0]);
         assert_eq!(small.prefs(), changed());

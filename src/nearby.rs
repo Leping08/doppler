@@ -2,8 +2,9 @@
 //! between them.
 
 use crate::geo::{self, Point, SITES, Site};
+use crate::radar::LOWEST_TILT;
 use crate::sweep::{BEAM_EARTH_M, Scan, same_tilt};
-use crate::{LOWEST_TILT, State};
+use crate::State;
 
 /// Farther out than this, even the lowest beam is over the top of most storms.
 const REACH_M: f64 = 300_000.0;
@@ -91,7 +92,7 @@ impl State {
         let Some(mut nearby) = self.nearby.take() else { return };
         if !std::ptr::eq(site, self.site) {
             let (was, time) = (self.site, (self.at, self.next_frame));
-            if let Some(scan) = self.scans.iter().rfind(|s| same_tilt(s.tilt, LOWEST_TILT)) {
+            if let Some(scan) = self.radar.scans.iter().rfind(|s| same_tilt(s.tilt, LOWEST_TILT)) {
                 nearby.left.retain(|l| !std::ptr::eq(l.0, was));
                 nearby.left.push((was, scan.clone()));
             }
@@ -274,7 +275,7 @@ mod tests {
         s.hear_radar(s.site, feed::Update::Scans(vec![scan(80), scan(90), scan(100)]));
         s.step(-1);
         s.step_radar(1);
-        assert!(s.scan().is_none() && s.link == Link::Connecting, "the old radar's echoes are gone");
+        assert!(s.scan().is_none() && s.radar.link == Link::Connecting, "the old radar's echoes are gone");
         s.hear_radar(s.site, feed::Update::Scans(vec![scan(103)]));
         assert_eq!(s.shown_ms(), Some(103 * 60_000), "its own time until the past is in");
         s.hear_radar(s.site, feed::Update::Past(vec![scan(82), scan(92)]));

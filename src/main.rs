@@ -31,6 +31,7 @@ mod palette;
 mod panel;
 mod places;
 mod prefs;
+mod radar;
 mod rainfall;
 mod recovery;
 mod rotation;
@@ -48,7 +49,6 @@ mod zones;
 
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::{App, AppHandle, AppSpec, Cursor, Key, KeyEvent, Phase, PointerEvent, TextEdit, Titlebar, Tx};
@@ -64,19 +64,16 @@ use national::Mosaics;
 use notify::{Notifier, Permission, Told};
 use palette::{Moment, Product};
 use places::{Editing, Place};
+use radar::Radar;
 use recovery::Machine;
 use rotation::{Meter, Reading};
-use sweep::{Scan, Sweep, same_tilt};
 use theme::{Appearance, Theme};
 use units::Units;
 
 const FADE_SECONDS: f64 = 0.35;
-/// A sweep older than this is no longer live: volumes finish within about 10 minutes.
-const STALE_SECONDS: i64 = 12 * 60;
 const LOOP_FRAME_SECONDS: f64 = 0.16;
 /// How long a loop rests on the newest scan before starting over.
 const LOOP_REST_SECONDS: f64 = 1.1;
-const LOWEST_TILT: f32 = 0.5;
 const NOTICE_SECONDS: f64 = 7.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -155,7 +152,7 @@ pub struct State {
 
     pub site: &'static Site,
     pub hovered_site: Option<&'static Site>,
-    pub link: Link,
+    pub radar: Radar,
     /// The product on show, or while the map is split, the one in the half in focus.
     pub product: Product,
     /// What the user chose for each half, left first, while the radar on show doesn't measure it all.
@@ -163,11 +160,6 @@ pub struct State {
     pub smooth: bool,
     /// Velocities show with their folds undone.
     pub unfold: bool,
-    /// Oldest first: the past hour at the tilt in view, and the newest scan at every other.
-    scans: Vec<Scan>,
-    pub tilts: Vec<f32>,
-    pub tilt: f32,
-    site_history: History,
 
     /// The view shows the whole country rather than one radar.
     pub national: bool,
@@ -179,8 +171,6 @@ pub struct State {
     held: Option<i64>,
     /// When a playing loop moves on.
     next_frame: Option<f64>,
-    /// When this site's first echoes landed, for their fade in.
-    shown_at: Option<f64>,
 
     pub warnings: Warnings,
     /// A snapshot's made-up warnings stand in for the feed's.
@@ -242,7 +232,6 @@ pub struct State {
     notice: Option<(&'static str, f64)>,
 
     app: Option<AppHandle<State>>,
-    feed: Option<feed::Feed>,
     machine: Machine,
     notifier: Option<Notifier>,
     zone_finder: Option<zones::Finder>,
@@ -280,21 +269,16 @@ impl State {
             pointer: None,
             site,
             hovered_site: None,
-            link: Link::Connecting,
+            radar: Radar { tilt: prefs.tilt, ..Radar::default() },
             product: prefs.product,
             put_away: None,
             smooth: prefs.smooth,
             unfold: prefs.unfold,
-            scans: Vec::new(),
-            tilts: Vec::new(),
-            tilt: prefs.tilt,
-            site_history: History::Loading,
             national: prefs.view.is_some_and(|v| v.national),
             mosaics: Mosaics::default(),
             at: None,
             held: None,
             next_frame: None,
-            shown_at: None,
             warnings: Warnings::default(),
             staged: false,
             selected: None,
@@ -338,7 +322,6 @@ impl State {
             notice: kept.unreadable.then_some(("Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones", NOTICE_SECONDS)),
             kept,
             app: None,
-            feed: None,
             machine: Machine::new(),
             notifier: None,
             zone_finder: None,
@@ -346,23 +329,7 @@ impl State {
         }
     }
 
-    /// The sweep on show, in the half in focus while the map is split.
-    pub fn sweep(&self) -> Option<&Arc<Sweep>> {
-        self.sweep_in(self.focus())
-    }
-
     // ---- time and tilt
-
-    /// The radar's scans a loop plays, oldest first. A split map plays those that either half can show.
-    pub fn frames(&self) -> impl DoubleEndedIterator<Item = &Scan> {
-        let moments = self.products().map(|p| p.moment() as usize);
-        self.scans.iter().filter(move |s| same_tilt(s.tilt, self.tilt) && moments.iter().any(|&m| s.sweeps[m].is_some()))
-    }
-
-    /// The scan on show.
-    pub fn scan(&self) -> Option<&Scan> {
-        self.at.and_then(|at| self.frames().find(|s| s.start_ms >= at)).or_else(|| self.frames().next_back())
-    }
 
     /// When each frame of the loop began, oldest first, in Unix milliseconds.
     pub fn times(&self) -> Vec<i64> {
@@ -375,7 +342,7 @@ impl State {
 
     /// How much of the loop on show has loaded.
     pub fn history(&self) -> History {
-        if self.national { self.mosaics.history } else { self.site_history }
+        if self.national { self.mosaics.history } else { self.radar.history }
     }
 
     /// The newest scan is on show, and will keep being.
@@ -466,56 +433,6 @@ impl State {
         }
     }
 
-    // ---- tilt
-
-    pub fn tilt_index(&self) -> Option<usize> {
-        self.tilts.iter().position(|&t| same_tilt(t, self.tilt))
-    }
-
-    pub fn step_tilt(&mut self, by: i32) {
-        let Some(index) = self.tilt_index() else { return };
-        let to = index.saturating_add_signed(by as isize).min(self.tilts.len() - 1);
-        if to != index {
-            self.set_tilt(self.tilts[to]);
-        }
-    }
-
-    fn set_tilt(&mut self, tilt: f32) {
-        self.tilt = tilt;
-        self.prune();
-        self.ask();
-    }
-
-    fn ask(&mut self) {
-        self.site_history = History::Loading;
-        if let Some(feed) = &self.feed {
-            feed.ask(self.asking(feed::Want::All));
-        }
-    }
-
-    fn asking(&self, want: feed::Want) -> feed::Ask {
-        feed::Ask { site: self.site, tilt: self.tilt, want }
-    }
-
-    /// Drops scans older than the loop, and past ones at tilts out of view. The newest at the tilt in
-    /// view stays whatever its age, so that the map isn't blank after a gap.
-    fn prune(&mut self) {
-        let Some(newest) = self.scans.iter().map(|s| s.start_ms).max() else { return };
-        let mut newer: Vec<f32> = Vec::new();
-        let tilt = self.tilt;
-        let held = self.held.and_then(|at| self.frames().find(|s| s.start_ms >= at)).filter(|_| self.holding()).map(|s| s.id);
-        for i in (0..self.scans.len()).rev() {
-            let s = &self.scans[i];
-            let latest = !newer.iter().any(|&t| same_tilt(t, s.tilt));
-            newer.push(s.tilt);
-            let (old, in_view) = (s.start_ms < newest - feed::HISTORY_SECONDS * 1000, same_tilt(s.tilt, tilt));
-            let shown = Some(s.id) == held || (latest && in_view);
-            if (old && !shown) || !(latest || in_view) {
-                self.scans.remove(i);
-            }
-        }
-    }
-
     // ---- storm motion
 
     /// How storms here are moving: as the selected cell is, if the radar is sure of it, else as the
@@ -531,7 +448,7 @@ impl State {
             moving.filter(|(m, _)| *m < NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, motion)| motion)
         };
         let wind = || {
-            let winds = self.scans.iter().filter_map(|s| s.sweeps[Moment::Velocity as usize].as_ref()?.wind);
+            let winds = self.radar.scans.iter().filter_map(|s| s.sweeps[Moment::Velocity as usize].as_ref()?.wind);
             winds.max_by(|a, b| a.gates.total_cmp(&b.gates)).map(|w| Motion::Wind([w.east, w.north]))
         };
         self.selected_warning().filter(|w| away(w).is_some_and(|m| m < NEAR_M)).and_then(|w| w.motion).map(Motion::Storm).or_else(|| near().map(Motion::Nearest)).or_else(wind)
@@ -552,7 +469,7 @@ impl State {
     /// Keeps the saved places for the next launch.
     fn save_places(&mut self) {
         // Tests have no feed, and like snapshots must leave the user's places alone.
-        if self.feed.is_none() || rune::is_headless() {
+        if self.radar.feed.is_none() || rune::is_headless() {
             return;
         }
         let file = file(PLACES_FILE);
@@ -622,38 +539,9 @@ impl State {
         self.notice.map(|n| n.0).or(picking).or(hint).or(unset.then_some("Click where inbound meets outbound to measure rotation"))
     }
 
-    pub fn radar_opacity(&self) -> f32 {
-        if rune::is_headless() {
-            return 1.0;
-        }
-        let t = self.shown_at.map_or(0.0, |at| ((self.now - at) / FADE_SECONDS).clamp(0.0, 1.0)) as f32;
-        t * (2.0 - t)
-    }
-
     /// The feed behind what's on show.
     pub fn shown_link(&self) -> Link {
-        if self.national { self.mosaics.link } else { self.link }
-    }
-
-    /// When the newest national picture was made, or the newest radial at this tilt scanned. A half
-    /// that's behind the other says so itself.
-    pub fn newest_ms(&self) -> Option<i64> {
-        match self.national {
-            true => Some(self.mosaics.list.last()?.ms),
-            false => {
-                let newest = self.frames().next_back()?;
-                self.products().iter().filter_map(|p| Some(newest.sweeps[p.moment() as usize].as_ref()?.newest_ms)).max()
-            }
-        }
-    }
-
-    /// Seconds since then.
-    pub fn age(&self) -> Option<i64> {
-        Some(((recovery::now_ms() - self.newest_ms()?) / 1000).max(0))
-    }
-
-    pub fn is_live(&self) -> bool {
-        self.shown_link() == Link::Live && self.age().is_some_and(|age| age < STALE_SECONDS)
+        if self.national { self.mosaics.link } else { self.radar.link }
     }
 
     pub fn selected_warning(&self) -> Option<&Warning> {
@@ -681,42 +569,6 @@ impl State {
             SITES.iter().filter_map(|s| Some((rank(s)?, geo::distance_bearing(from, s.at).0, s))).collect();
         found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         found.into_iter().take(SHOWN).map(|f| f.2).collect()
-    }
-
-    fn home(&self) -> Camera {
-        Camera::around(self.site.at, if self.site.is_airport() { 100_000.0 } else { 190_000.0 }, self.size)
-    }
-
-    /// The radar to watch a place from: an airport's that's already on show, if it reaches, or the nearest.
-    pub fn radar_over(&self, at: Point) -> &'static Site {
-        let reaches = self.site.is_airport() && geo::distance_bearing(self.site.at, at).0 < self.site.reach_m();
-        if reaches { self.site } else { geo::nearest_site(at) }
-    }
-
-    fn follow(&mut self, site: &'static Site) {
-        if std::ptr::eq(site, self.site) {
-            return;
-        }
-        self.site = site;
-        self.fit_products();
-        (self.scans, self.tilts, self.tilt) = (Vec::new(), Vec::new(), LOWEST_TILT);
-        (self.at, self.next_frame) = (None, None);
-        self.aside.forget_radar();
-        self.shown_at = None;
-        self.link = Link::Connecting;
-        (self.nearby, self.chosen_for) = (None, None);
-        // What it was pointed at may be out of this radar's reach.
-        self.rotation = self.rotation.take().map(|_| Meter::default());
-        self.section = self.section.take().map(|_| section::Section::default());
-        self.ask();
-    }
-
-    pub fn open_site(&mut self, site: &'static Site) {
-        self.picker = None;
-        self.hide_forecast();
-        self.follow(site);
-        let home = self.home();
-        self.fly(home);
     }
 
     pub fn select(&mut self, key: &str) {
@@ -897,13 +749,6 @@ impl State {
         Some(self.scan()?.sweeps[Moment::Velocity as usize].as_ref()?.beam_height_m(ground_m))
     }
 
-    /// Puts a made-up scan on the map, for a scene.
-    pub fn show_example(&mut self, scan: Scan, camera: Camera) {
-        // A view with a size keeps its camera when it's first laid out.
-        (self.size, self.camera) = ([1280.0, 820.0], camera);
-        self.scans.push(scan);
-    }
-
     /// The gates the meter measured between, inbound first.
     pub fn couplet(&self) -> Option<[Point; 2]> {
         let Reading::Couplet(c) = self.rotation_report()?.1.reading else { return None };
@@ -994,7 +839,7 @@ impl State {
             tx.instant();
         }
         self.notice = self.notice.filter(|n| now < n.1);
-        let fading = self.shown_at.is_some_and(|at| now - at <= FADE_SECONDS + 0.05) || self.tiles_fading();
+        let fading = self.radar_fading() || self.tiles_fading();
         if moving || refitted {
             tx.instant();
         }
@@ -1069,66 +914,6 @@ impl State {
 
     // ---- feeds
 
-    fn hear_radar(&mut self, site: &'static Site, update: feed::Update) {
-        if !std::ptr::eq(site, self.site) {
-            return;
-        }
-        match update {
-            feed::Update::Scans(scans) => {
-                self.add_scans(scans);
-                self.link = Link::Live;
-            }
-            feed::Update::Past(scans) => self.add_scans(scans),
-            feed::Update::Tilts(tilts) => {
-                self.doubt_offline();
-                let nearest = tilts.iter().copied().min_by(|a, b| (a - self.tilt).abs().total_cmp(&(b - self.tilt).abs()));
-                self.tilts = tilts;
-                // Some radars start lower, and a radar can change its pattern.
-                if let Some(nearest) = nearest.filter(|&t| !same_tilt(t, self.tilt)) {
-                    self.set_tilt(nearest);
-                }
-            }
-            feed::Update::HistoryDone(tilt) if same_tilt(tilt, self.tilt) => self.site_history = History::Complete,
-            feed::Update::HistoryDone(_) => {}
-            feed::Update::HistoryFailed => self.site_history = History::Failed,
-            // Until a scan has landed there is nothing to call live.
-            feed::Update::Reached if self.scans.is_empty() => {}
-            feed::Update::Reached => self.link = Link::Live,
-            feed::Update::Skipped(id) => {
-                self.doubt_offline();
-                self.hold_frame();
-                self.site_history = History::Loading;
-                if let Some(feed) = &self.feed {
-                    feed.ask(self.asking(feed::Want::Since(id)));
-                }
-            }
-            feed::Update::Offline => {
-                self.link = Link::Offline;
-                self.hold_frame();
-            }
-        }
-    }
-
-    fn add_scans(&mut self, scans: Vec<Scan>) {
-        for scan in scans {
-            match self.scans.binary_search_by_key(&scan.id, |s| s.id) {
-                Ok(i) => self.scans[i] = scan,
-                Err(i) => self.scans.insert(i, scan),
-            }
-        }
-        self.prune();
-        if self.scan().is_some() {
-            self.shown_at.get_or_insert(self.now);
-        }
-    }
-
-    /// The radar's bucket has answered, though its scans are still on their way.
-    fn doubt_offline(&mut self) {
-        if self.link == Link::Offline {
-            self.link = Link::Connecting;
-        }
-    }
-
     /// Takes the alerts asked for at `asked_ms`, or that they couldn't be had. An answer that sat through a
     /// sleep is dropped: it's old, and the feed asks again on waking.
     fn hear_alerts(&mut self, asked_ms: i64, answer: Option<alerts::List>) {
@@ -1202,7 +987,7 @@ fn start_feeds(app: AppHandle<State>) {
         s.check_alerts();
         s.zone_finder = Some(zone_finder);
         s.app = Some(own);
-        s.feed = Some(feed);
+        s.radar.feed = Some(feed);
         s.warnings.feed = Some(warnings_feed);
         national_feed.send(mosaic::Show::of(s.mosaics.wanted)).ok();
         s.mosaics.feed = Some(national_feed);
@@ -1253,8 +1038,10 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
-    use sweep::Format;
+    use sweep::{Format, Scan, Sweep};
 
     #[test]
     fn a_place_goes_where_the_map_was_clicked_even_beside_a_radar() {
@@ -1277,89 +1064,6 @@ mod tests {
         assert_eq!(s.status(&s.places[0]), places::Status::Outside);
         s.hear_zones("43.6500,-79.3800", Some(vec!["NYC001".into()]));
         assert!(!s.places[0].outside, "the service was wrong");
-    }
-
-    fn scan(minute: i64, tilt: f32) -> Scan {
-        let format = Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
-        let sweep = Some(Arc::new(Sweep::new(Moment::Reflectivity, format)));
-        Scan { id: (minute as u64, 0), tilt, start_ms: minute * 60_000, sweeps: [sweep, None, None, None, None] }
-    }
-
-    fn hear(s: &mut State, scans: Vec<Scan>) {
-        s.hear_radar(s.site, feed::Update::Scans(scans));
-    }
-
-    fn minutes(s: &State) -> Vec<u64> {
-        s.frames().map(|s| s.id.0).collect()
-    }
-
-    #[test]
-    fn a_loop_keeps_an_hour_in_order_at_the_tilt_in_view() {
-        let mut s = State::new();
-        hear(&mut s, vec![scan(100, 0.5), scan(101, 1.8)]);
-        hear(&mut s, vec![scan(90, 0.48), scan(91, 1.8), scan(39, 0.5), scan(45, 0.5)]);
-        assert_eq!(minutes(&s), [45, 90, 100], "39 is over an hour before the newest scan");
-        s.tilt = 1.8;
-        assert_eq!(minutes(&s), [101], "other tilts keep only their newest scan");
-    }
-
-    #[test]
-    fn new_scans_move_the_view_only_while_it_follows_the_newest() {
-        let mut s = State::new();
-        hear(&mut s, vec![scan(80, 0.5), scan(90, 0.5), scan(100, 0.5)]);
-        let shown = |s: &State| s.scan().unwrap().id.0;
-        hear(&mut s, vec![scan(110, 0.5)]);
-        assert_eq!(shown(&s), 110);
-        s.step(-2);
-        assert_eq!(shown(&s), 90);
-        hear(&mut s, vec![scan(120, 0.5)]);
-        assert_eq!(shown(&s), 90);
-        // Once the scan on show is over an hour old, the oldest one left takes its place.
-        hear(&mut s, vec![scan(155, 0.5)]);
-        assert_eq!(shown(&s), 100);
-        s.step(9);
-        assert!(s.at_newest() && shown(&s) == 155);
-    }
-
-    #[test]
-    fn a_paused_loop_keeps_its_frame_while_a_gap_fills() {
-        let mut s = State::new();
-        hear(&mut s, vec![scan(80, 0.5), scan(90, 0.5), scan(100, 0.5)]);
-        s.step(-1);
-        s.hear_radar(s.site, feed::Update::Offline);
-        assert!(s.scan().is_some() && !s.is_live());
-        s.hear_radar(s.site, feed::Update::Skipped(100));
-        for minute in [400, 395, 390, 345] {
-            hear(&mut s, vec![scan(minute, 0.5)]);
-            assert_eq!(s.scan().unwrap().id.0, 90);
-        }
-        assert_eq!(minutes(&s), [90, 345, 390, 395, 400]);
-        s.show_newest();
-        hear(&mut s, vec![scan(405, 0.5)]);
-        assert_eq!(minutes(&s), [345, 390, 395, 400, 405], "it goes once it's no longer on show");
-    }
-
-    #[test]
-    fn the_map_keeps_its_last_scan_until_a_newer_one_at_that_tilt() {
-        let mut s = State::new();
-        s.tilt = 1.8;
-        hear(&mut s, vec![scan(100, 1.8)]);
-        hear(&mut s, vec![scan(400, 0.5)]);
-        assert_eq!(minutes(&s), [100]);
-        hear(&mut s, vec![scan(402, 1.8)]);
-        assert_eq!(minutes(&s), [402]);
-    }
-
-    #[test]
-    fn a_feed_that_answers_with_nothing_new_is_live_again() {
-        let mut s = State::new();
-        s.hear_radar(s.site, feed::Update::Reached);
-        assert!(s.link == Link::Connecting, "with no scan there is nothing to call live");
-        hear(&mut s, vec![scan(100, 0.5)]);
-        s.hear_radar(s.site, feed::Update::Offline);
-        s.hear_radar(s.site, feed::Update::Reached);
-        assert!(s.link == Link::Live);
-        assert!(!s.is_live(), "a scan from 1970 is not");
     }
 
     #[test]
@@ -1430,7 +1134,8 @@ mod tests {
         let still = Format { rows: 720, gates: 400, first_gate_m: 2125.0, gate_m: 250.0, scale: 2.0, offset: 129.0, interval: 126.0 };
         let calm = Some(Arc::new(Sweep::made_up(Moment::Velocity, still, |_| 60_000, |_, _| Some(5.0))));
         let storm = rotation::example(spot, 360_000);
-        hear(&mut s, vec![Scan { id: (1, 0), tilt: 0.5, start_ms: 60_000, sweeps: [None, calm, None, None, None] }, storm]);
+        let calm = Scan { id: (1, 0), tilt: 0.5, start_ms: 60_000, sweeps: [None, calm, None, None, None] };
+        s.hear_radar(s.site, feed::Update::Scans(vec![calm, storm]));
         s.product = Product::Velocity;
         s.toggle_rotation();
         s.rotation = Some(Meter::at(geo::destination(s.site.at, spot.ground_m, spot.bearing)));

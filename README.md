@@ -119,6 +119,7 @@ left.
   fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
   `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
   them, and `ui/streets.rs` writes the names and credits. Without them the embedded map still works.
+- `radar.rs` holds what has come from the radar on show, and changes to another one or another tilt.
 - `rotation.rs` finds the strongest couplet near a point, and gives no number when the echoes are too
   few, too weak, too noisy or too close to the radar. Its limits were tuned on archived scans of
   tornadoes and of ordinary weather. Where velocities wrapped, a wrong unfolding can still pass for

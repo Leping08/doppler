@@ -273,7 +273,7 @@ impl State {
             // The radar and its loop are out of sight.
             Command::Play | Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::NextRadar | Command::PreviousRadar
                 if self.radar_hidden() => false,
-            Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.tilts.len()),
+            Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.radar.tilts.len()),
             Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
             Command::Play => self.is_playing() || self.times().len() > 1,
             Command::StepBack | Command::StepForward => self.times().len() > 1,
