@@ -278,7 +278,7 @@ pub fn credits(s: &State) -> El {
     if let Some(credit) = model_credit(s) {
         let words = text(credit.short).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
         let open = |s: &mut State| s.forecast.credit_open = !s.forecast.credit_open;
-        row = row.child(rune::row().key("model-credit").role("button").label(credit.short).h(H).items_center().cursor(Cursor::Pointer).on_press(open).child(words));
+        row = row.child(rune::row().key("model-credit").role("button").label(credit.short).help("Its licence, and what Doppler changes").h(H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
     }
     if streets {
         row = row

@@ -676,6 +676,18 @@ mod tests {
     }
 
     #[test]
+    fn a_half_published_euro_never_passes_for_a_whole_one() {
+        let (euro, now) = (MODELS[model("ifs")], run(19).ms);
+        let mut told = Vec::new();
+        // The run of 12Z is out to 30 hours, that of 06Z ends after six days, and that of 00Z goes on to fifteen.
+        let list = |r: Run| Ok(euro.hours(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
+        let pause = look(euro, &mut Vec::new(), now, list, |found| told = found.to_vec()).unwrap();
+        assert_eq!(told.iter().map(|l| (l.run, *l.hours.last().unwrap())).collect::<Vec<_>>(), [(run(12), 30), (run(6), 144), (run(0), 360)]);
+        assert_eq!(pause, LOOK, "the rest is on its way");
+        assert!(!is_late(euro, run(12), now));
+    }
+
+    #[test]
     fn a_missing_run_leaves_those_before_it_and_a_dead_server_is_an_error() {
         let now = run(14).ms;
         let (runs, ..) = found(&mut Vec::new(), now, |r| if r > run(9) { 0 } else { 99 });

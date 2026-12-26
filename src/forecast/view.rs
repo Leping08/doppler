@@ -176,6 +176,11 @@ impl Forecast {
         self.held.iter().any(|held| held.0 == frame)
     }
 
+    /// The hour of the model's before a step, which an average or a change since then is counted from. The run's start if there's none.
+    pub fn hour_before(&self, run: Run, hour: u16) -> u16 {
+        self.model().hours(run).into_iter().take_while(|h| *h < hour).last().unwrap_or(0)
+    }
+
     /// The newest run of the model that's out at all.
     pub fn newest(&self) -> Option<Run> {
         self.runs[self.model].first().map(|listed| listed.run)

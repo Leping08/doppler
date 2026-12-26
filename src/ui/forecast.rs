@@ -335,6 +335,7 @@ fn notes(s: &State, now: &Zoned) -> El {
     let (t, field) = (s.theme, s.forecast.field());
     let place = col().key("forecast-notes").grow(1.0).shrink().min_w(0.0).justify_center();
     let note = s.forecast.model().note(field);
+    let step = s.forecast.step(now.timestamp().as_millisecond());
     if field.has_kinds() {
         let mut key = row().gap(10.0);
         for kind in Falls::ALL {
@@ -343,14 +344,23 @@ fn notes(s: &State, now: &Zoned) -> El {
             key = key.child(row().gap(5.0).items_center().child(dot(7.0, rgb([r, g, b]))).child(text(kind.name()).font(SMALL).color(t.soft())));
         }
         let place = place.gap(1.0).child(key);
-        return if let Some(note) = note { place.help(note).child(text(note).font(SMALL).color(t.soft()).w_full().truncate()) } else { place };
+        let average = step.filter(|_| field == Field::Rate).map(|step| averaged(s, &step, now));
+        let words = average.into_iter().chain(note.map(str::to_owned)).collect::<Vec<_>>().join(". ");
+        return if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).w_full().truncate()) };
     }
-    let since = s.forecast.step(now.timestamp().as_millisecond()).filter(|_| field.is_total()).map(|step| {
+    let since = step.filter(|_| field.is_total()).map(|step| {
         let run = s.forecast.picture_of(&step).map_or(step.run, |picture| picture.run);
         format!("Total since {} {}", at(run.ms, now).strftime("%a"), hour_of(&at(run.ms, now)))
     });
     let words = since.into_iter().chain(note.map(str::to_owned)).collect::<Vec<_>>().join(". ");
     if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).wrap().w_full()) }
+}
+
+/// The hours that a rate is the average of, which grow longer further ahead: "Average from 1 PM to 7 PM".
+fn averaged(s: &State, step: &Step, now: &Zoned) -> String {
+    let (run, hour) = s.forecast.picture_of(step).map_or((step.run, step.hour), |picture| (picture.run, picture.hour));
+    let clock = |hour: u16| hour_of(&at(run.at(hour), now));
+    format!("Average from {} to {}", clock(s.forecast.hour_before(run, hour)), clock(hour))
 }
 
 /// A value in words. `None` where there's nothing to speak of.
@@ -604,6 +614,21 @@ mod tests {
         scene_late(&mut s);
         let (words, old) = source(&s, &now).unwrap();
         assert!(old && (words.ends_with("9 hr ago") || words.ends_with("10 hr ago")), "{words}");
+    }
+
+    #[test]
+    fn a_rate_says_which_hours_it_is_the_average_of() {
+        let now: Zoned = NEW_YORK.parse().unwrap();
+        let run = crate::forecast::Run { ms: ms("2026-12-26T12:00:00Z") };
+        let mut s = State::new();
+        let mut said = |id, hour| {
+            s.show_example_forecast(model(id), run, vec![hour], Vec::new());
+            averaged(&s, &Step { ms: run.at(hour), run, hour }, &now)
+        };
+        assert_eq!(said("ifs", 3), "Average from 7 AM to 10 AM", "from the run's start");
+        assert_eq!(said("ifs", 144), "Average from 4 AM to 7 AM");
+        assert_eq!(said("ifs", 150), "Average from 7 AM to 1 PM", "steps have grown longer");
+        assert_eq!(said("aifs", 12), "Average from 1 PM to 7 PM");
     }
 
     #[test]

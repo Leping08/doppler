@@ -84,7 +84,7 @@ impl Model for Ecmwf {
 
     fn credit(&self) -> Option<Credit> {
         Some(Credit {
-            short: "Based on data and products of ECMWF",
+            short: "Based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF)",
             full: "This service is based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF), www.ecmwf.int. \
              Doppler converts units, works out rates and snow depths, and smooths between points. This ECMWF data is published under a \
              Creative Commons Attribution 4.0 International (CC BY 4.0) licence, creativecommons.org/licenses/by/4.0. ECMWF does not accept any \
@@ -102,10 +102,9 @@ impl Model for Ecmwf {
 
     fn note(&self, field: Field) -> Option<&'static str> {
         match (field, self) {
-            (Field::Rate, Ecmwf::Ifs) => Some("The average over the 3 or 6 hours before"),
-            (Field::Rate, Ecmwf::Aifs) => Some("The average over the 6 hours before. Freezing rain shows as rain"),
+            (Field::Rate, Ecmwf::Aifs) => Some("Freezing rain shows as rain"),
             (Field::Snowfall, _) => Some("Assumes 10 inches of snow from each inch of water"),
-            (Field::Gusts, _) => Some("The strongest in the hour before, or the 3 or 6 hours before after day 3"),
+            (Field::Gusts, _) => Some("The strongest in the hour before. Past 90 hours, in the 3 or 6 hours before"),
             (Field::Cape, _) => Some("For the air with the most energy, not always the air at the ground"),
             _ => None,
         }
