@@ -10,9 +10,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::geo::Point;
-use crate::net::{Client, Result};
+use crate::net::Result;
 use crate::places::Place;
-use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
+use crate::recovery::{Connection, Woke, now_ms};
 use crate::track::Track;
 
 const POLL: Duration = Duration::from_secs(20);
@@ -151,8 +151,7 @@ pub fn whole(key: &str) -> &str {
 }
 
 /// Polls for warnings, publishing each new list with when it was asked for, in Unix milliseconds;
-/// `None` when the service can't be reached. Send to
-/// have it poll at once. Nothing pauses it.
+/// `None` when the service can't be reached. Send to have it poll at once. Nothing pauses it.
 pub fn start(publish: impl Fn(i64, Option<List>) + Send + 'static) -> Sender<()> {
     let events: Vec<String> = Kind::EVENTS.iter().map(|e| e.0.replace(' ', "%20")).collect();
     let url = format!("https://api.weather.gov/alerts/active?status=actual&event={}", events.join(","));
@@ -161,25 +160,34 @@ pub fn start(publish: impl Fn(i64, Option<List>) + Send + 'static) -> Sender<()>
     let held = tx.clone();
     let poll = move || {
         let _held = held;
-        let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
+        let mut connection = Connection::new();
         loop {
             let asked_ms = now_ms();
-            let warnings = client.text(&url).and_then(|json| read(&json));
-            if let Err(error) = &warnings {
-                eprintln!("warnings: {error}");
-            }
-            failures = if warnings.is_ok() { 0 } else { failures + 1 };
-            publish(asked_ms, warnings.ok());
-            let pause = if failures == 0 { POLL } else { retry_after(failures).min(POLL) };
-            if wait(&asks, &mut watch, pause) != Woke::Due {
+            let answer = connection.client.text(&url);
+            let (list, pause) = hear(answer, &mut connection);
+            publish(asked_ms, list);
+            if connection.wait(&asks, pause) != Woke::Due {
                 asks.try_iter().for_each(drop);
-                // Connections opened before a sleep are dead, but would look young.
-                (client, failures) = (Client::new(), 0);
+                connection.reconnect();
             }
         }
     };
     std::thread::Builder::new().name("warning-feed".into()).spawn(poll).expect("spawn the warning thread");
     tx
+}
+
+/// The list in an answer, or `None` when there is none to go by, and how long to wait before the next try.
+fn hear(answer: Result<String>, connection: &mut Connection) -> (Option<List>, Duration) {
+    match answer.and_then(|json| read(&json)) {
+        Ok(list) => {
+            connection.worked();
+            (Some(list), POLL)
+        }
+        Err(error) => {
+            eprintln!("warnings: {error}");
+            (None, connection.failed().min(POLL))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -598,6 +606,20 @@ mod tests {
             assert!(!w[0].contains(Point::default()));
             assert!(w[0].covers(&douglas(&["GAC069"])), "without a shape, its county decides: {odd}");
         }
+    }
+
+    #[test]
+    fn a_failure_is_never_an_empty_list_and_is_tried_again_within_a_poll() {
+        let mut connection = Connection::new();
+        let mut hear = |answer: Result<&str>| {
+            let (list, pause) = hear(answer.map(str::to_owned), &mut connection);
+            (list.map(|list| list.warnings.len()), pause.as_secs())
+        };
+        let lost = [(); 6].map(|()| hear(Err("no way through".into())));
+        assert_eq!(lost, [2, 4, 8, 16, 20, 20].map(|seconds| (None, seconds)));
+        assert_eq!(hear(Ok("<html>Down for maintenance</html>")), (None, 20), "an answer that isn't a list is no better");
+        assert_eq!(hear(Ok(r#"{"features":[]}"#)), (Some(0), 20));
+        assert_eq!(hear(Err("no way through".into())), (None, 2), "an answer starts the count again");
     }
 
     #[test]

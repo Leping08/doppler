@@ -10,6 +10,7 @@ use rune::{NetworkKind, NetworkStatus, PowerEvent, Tx};
 
 use crate::feed::Want;
 use crate::mosaic::Show;
+use crate::net::Client;
 use crate::palette::Moment;
 use crate::sweep::{Format, Scan, Sweep};
 use crate::{Link, State, alerts, rainfall};
@@ -78,6 +79,50 @@ pub fn wait<T>(asks: &Receiver<T>, watch: &mut Watch, time: Duration) -> Woke<T>
             Err(RecvTimeoutError::Disconnected) => return Woke::Quit,
             Err(RecvTimeoutError::Timeout) if left <= LOOK => return if watch.slept() { Woke::Slept } else { Woke::Due },
             Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// A feed's connections to its server, and how many tries in a row have failed.
+pub struct Connection {
+    pub client: Client,
+    watch: Watch,
+    failures: u32,
+}
+
+impl Connection {
+    pub fn new() -> Self {
+        Self { client: Client::new(), watch: Watch::new(), failures: 0 }
+    }
+
+    pub fn worked(&mut self) {
+        self.failures = 0;
+    }
+
+    /// Says how long to wait before trying again: longer as failures follow each other.
+    pub fn failed(&mut self) -> Duration {
+        self.failures += 1;
+        retry_after(self.failures)
+    }
+
+    /// Connections opened before a sleep are dead, but would look young.
+    pub fn reconnect(&mut self) {
+        (self.client, self.failures) = (Client::new(), 0);
+    }
+
+    /// Waits as [`wait`] does, then takes every ask at hand. It has already reconnected if the Mac slept.
+    pub fn wait<T>(&mut self, asks: &Receiver<T>, time: Duration) -> Woke<Vec<T>> {
+        match wait(asks, &mut self.watch, time) {
+            Woke::Asked(ask) => {
+                self.failures = 0;
+                Woke::Asked(std::iter::once(ask).chain(asks.try_iter()).collect())
+            }
+            Woke::Slept => {
+                self.reconnect();
+                Woke::Slept
+            }
+            Woke::Due => Woke::Due,
+            Woke::Quit => Woke::Quit,
         }
     }
 }
@@ -341,6 +386,24 @@ mod tests {
         let waits: Vec<u64> = (1..=6).map(|n| retry_after(n).as_secs()).collect();
         assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
         assert_eq!(retry_after(u32::MAX), SLOWEST_RETRY);
+    }
+
+    #[test]
+    fn a_sleep_or_an_ask_starts_the_count_of_failures_again() {
+        let (tx, asks) = mpsc::channel::<u8>();
+        let mut connection = Connection::new();
+        let seconds = |connection: &mut Connection| connection.failed().as_secs();
+        assert_eq!([seconds(&mut connection), seconds(&mut connection)], [2, 4]);
+        assert_eq!(connection.wait(&asks, Duration::ZERO), Woke::Due);
+        assert_eq!(seconds(&mut connection), 8, "a wait that runs out changes nothing");
+        connection.watch.wall_ms -= 3_600_000;
+        assert_eq!(connection.wait(&asks, Duration::from_secs(600)), Woke::Slept);
+        assert_eq!(seconds(&mut connection), 2);
+        (1..=3).for_each(|ask| tx.send(ask).unwrap());
+        assert_eq!(connection.wait(&asks, Duration::from_secs(600)), Woke::Asked(vec![1, 2, 3]));
+        assert_eq!(seconds(&mut connection), 2);
+        connection.worked();
+        assert_eq!(seconds(&mut connection), 2);
     }
 
     #[test]
