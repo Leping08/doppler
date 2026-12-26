@@ -258,50 +258,6 @@ fn rainfall_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return output(vec4<f32>(c.rgb / c.a, c.a));
 }
 
-// ---- satellite clouds: `codes` holds how cold each pixel is, 0 where there's no data
-// b: the coldest cloud's colour and strength. c: rows, columns, then columns and rows per Mercator
-// unit. `center` is the camera's from the picture's north-west corner.
-
-@vertex
-fn clouds_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    return radar_corner(i);
-}
-
-// Weights of four neighbours on a smooth curve: the satellite's pixels are much coarser than the
-// screen's, and straight blending would show their corners.
-fn spline(t: f32) -> vec4<f32> {
-    let u = 1.0 - t;
-    return vec4<f32>(u * u * u, 3.0 * t * t * t - 6.0 * t * t + 4.0, 3.0 * u * u * u - 6.0 * u * u + 4.0, t * t * t) / 6.0;
-}
-
-@fragment
-fn clouds_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<i32>(view.c.yx);
-    let p = (view.center + (at.xy - view.slot.xy - view.slot.zw * 0.5) / view.scale) * view.c.zw;
-    if any(p < vec2<f32>(0.0)) || any(p >= view.c.yx) { discard; }
-    // Its own edge stays sharp: past it nothing is known.
-    if textureLoad(codes, vec2<i32>(p), 0).r == 0u { discard; }
-    let corner = floor(p - 0.5);
-    let across = spline(p.x - 0.5 - corner.x);
-    let down = spline(p.y - 0.5 - corner.y);
-    var sum = 0.0;
-    var weight = 0.0;
-    for (var i = 0; i < 16; i++) {
-        let step = vec2<i32>(i & 3, i >> 2);
-        let code = textureLoad(codes, clamp(vec2<i32>(corner) + step - 1, vec2<i32>(0), size - 1), 0).r;
-        if code == 0u { continue; }
-        let w = across[step.x] * down[step.y];
-        sum += f32(code) * w;
-        weight += w;
-    }
-    // Bare ground is about 70 to 130, and 150 at -15 C; the highest tops pass 220. Starting any lower
-    // would tint cold, clear ground, and low cloud is as warm as the ground anyway.
-    let cloud = smoothstep(135.0, 225.0, sum / max(weight, 0.001));
-    let alpha = view.b.a * cloud;
-    if alpha < 0.004 { discard; }
-    return output(vec4<f32>(view.b.rgb, alpha));
-}
-
 // ---- day and night, and the line between them
 // a.x: pixels per point. b: sin and cos of the sun's declination, how far east of it the vertices'
 // origin is in radians, and that origin's mercator latitude. c and ink: the washes over night and day.

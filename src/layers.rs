@@ -3,12 +3,15 @@
 use serde::{Deserialize, Serialize};
 
 use crate::State;
+use crate::satellite::kind::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layers {
     pub cells: bool,
     pub satellite: bool,
+    /// The kind of picture the satellite layer shows.
+    pub clouds: Kind,
     pub stations: bool,
     /// Day and night, and the sun at a place.
     pub sun: bool,
@@ -18,7 +21,7 @@ pub struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { cells: false, satellite: false, stations: false, sun: false, names: true }
+        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, sun: false, names: true }
     }
 }
 

@@ -17,7 +17,9 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
     let line = || el().w_full().h(1.0).fill(t.tint(0.07));
     let rows = |commands: &[Command]| commands.iter().fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
     let list = col().key("layers-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default());
-    let list = list.child(rows(&LAYERS)).child(line()).child(rows(&RAINFALL)).child(line()).child(rows(&VIEWS));
+    // Under the clouds' own row, which comes second.
+    let layers = rows(&LAYERS[..2]).pb(0.0).child(satellite::kinds(s));
+    let list = list.child(layers).child(rows(&LAYERS[2..]).pt(0.0)).child(line()).child(rows(&RAINFALL)).child(line()).child(rows(&VIEWS));
     let panel = solid(glass(t, col().child(list))).key("layers-panel").w(LAYERS_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("layers-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }

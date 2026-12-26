@@ -1,7 +1,8 @@
 //! Blocking HTTPS for the feed threads.
 
 use std::io::Read;
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -10,8 +11,24 @@ pub fn is_refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
     matches!(error.downcast_ref(), Some(ureq::Error::StatusCode(400..500)))
 }
 
+/// Requests under way that nothing may hold up.
+static PRESSING: AtomicUsize = AtomicUsize::new(0);
+
 #[derive(Clone)]
-pub struct Client(ureq::Agent);
+pub struct Client {
+    agent: ureq::Agent,
+    /// Lets every other feed's requests go first.
+    patient: bool,
+}
+
+/// Held while a request that others wait for is under way.
+struct Turn(bool);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        PRESSING.fetch_sub(self.0 as usize, Ordering::Relaxed);
+    }
+}
 
 impl Client {
     pub fn new() -> Self {
@@ -23,23 +40,59 @@ impl Client {
             .user_agent(concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)"))
             .max_idle_connections_per_host(16)
             .build();
-        Self(config.into())
+        Self { agent: config.into(), patient: false }
+    }
+
+    /// For pictures under the radar, which are large and can wait for it.
+    pub fn patient() -> Self {
+        Self { patient: true, ..Self::new() }
+    }
+
+    /// Waits while more pressing requests are under way, though never for long: on a slow connection
+    /// there may always be one.
+    fn turn(&self) -> Turn {
+        const LONGEST: Duration = Duration::from_secs(1);
+        if !self.patient {
+            PRESSING.fetch_add(1, Ordering::Relaxed);
+            return Turn(true);
+        }
+        let start = Instant::now();
+        while PRESSING.load(Ordering::Relaxed) > 0 && start.elapsed() < LONGEST {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Turn(false)
+    }
+
+    /// Part of a file: `len` bytes from a place in it, or fewer if it ends first.
+    pub fn range(&self, url: &str, from: u64, len: usize) -> Result<Vec<u8>> {
+        let _turn = self.turn();
+        let last = from + (len as u64).max(1) - 1;
+        let mut answer = self.agent.get(url).header("Range", format!("bytes={from}-{last}")).call()?;
+        let place = answer.headers().get("Content-Range").and_then(|v| v.to_str().ok()).unwrap_or_default();
+        // A server may ignore the range and send the whole file.
+        if answer.status().as_u16() != 206 || !place.starts_with(&format!("bytes {from}-")) {
+            return Err("the server didn't send the part asked for".into());
+        }
+        Ok(answer.body_mut().with_config().limit(len as u64 + 1).read_to_vec()?)
     }
 
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>> {
-        Ok(self.0.get(url).call()?.body_mut().with_config().limit(32 << 20).read_to_vec()?)
+        let _turn = self.turn();
+        Ok(self.agent.get(url).call()?.body_mut().with_config().limit(32 << 20).read_to_vec()?)
     }
 
     /// An answer of at most `most` bytes, with its headers.
     pub fn answer(&self, url: &str, most: u64) -> Result<(ureq::http::HeaderMap, Vec<u8>)> {
-        let mut answer = self.0.get(url).call()?;
+        let _turn = self.turn();
+        let mut answer = self.agent.get(url).call()?;
         let body = answer.body_mut().with_config().limit(most).read_to_vec()?;
         Ok((answer.headers().clone(), body))
     }
 
     /// The file and its tag, or `None` if it's still the one tagged.
     pub fn bytes_unless(&self, url: &str, tag: Option<&str>) -> Result<Option<(Vec<u8>, Option<String>)>> {
-        let mut ask = self.0.get(url);
+        let _turn = self.turn();
+        let mut ask = self.agent.get(url);
         if let Some(tag) = tag {
             ask = ask.header("If-None-Match", tag);
         }
@@ -53,7 +106,8 @@ impl Client {
 
     /// A large file, which may take a minute, given up as soon as `wanted` says no.
     pub fn bytes_while(&self, url: &str, mut wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
-        let mut response = self.0.get(url).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
+        let _turn = self.turn();
+        let mut response = self.agent.get(url).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
         let mut body = response.body_mut().with_config().limit(32 << 20).reader();
         let (mut bytes, mut chunk) = (Vec::new(), vec![0; 64 << 10]);
         while wanted() {
@@ -67,5 +121,32 @@ impl Client {
 
     pub fn text(&self, url: &str) -> Result<String> {
         Ok(String::from_utf8(self.bytes(url)?)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_patient_request_waits_for_the_others_but_not_for_ever() {
+        let (radar, clouds) = (Client::new(), Client::patient());
+        let under_way = radar.turn();
+        let start = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(under_way);
+            });
+            clouds.turn();
+        });
+        assert!(start.elapsed() >= Duration::from_millis(90));
+        let _stuck = radar.turn();
+        let start = Instant::now();
+        clouds.turn();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let start = Instant::now();
+        radar.turn();
+        assert!(start.elapsed() < Duration::from_millis(90), "the radar waits for no one");
     }
 }

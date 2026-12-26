@@ -107,7 +107,7 @@ mod platform {
     pub fn leave_to_window() {}
 }
 
-/// Whether a key pressed with the Globe key is for AppKit, such as E for emoji. Arrows, F1 and the
+/// Whether a key pressed with the Globe key is for AppKit, such as F for full screen. Arrows, F1 and the
 /// like say Globe is down even when it isn't. A key our menus have would run its item there, so it
 /// goes to the window, where a text field can have it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -124,10 +124,10 @@ mod tests {
 
     #[test]
     fn globe_shortcuts_are_the_systems_unless_our_menus_would_take_them() {
-        for key in ['e', 'f', 'E', 'q', 'a'] {
+        for key in ['f', 'F', 'q', 'a'] {
             assert!(is_systems(key as u16), "{key}");
         }
-        for key in ['n', 'N', 'c', 'B', '0', ' '] {
+        for key in ['n', 'N', 'c', 'B', 'e', '0', ' '] {
             assert!(!is_systems(key as u16), "{key}");
         }
         // The left arrow, F1 and page up.

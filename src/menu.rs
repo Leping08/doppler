@@ -8,12 +8,14 @@ use crate::State;
 use crate::command::Command;
 use crate::palette::Product;
 use crate::rainfall::Period;
+use crate::satellite::kind::Kind;
 
 /// The menus between Edit and Window, each in groups with a line between them. Settings is in the
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
         &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::Names],
+        &[Command::Clouds(Kind::Infrared), Command::Clouds(Kind::WaterVapor), Command::Clouds(Kind::Visible), Command::NextClouds],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
         &[Command::Compare, Command::Theme],
         &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],
@@ -181,7 +183,8 @@ mod tests {
         assert_eq!(listed.len(), Command::ALL.len());
         for &command in Command::ALL {
             assert!(listed.contains(&command), "{command:?} is in no menu");
-            assert!(shortcut(command).is_some(), "{command:?} shows no key");
+            // Kinds of cloud picture share one that goes through them.
+            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_)), "{command:?} shows no key");
         }
         assert_eq!(shortcut(Command::PreviousRadar).unwrap().to_string(), "shift+b");
         assert_eq!(shortcut(Command::Play).unwrap().to_string(), "space");

@@ -1,6 +1,7 @@
 //! Draws the map at its slot in Rune's scene: land, the radar sweep, borders and warnings.
 
 mod cells;
+mod clouds;
 mod sun;
 
 use std::collections::HashMap;
@@ -26,7 +27,7 @@ use crate::mosaic::{self, Grid, Mosaic};
 use crate::palette::{Moment, Product};
 use crate::rainfall;
 use crate::rotation::REACH_M;
-use crate::satellite::{Frame as Ground, Picture};
+use crate::satellite::Picture;
 use crate::sweep::Sweep;
 use crate::theme::Theme;
 use crate::track::{Track, middle};
@@ -96,7 +97,6 @@ struct Pipelines {
     line: RenderPipeline,
     radar: RenderPipeline,
     national: RenderPipeline,
-    clouds: RenderPipeline,
     rainfall: RenderPipeline,
     sun: RenderPipeline,
 }
@@ -108,11 +108,6 @@ struct SweepTexture {
 
 struct GridTexture {
     grid: Arc<Grid>,
-    group: BindGroup,
-}
-
-struct CloudTexture {
-    picture: Arc<Picture>,
     group: BindGroup,
 }
 
@@ -137,7 +132,7 @@ struct Engine {
     /// Sweeps already uploaded, so a loop uploads each of its frames once.
     sweeps: Vec<SweepTexture>,
     grids: Vec<GridTexture>,
-    clouds: Vec<CloudTexture>,
+    clouds: clouds::Clouds,
     /// The rainfall on show, and the one before it.
     totals: Vec<GridTexture>,
     shapes: Option<Shapes>,
@@ -183,7 +178,7 @@ impl Engine {
             sites: buffer(device, cast_slice(&sites), BufferUsages::VERTEX),
             sweeps: Vec::new(),
             grids: Vec::new(),
-            clouds: Vec::new(),
+            clouds: clouds::Clouds::new(device),
             totals: Vec::new(),
             shapes: None,
             ruler: None,
@@ -217,15 +212,6 @@ impl Engine {
         }
         if self.shapes.as_ref().is_none_or(|s| !Arc::ptr_eq(&s.of, warnings)) {
             self.shapes = Some(Shapes::new(device, warnings));
-        }
-    }
-
-    fn prepare_clouds(&mut self, device: &Device, queue: &Queue, picture: Option<&Arc<Picture>>) {
-        self.clouds.retain(|c| Arc::strong_count(&c.picture) > 1);
-        if let Some(picture) = picture.filter(|picture| self.clouds.iter().all(|c| !Arc::ptr_eq(&c.picture, picture))) {
-            let Ground { cols, rows, .. } = picture.frame;
-            let group = self.upload(device, queue, &Product::table_of(Moment::Reflectivity), [rows, cols], &picture.cold, &[]);
-            self.clouds.push(CloudTexture { picture: picture.clone(), group });
         }
     }
 
@@ -302,7 +288,6 @@ impl Engine {
             line: build("line", &[], PrimitiveTopology::TriangleStrip, &[Some(segments)]),
             radar: build("radar", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             national: build("national", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
-            clouds: build("clouds", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             rainfall: build("rainfall", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             sun: build("sun", &[], PrimitiveTopology::TriangleStrip, &[]),
         };
@@ -322,9 +307,7 @@ impl Engine {
         pass.set_index_buffer(self.land_indices.slice(..), IndexFormat::Uint32);
         pass.draw_indexed(0..self.land_count, 0, 0..1);
 
-        if let Some(texture) = scene.clouds.and_then(|picture| self.clouds.iter().find(|c| Arc::ptr_eq(&c.picture, picture))) {
-            self.clouds(pass, texture, pipelines, scene, base);
-        }
+        self.clouds.draw(pass, format, scene, &base);
         // Under every echo, so that none changes colour.
         if let Some(sun) = scene.sun {
             sun::draw(pass, &pipelines.sun, sun, scene, base);
@@ -414,21 +397,6 @@ impl Engine {
         if let Some(couplet) = &self.couplet {
             couplet.draw(pass, &pen, paint.rotation, halo, &self.sites);
         }
-    }
-
-    fn clouds(&self, pass: &mut RenderPass<'_>, texture: &CloudTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
-        let (Ground { area, cols, rows }, center) = (texture.picture.frame, scene.camera.center);
-        let across = [area.max.x - area.min.x, area.max.y - area.min.y];
-        let view = View {
-            center: [(center.x - area.min.x) as f32, (center.y - area.min.y) as f32],
-            b: scene.theme.paint().cloud,
-            c: [rows as f32, cols as f32, (cols as f64 / across[0]) as f32, (rows as f64 / across[1]) as f32],
-            ..base
-        };
-        pass.set_pipeline(&pipelines.clouds);
-        pass.set_bind_group(0, &texture.group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
-        pass.draw(0..4, 0..1);
     }
 
     fn national(&self, pass: &mut RenderPass<'_>, texture: &GridTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
@@ -795,7 +763,7 @@ impl Compositor<State> for Map {
             let scale = (state.camera.scale() * DENSITY) as f32;
             if state.is_playing() { m.half.clone() } else { detail(m, scale).clone() }
         });
-        engine.prepare_clouds(f.device, f.queue, state.clouds());
+        engine.clouds.prepare(f.device, f.queue, state.clouds(), state.theme);
         engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !raining)), grid.as_ref(), rain, &state.warnings);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
@@ -812,6 +780,7 @@ impl Compositor<State> for Map {
             let [left, right] = state.products();
             let product = side.pick(left, right);
             engine.pipelines(device, site.format);
+            engine.clouds.pipeline(device, site.format);
             let [x, y, w, h] = site.instance.rect;
             let scene = Scene {
                 camera: state.camera,

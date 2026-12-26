@@ -62,8 +62,6 @@ pub struct Paint {
     pub current_site: [f32; 3],
     pub measure: [f32; 3],
     pub rotation: [f32; 3],
-    /// The coldest cloud tops, and how strongly they show.
-    pub cloud: [f32; 4],
     /// Laid over land and water where it's fully night, and where it's day.
     pub night: [f32; 4],
     pub day: [f32; 4],
@@ -182,7 +180,6 @@ impl Theme {
                 current_site: [1.0, 1.0, 1.0],
                 measure: [0.36, 0.74, 1.0],
                 rotation: [0.95, 0.68, 1.0],
-                cloud: [0.74, 0.8, 0.9, 0.36],
                 night: [0.0, 0.004, 0.02, 0.62],
                 day: [0.9, 0.93, 1.0, 0.07],
                 sunrise: [1.0, 0.91, 0.64],
@@ -197,7 +194,6 @@ impl Theme {
                 current_site: [0.06, 0.08, 0.12],
                 measure: [0.05, 0.36, 0.86],
                 rotation: [0.52, 0.08, 0.72],
-                cloud: [0.47, 0.46, 0.47, 0.36],
                 night: [0.13, 0.17, 0.36, 0.36],
                 day: [1.0, 1.0, 1.0, 0.0],
                 sunrise: [0.86, 0.66, 0.1],

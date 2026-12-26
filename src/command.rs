@@ -5,6 +5,7 @@ use rune::Tx;
 use crate::State;
 use crate::palette::Product;
 use crate::rainfall::Period;
+use crate::satellite::kind::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -20,6 +21,8 @@ pub enum Command {
     Compare,
     Cells,
     Satellite,
+    Clouds(Kind),
+    NextClouds,
     Stations,
     Sun,
     Names,
@@ -63,6 +66,10 @@ impl Command {
         Command::Compare,
         Command::Cells,
         Command::Satellite,
+        Command::Clouds(Kind::Infrared),
+        Command::Clouds(Kind::WaterVapor),
+        Command::Clouds(Kind::Visible),
+        Command::NextClouds,
         Command::Stations,
         Command::Sun,
         Command::Names,
@@ -98,6 +105,8 @@ impl Command {
             Command::Compare => "Side by side",
             Command::Cells => "Storm cells",
             Command::Satellite => "Satellite clouds",
+            Command::Clouds(kind) => kind.name(),
+            Command::NextClouds => "Next cloud picture",
             Command::Stations => "Weather stations",
             Command::Sun => "Sunrise and sunset",
             Command::Names => "County and highway names",
@@ -138,6 +147,7 @@ impl Command {
             Command::Compare => "v",
             Command::Cells => "c",
             Command::Satellite => "i",
+            Command::NextClouds => "e",
             Command::Stations => "o",
             Command::Sun => "u",
             Command::Names => "h",
@@ -157,6 +167,8 @@ impl Command {
             Command::Theme => "t",
             // Arrows and shortcuts with ⌘ have no text of their own.
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
+            // `NextClouds` goes through these.
+            Command::Clouds(_) => return None,
         })
     }
 
@@ -184,6 +196,8 @@ impl State {
             Command::Compare => self.toggle_compare(),
             Command::Cells => self.toggle_cells(),
             Command::Satellite => self.toggle_satellite(),
+            Command::Clouds(kind) => self.show_clouds(kind),
+            Command::NextClouds => self.next_clouds(),
             Command::Stations => self.toggle_stations(),
             Command::Sun => self.layers.sun = !self.layers.sun,
             Command::Names => self.layers.names = !self.layers.names,
@@ -220,6 +234,7 @@ impl State {
             Command::Compare => self.is_split(),
             Command::Cells => self.layers.cells,
             Command::Satellite => self.layers.satellite,
+            Command::Clouds(kind) => self.layers.satellite && self.layers.clouds == kind,
             Command::Stations => self.layers.stations,
             Command::Sun => self.layers.sun,
             Command::Names => self.layers.names,

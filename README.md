@@ -41,7 +41,8 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | R | Measure rotation: click where inbound meets outbound. Click elsewhere to move it, Esc to end |
 | X | Cross-section: click two points to see a slice through the storm between them, by height. Striped areas weren't scanned |
 | C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
-| I | Satellite clouds under the radar |
+| I | Satellite clouds under the radar: infrared, water vapor or visible |
+| E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | U | Sunrise and sunset: day, twilight and night on the map, the line where the sun is rising or setting, and the sun's direction, height and times at a place |
 | H | County and highway names, which appear as you zoom in |
@@ -89,8 +90,23 @@ left.
   what stands in for it. They are estimates, and snow counts as the water in it.
 - `cells.rs` reads the radar's own storm tracking and circulation products. They are estimates too: they
   miss storms and flag false ones.
-- `satellite.rs` fetches infrared pictures from NOAA nowCOAST. Infrared shows cold cloud tops, so low
-  cloud and fog may not show, and very cold ground can look like thin cloud. Alaska isn't covered.
+- `satellite.rs` keeps the clouds that go with the radar scan on show, and says how old they are. They come
+  from the GOES-East and GOES-West satellites, about 3 minutes after a scan of the lower 48 states begins,
+  every 5 minutes. Alaska, and views that reach well past the states, use scans of the whole disk, every 10
+  minutes. The satellite is too low in the sky over Alaska's far northern tip, so that stays empty.
+- `satellite/kind.rs` holds the three kinds of picture and their colours. Infrared (channel 13) shows cold
+  cloud tops day and night, so low cloud and fog may not show, and very cold ground can look like thin cloud.
+  Water vapor (channel 9) shows moist and dry air a few miles up, not at the ground. Visible (channel 2) shows
+  sunlit cloud, and snow looks much the same. Where the sun is too low for it, the map is striped.
+- `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in
+  view. Under the satellite a pixel is 2 km across, or 0.5 km for visible up close. Over the northern states
+  it's up to twice as tall. `satellite/hdf5.rs` reads those files, and `satellite/sunlight.rs` evens out visible
+  pictures from morning to evening.
+- `satellite/nowcoast.rs` fetches coarser pictures from NOAA nowCOAST when the files can't be had. The clouds'
+  label says so. Its water vapor is from higher up, channel 8, and its infrared is channel 14.
+- `gpu/clouds.rs` and `gpu/clouds.wgsl` draw the clouds. The shader places each pixel on the curved Earth as
+  the satellite saw it, so they line up with the map at ground level. High cloud leans away from the satellite,
+  though: the top of a tall storm can show 10 miles or more beyond its rain.
 - `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
 - `sun.rs` works out where the sun is on your Mac, with NOAA's solar equations. Rising and setting times are for
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by

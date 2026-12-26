@@ -29,6 +29,7 @@ use crate::palette::{Moment, Product};
 use crate::places::Place;
 use crate::rainfall::{Period, Source};
 use crate::rotation::{self, NEAREST_M, REACH_M, Reading};
+use crate::satellite::kind::Kind as Clouds;
 use crate::theme::Theme;
 use crate::track::{self, arrival_text};
 use crate::units::{Distance, Height, Temperature, Units, Wind};
@@ -127,15 +128,17 @@ fn ground(s: &State, side: Side) -> El {
 const NOTE_H: f32 = 32.0;
 const NOTES_W: f32 = 300.0;
 
-/// What each layer has to say for itself.
-fn notes(s: &State) -> impl Iterator<Item = El> {
+/// What each layer has to say for itself, and how tall that is with the gap under it.
+fn notes(s: &State) -> Vec<(El, f32)> {
     let t = s.theme;
     let stations = stations::note(s, crate::recovery::now_ms()).map(|(words, doubtful)| (words.to_owned(), doubtful));
-    [("cells", cells::note(s)), ("satellite", satellite::note(s)), ("stations", stations)].into_iter().filter_map(move |(key, note)| {
-        let (words, doubtful) = note?;
+    let line = |key: &'static str, (words, doubtful): (String, bool)| {
         let line = text(words).font(SMALL).color(if doubtful { t.amber() } else { t.soft() });
-        Some(glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0))
-    })
+        (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0), NOTE_H)
+    };
+    let key = satellite::key(s).map(|key| (key, satellite::KEY_H + 6.0));
+    let notes = [cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n))];
+    notes.into_iter().flatten().collect()
 }
 
 /// Where a stack of cards `height` tall goes above the dock at the left, and above the rainfall.
@@ -152,12 +155,12 @@ fn side_h(s: &State) -> f32 {
 
 /// How much of the corner above the dock the layers' notes take.
 fn notes_h(s: &State) -> f32 {
-    notes(s).count() as f32 * NOTE_H
+    notes(s).iter().map(|n| n.1).sum()
 }
 
 fn layer_notes(s: &State) -> El {
-    let top = above_dock(s, notes_h(s) - 6.0);
-    let notes: Vec<El> = notes(s).collect();
+    let (notes, heights): (Vec<El>, Vec<f32>) = notes(s).into_iter().unzip();
+    let top = above_dock(s, heights.iter().sum::<f32>() - 6.0);
     col().key("layer-notes").absolute(MARGIN, top).frame_motion(Anim::INSTANT).inert().gap(6.0).items_start().children(notes)
 }
 
@@ -1330,7 +1333,16 @@ pub const SCENES: &[Scene] = &[
         crate::satellite::example(s);
         s.theme = Theme::Light;
     }),
+    ("clouds-visible", |s| crate::satellite::example_of(s, Clouds::Visible, false)),
+    ("clouds-dusk", |s| crate::satellite::example_of(s, Clouds::Visible, true)),
+    ("clouds-vapor", |s| {
+        crate::satellite::example_of(s, Clouds::WaterVapor, false);
+        s.layers_open = true;
+    }),
+    // The rest wait for the feed's own.
     ("satellite", |s| s.layers.satellite = true),
+    ("satellite-visible", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::Visible)),
+    ("satellite-vapor", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::WaterVapor)),
     ("satellite-national", |s| (s.layers.satellite, s.national, s.camera) = (true, true, geo::country(s.size))),
     ("compare", compare::scene),
     ("compare-light", |s| {

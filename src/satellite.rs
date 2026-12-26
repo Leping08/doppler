@@ -1,12 +1,19 @@
-//! Infrared satellite clouds, under the radar.
+//! Satellite clouds, under the radar: infrared, water vapor or visible.
 //!
-//! NOAA's nowCOAST serves the GOES satellites' longwave window channel, which works day and night,
-//! every five minutes. Each picture covers the view and some ground around it, in the map's own
-//! projection. Its greys say how cold the ground or cloud top is: high cloud is cold.
+//! The pictures come from the GOES satellites' own files, which NOAA puts in public buckets about
+//! three minutes after a scan begins, every five minutes. Only the squares in view are fetched. When
+//! the files can't be had, NOAA's nowCOAST stands in with coarser pictures.
 
-use std::io::Cursor;
+pub mod goes;
+mod hdf5;
+pub mod kind;
+pub mod nowcoast;
+mod sunlight;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rune::AppHandle;
@@ -17,8 +24,10 @@ use crate::geo::{Camera, Point};
 use crate::net::{Client, Result};
 use crate::recovery::{Watch, Woke, now_ms, retry_after, wait};
 
-const SERVICE: &str = "https://nowcoast.noaa.gov/geoserver/satellite/goes_longwave_imagery/ows?service=WMS&version=1.3.0";
-const LAYER: &str = "goes_longwave_imagery";
+use goes::{Entry, Window};
+use kind::{DARK, Kind, NO_DATA};
+use nowcoast::{COVERAGE, Frame};
+
 const POLL: Duration = Duration::from_secs(60);
 const WORKERS: usize = 3;
 /// Pictures in a row that can't be had before waiting a while.
@@ -26,27 +35,22 @@ const MOST_BAD: usize = 3;
 /// The most pictures wanted at once. An hour has 13.
 const MOST: usize = 16;
 const MOST_LISTING_BYTES: u64 = 1 << 20;
-/// One of the largest pictures takes about a megabyte.
-const MOST_PICTURE_BYTES: u64 = 8 << 20;
+/// How long nowCOAST stands in before the satellites' files are tried again.
+const STAND_IN: Duration = Duration::from_secs(5 * 60);
 
-/// Pictures reach the service about 10 minutes after they're taken, and sometimes more.
+/// Pictures come about 3 minutes after they're taken, 10 for the whole disk, and sometimes more.
 const EARLIER_MS: i64 = 20 * 60_000;
 /// A picture from after the scan is no more than the gap between two, so that now never shows over then.
 const LATER_MS: i64 = 5 * 60_000;
 /// Past this, the clouds have moved enough to say how far apart the two are.
 const NOTABLE_MS: i64 = 5 * 60_000;
+/// Both satellites scan the lower 48 states at once, and their files come seconds apart. One whose
+/// newest is older than this has stopped, and isn't waited for.
+const TOGETHER_MS: i64 = 4 * 60_000;
+const STOPPED_MS: i64 = 12 * 60_000;
 
 /// How long the map must be still before its clouds are fetched.
 const SETTLE_SECONDS: f64 = 0.4;
-/// How far a picture reaches, against the view.
-const REACH: f64 = 1.5;
-/// It reaches at least this far from its centre. The satellite sees no detail finer than about 2 km,
-/// so up close more ground costs little.
-const LEAST_REACH_M: f64 = 500_000.0;
-const FINEST_M: f64 = 1500.0;
-const MOST_PIXELS: f64 = 1600.0;
-/// A picture is replaced once the view could show one this many times finer.
-const COARSE: f64 = 1.6;
 
 /// A piece of the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,9 +58,6 @@ pub struct Area {
     pub min: Point,
     pub max: Point,
 }
-
-/// The ground the service has pictures of. Alaska is beyond it.
-static COVERAGE: LazyLock<Area> = LazyLock::new(|| Area { min: Point::from_lat_lon(50.55, -179.5), max: Point::from_lat_lon(10.92, -50.75) });
 
 impl Area {
     fn of(camera: Camera, size: [f32; 2]) -> Self {
@@ -69,93 +70,118 @@ impl Area {
         (min.x < max.x && min.y < max.y).then_some(Self { min, max })
     }
 
-    fn extent(self) -> f64 {
-        (self.max.x - self.min.x) * (self.max.y - self.min.y)
-    }
-
     fn holds(self, inner: Self) -> bool {
         self.min.x <= inner.min.x && self.min.y <= inner.min.y && self.max.x >= inner.max.x && self.max.y >= inner.max.y
     }
+
+    /// Places spread evenly inside it, so many across and down.
+    fn sample(self, across: usize) -> impl Iterator<Item = Point> {
+        let along = move |from: f64, to: f64, i: usize| from + (to - from) * (i as f64 + 0.5) / across as f64;
+        (0..across * across).map(move |i| Point { x: along(self.min.x, self.max.x, i % across), y: along(self.min.y, self.max.y, i / across) })
+    }
 }
 
-/// The ground a picture covers, and its pixels across and down.
+/// Where a sheet's pixels lie.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Frame {
-    pub area: Area,
-    pub cols: usize,
-    pub rows: usize,
+pub enum Ground {
+    /// As a satellite sees them.
+    Sky(Window),
+    /// Laid out on the map.
+    Map(Frame),
 }
 
-impl Frame {
-    /// The picture to fetch for a view, if the service covers any of it.
-    fn around(camera: Camera, size: [f32; 2]) -> Option<Self> {
-        let view = Area::of(camera, size);
-        view.meet(*COVERAGE)?;
-        let (center, least) = (camera.center, LEAST_REACH_M * camera.center.per_metre());
-        let half = |across: f64| (across / 2.0 * REACH).max(least);
-        let (w, h) = (half(view.max.x - view.min.x), half(view.max.y - view.min.y));
-        let around = Area { min: Point { x: center.x - w, y: center.y - h }, max: Point { x: center.x + w, y: center.y + h } };
-        let area = around.meet(*COVERAGE)?;
-        let (w, h) = (area.max.x - area.min.x, area.max.y - area.min.y);
-        let pixel = (1.0 / camera.scale()).max(FINEST_M * center.per_metre()).max(w.max(h) / MOST_PIXELS);
-        let count = |across: f64| (across / pixel).round().max(1.0) as usize;
-        Some(Self { area, cols: count(w), rows: count(h) })
+impl Ground {
+    /// Pixels across and down.
+    pub fn size(self) -> [usize; 2] {
+        match self {
+            Ground::Sky(w) => [w.cols, w.rows],
+            Ground::Map(f) => [f.cols, f.rows],
+        }
+    }
+}
+
+/// One satellite's part of a picture, or the whole of one from nowCOAST.
+pub struct Sheet {
+    pub ground: Ground,
+    /// The file it's from, if it's a satellite's own.
+    file: String,
+    /// A code for each pixel. See [`Kind`].
+    pub codes: Vec<u8>,
+}
+
+impl Sheet {
+    /// The code at a place, if there's data for it.
+    fn at(&self, p: Point) -> Option<u8> {
+        let [x, y] = match self.ground {
+            Ground::Sky(window) => window.cell(p)?,
+            Ground::Map(frame) => frame.cell(p),
+        };
+        let [cols, rows] = self.ground.size();
+        let inside = (0.0..cols as f64).contains(&x) && (0.0..rows as f64).contains(&y);
+        inside.then(|| self.codes[y as usize * cols + x as usize]).filter(|&code| code != NO_DATA)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// The satellites' own files.
+    Files,
+    NowCoast,
+}
+
+/// What to fetch for a view: from the satellites' files, and from nowCOAST in case they can't be had.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub kind: Kind,
+    windows: Vec<Window>,
+    frame: Option<Frame>,
+}
+
+impl Plan {
+    fn around(camera: Camera, size: [f32; 2], kind: Kind, looping: bool) -> Option<Self> {
+        let (windows, frame) = (goes::windows(Area::of(camera, size), kind, looping), Frame::around(camera, size, kind));
+        (!windows.is_empty() || frame.is_some()).then_some(Self { kind, windows, frame })
     }
 
-    /// Mercator units per pixel.
-    fn pixel(self) -> f64 {
-        (self.area.max.x - self.area.min.x) / self.cols as f64
-    }
-
-    /// Whether it still does for a view, or another should be fetched.
-    fn serves(self, camera: Camera, size: [f32; 2]) -> bool {
-        let Some(view) = Area::of(camera, size).meet(*COVERAGE) else { return false };
-        self.area.holds(view) && Self::around(camera, size).is_some_and(|best| self.pixel() <= best.pixel() * COARSE)
-    }
-
-    fn url(self, ms: i64) -> Result<String> {
-        const HALF_WORLD_M: f64 = 20_037_508.342_789;
-        let [west, east] = [self.area.min.x, self.area.max.x].map(|x| (x * 2.0 - 1.0) * HALF_WORLD_M);
-        let [north, south] = [self.area.min.y, self.area.max.y].map(|y| (1.0 - y * 2.0) * HALF_WORLD_M);
-        // As the service lists it: one written any other way counts as a near miss.
-        let time = jiff::Timestamp::from_millisecond(ms)?.strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
-        let (cols, rows) = (self.cols, self.rows);
-        Ok(format!(
-            "{SERVICE}&request=GetMap&layers={LAYER}&styles=&crs=EPSG:3857&format=image/png&transparent=true\
-             &width={cols}&height={rows}&bbox={west:.0},{south:.0},{east:.0},{north:.0}&time={time}"
-        ))
+    /// Whether it still does for a view, or another should be made.
+    fn serves(&self, camera: Camera, size: [f32; 2], kind: Kind, looping: bool) -> bool {
+        self.kind == kind
+            && self.frame.is_none_or(|f| f.serves(camera, size, kind))
+            && self.frame.is_some() == Area::of(camera, size).meet(*COVERAGE).is_some()
+            && goes::serve(&self.windows, Area::of(camera, size), kind, looping)
     }
 }
 
 pub struct Picture {
     /// When it was taken, in Unix milliseconds.
     pub ms: i64,
-    pub frame: Frame,
-    /// How cold each pixel is, from 1 to 255. 0 is no data.
-    pub cold: Vec<u8>,
+    pub plan: Plan,
+    pub origin: Origin,
+    /// From GOES-East, then GOES-West, if both see the view.
+    pub sheets: Vec<Sheet>,
 }
 
 impl Picture {
-    /// The share of a view it has data for.
-    fn share(&self, view: Area) -> f32 {
-        const ACROSS: usize = 16;
-        let along = |from: f64, to: f64, i: usize| from + (to - from) * (i as f64 + 0.5) / ACROSS as f64;
-        let points = (0..ACROSS * ACROSS).map(|i| Point { x: along(view.min.x, view.max.x, i % ACROSS), y: along(view.min.y, view.max.y, i / ACROSS) });
-        points.filter(|&p| self.has(p)).count() as f32 / (ACROSS * ACROSS) as f32
+    /// The code at a place, or [`NO_DATA`].
+    pub fn at(&self, p: Point) -> u8 {
+        self.sheets.iter().find_map(|s| s.at(p)).unwrap_or(NO_DATA)
     }
 
-    fn has(&self, p: Point) -> bool {
-        let Frame { area, cols, rows } = self.frame;
-        let col = (p.x - area.min.x) / (area.max.x - area.min.x) * cols as f64;
-        let row = (p.y - area.min.y) / (area.max.y - area.min.y) * rows as f64;
-        (0.0..cols as f64).contains(&col) && (0.0..rows as f64).contains(&row) && self.cold[row as usize * cols + col as usize] > 0
+    /// The shares of a view it has no data for, and where it was too dark for any.
+    fn gaps(&self, view: Area) -> [f32; 2] {
+        const ACROSS: usize = 16;
+        let count = view.sample(ACROSS).fold([0, 0], |[none, dark], p| {
+            let code = self.at(p);
+            [none + (code == NO_DATA) as usize, dark + (code == DARK) as usize]
+        });
+        count.map(|c| c as f32 / (ACROSS * ACROSS) as f32)
     }
 }
 
 /// What the feed should fetch.
 #[derive(Clone, Debug, PartialEq)]
 struct Want {
-    frame: Frame,
+    plan: Plan,
     /// The scans that need clouds, oldest first. With none, the newest picture will do.
     times: Vec<i64>,
 }
@@ -185,9 +211,21 @@ pub struct Satellite {
     failing: bool,
     /// The view when it last moved, and when that was.
     view: Option<(Camera, [f32; 2], f64)>,
+    /// What the plan last asked for was found to serve.
+    served: Option<(Camera, [f32; 2], Kind, bool)>,
     /// What the feed was last told.
     asked: Ask,
     feed: Option<Sender<Ask>>,
+    /// Counts what the feed has been told, so that it can drop a picture no one wants any more.
+    told: Arc<AtomicU64>,
+}
+
+/// How much of a view was too dark for a visible picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dark {
+    None,
+    Some,
+    All,
 }
 
 /// What to say of the clouds while the layer is on.
@@ -200,11 +238,13 @@ pub enum Status {
         behind_ms: Option<i64>,
         /// Some of the view has no picture.
         partial: bool,
+        dark: Dark,
+        origin: Origin,
     },
     Loading,
     Offline,
     Failing,
-    /// The service has no pictures of this part of the world.
+    /// No satellite sees this part of the world.
     Beyond,
     /// Nothing was taken close enough to the scan's time.
     NoneThen,
@@ -215,12 +255,15 @@ fn fits(picture_ms: i64, ms: i64) -> bool {
     (-LATER_MS..=EARLIER_MS).contains(&(ms - picture_ms))
 }
 
-/// The picture for a time: one that covers the view if any does, then the nearest in time, then the
-/// most detailed.
-fn choose(pictures: &[Arc<Picture>], ms: i64, view: Area) -> Option<&Arc<Picture>> {
-    let rank = |p: &Picture| (!p.frame.area.holds(view), (p.ms - ms).abs(), p.frame.pixel());
-    let near = pictures.iter().filter(|p| fits(p.ms, ms) && p.frame.area.meet(view).is_some());
-    near.min_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap_or(std::cmp::Ordering::Equal))
+/// The picture for a time: one made for this view if there is one, then the nearest in time, then the
+/// satellites' own.
+fn choose<'a>(pictures: &'a [Arc<Picture>], kind: Kind, ms: i64, view: Area, plan: Option<&Plan>) -> Option<&'a Arc<Picture>> {
+    let near = pictures.iter().filter(|p| p.plan.kind == kind && fits(p.ms, ms));
+    let rank = |p: &Picture| (Some(&p.plan) != plan, (p.ms - ms).abs(), p.origin != Origin::Files);
+    let mut near: Vec<_> = near.collect();
+    near.sort_by_key(|p| rank(p));
+    // One made for another view may show none of this one.
+    near.into_iter().find(|p| Some(&p.plan) == plan || view.sample(5).any(|at| p.at(at) != NO_DATA))
 }
 
 /// The listed pictures that some scans need, newest first.
@@ -239,34 +282,66 @@ impl State {
         self.steer_satellite();
     }
 
+    /// Shows a kind of picture, turning the clouds on.
+    pub fn show_clouds(&mut self, kind: Kind) {
+        (self.layers.satellite, self.layers.clouds) = (true, kind);
+        self.steer_satellite();
+    }
+
+    /// Goes on to the next kind of picture. With the clouds off, it brings back the last one.
+    pub fn next_clouds(&mut self) {
+        let kind = self.layers.clouds;
+        self.show_clouds(if self.layers.satellite { kind.next() } else { kind });
+    }
+
     /// The time the clouds should match.
     fn clouds_ms(&self) -> i64 {
         self.shown_ms().unwrap_or_else(now_ms)
     }
 
+    fn satellite_plan(&self) -> Option<&Plan> {
+        match &self.satellite.asked {
+            Ask::Show(want) => Some(&want.plan),
+            _ => None,
+        }
+    }
+
     /// The clouds to draw under what's on show.
     pub fn clouds(&self) -> Option<&Arc<Picture>> {
-        let view = Area::of(self.camera, self.size).meet(*COVERAGE).filter(|_| self.layers.satellite)?;
-        choose(&self.satellite.pictures, self.clouds_ms(), view)
+        if !self.layers.satellite {
+            return None;
+        }
+        choose(&self.satellite.pictures, self.layers.clouds, self.clouds_ms(), Area::of(self.camera, self.size), self.satellite_plan())
+    }
+
+    /// How cloudy it is at the pointer, as a code, if it's over a picture.
+    pub fn cloud_at_pointer(&self) -> Option<u8> {
+        let at = self.camera.unproject(self.pointer?, self.size);
+        Some(self.clouds()?.at(at)).filter(|&code| code != NO_DATA)
     }
 
     pub fn satellite_status(&self) -> Option<Status> {
-        const MOST_MISSING: f32 = 0.15;
-        /// The service's own edge is there to stay, and looks like clear sky.
-        const MOST_BEYOND: f64 = 0.01;
+        /// While more may come, a picture can miss some of the view. Once all has, a gap is there to
+        /// stay, and looks like clear sky.
+        const MOST_MISSING: [f32; 2] = [0.15, 0.02];
         if !self.layers.satellite {
             return None;
         }
         let view = Area::of(self.camera, self.size);
+        let done = matches!(&self.satellite.asked, Ask::Show(want) if self.satellite.done.as_ref() == Some(want));
         if let Some(picture) = self.clouds() {
             let behind = self.clouds_ms() - picture.ms;
-            let beyond = 1.0 - view.meet(*COVERAGE).map_or(0.0, Area::extent) / view.extent();
-            let partial = picture.share(view) < 1.0 - MOST_MISSING || beyond > MOST_BEYOND;
-            return Some(Status::Shown { ms: picture.ms, behind_ms: (behind.abs() >= NOTABLE_MS).then_some(behind), partial });
+            let [missing, dark] = picture.gaps(view);
+            return Some(Status::Shown {
+                ms: picture.ms,
+                behind_ms: (behind.abs() >= NOTABLE_MS).then_some(behind),
+                partial: missing > MOST_MISSING[done as usize],
+                dark: if dark == 0.0 { Dark::None } else if dark + missing > 0.97 { Dark::All } else { Dark::Some },
+                origin: picture.origin,
+            });
         }
-        let done = matches!(&self.satellite.asked, Ask::Show(want) if self.satellite.done.as_ref() == Some(want));
         Some(match () {
-            _ if view.meet(*COVERAGE).is_none() => Status::Beyond,
+            _ if view.meet(*COVERAGE).is_none() && !goes::sees(view) => Status::Beyond,
             _ if !self.online() => Status::Offline,
             _ if self.satellite.failing => Status::Failing,
             _ if done => Status::NoneThen,
@@ -276,7 +351,8 @@ impl State {
 
     /// There's nothing more to wait for, for a snapshot.
     pub fn satellite_settled(&self) -> bool {
-        !matches!(self.satellite_status(), Some(Status::Loading | Status::Failing))
+        let current = self.staged || self.clouds().is_none_or(|p| self.satellite_plan() == Some(&p.plan));
+        current && !matches!(self.satellite_status(), Some(Status::Loading | Status::Failing))
     }
 
     /// Tells the feed what the view needs now, if that has changed. Cheap enough to call every frame.
@@ -300,7 +376,7 @@ impl State {
         self.tell_satellite(ask);
     }
 
-    fn satellite_ask(&self) -> Ask {
+    fn satellite_ask(&mut self) -> Ask {
         if !self.layers.satellite {
             return Ask::Off;
         }
@@ -308,15 +384,21 @@ impl State {
             return Ask::Paused;
         }
         let settled = self.satellite.view.is_some_and(|(.., since)| self.now - since >= SETTLE_SECONDS);
+        // The past is fetched once someone looks at it.
+        let looping = !self.at_newest() || self.is_playing();
+        let need = (self.camera, self.size, self.layers.clouds, looping);
+        let (camera, size, kind, _) = need;
         let had = match &self.satellite.asked {
-            Ask::Show(want) => Some(want.frame),
+            Ask::Show(want) if want.plan.kind == kind => Some(&want.plan),
             _ => None,
         };
-        let frame = had.filter(|f| !settled || f.serves(self.camera, self.size)).or_else(|| Frame::around(self.camera, self.size));
-        let Some(frame) = frame else { return Ask::Paused };
-        // The past is fetched once someone looks at it.
-        let times = if self.at_newest() && !self.is_playing() { self.shown_ms().into_iter().collect() } else { self.times() };
-        Ask::Show(Want { frame, times })
+        let plan = had.filter(|p| !settled || self.satellite.served == Some(need) || p.serves(camera, size, kind, looping)).cloned();
+        let Some(plan) = plan.or_else(|| Plan::around(camera, size, kind, looping)) else { return Ask::Paused };
+        if settled {
+            self.satellite.served = Some(need);
+        }
+        let times = if looping { self.times() } else { self.shown_ms().into_iter().collect() };
+        Ask::Show(Want { plan, times })
     }
 
     /// Has the feed try now, whatever it was waiting for.
@@ -325,6 +407,7 @@ impl State {
     }
 
     fn tell_satellite(&self, ask: Ask) {
+        self.satellite.told.fetch_add(1, Ordering::Relaxed);
         if let Some(feed) = &self.satellite.feed {
             feed.send(ask).ok();
         }
@@ -344,28 +427,42 @@ impl State {
 
 pub fn start(app: &AppHandle<State>) {
     let (tx, rx) = mpsc::channel();
+    let told = Arc::new(AtomicU64::new(0));
     let heard = app.clone();
     let publish = move |update| heard.update(move |s, _| s.hear_satellite(update));
-    std::thread::Builder::new().name("satellite".into()).spawn(move || run(&rx, publish)).expect("spawn the satellite thread");
+    let count = told.clone();
+    std::thread::Builder::new().name("satellite".into()).spawn(move || run(&rx, count, publish)).expect("spawn the satellite thread");
     app.update(move |s, _| {
         tx.send(s.satellite.asked.clone()).ok();
-        s.satellite.feed = Some(tx);
+        (s.satellite.feed, s.satellite.told) = (Some(tx), told);
     });
 }
 
 /// What the feed's thread keeps between requests.
 struct Shelf {
     client: Client,
-    /// The times the service has, oldest first, and when it said so.
-    listed: Option<(Instant, Vec<i64>)>,
+    told: Arc<AtomicU64>,
+    /// An hour's files, by where they were listed, when that was, and whether the hour was over.
+    files: HashMap<String, (Instant, bool, Vec<Entry>)>,
+    /// The times nowCOAST has, and when it said so.
+    listed: Option<(Kind, Instant, Vec<i64>)>,
     /// In the order they came.
     held: Vec<Arc<Picture>>,
     /// Pictures that couldn't be had. They're tried again with the next listing.
-    bad: Vec<i64>,
+    bad: Vec<(Origin, i64)>,
+    /// When the satellites' files last couldn't be had.
+    lost: Option<Instant>,
 }
 
-fn run(asks: &Receiver<Ask>, publish: impl Fn(Update)) {
-    let mut shelf = Shelf { client: Client::new(), listed: None, held: Vec::new(), bad: Vec::new() };
+/// The pictures that could be fetched.
+enum Listed {
+    /// Each window's files, the largest window's first.
+    Files(Vec<(Window, Vec<Entry>)>),
+    NowCoast(Vec<i64>),
+}
+
+fn run(asks: &Receiver<Ask>, told: Arc<AtomicU64>, publish: impl Fn(Update)) {
+    let mut shelf = Shelf { client: Client::patient(), told, files: HashMap::new(), listed: None, held: Vec::new(), bad: Vec::new(), lost: None };
     let (mut watch, mut failures, mut ask) = (Watch::new(), 0, Ask::Off);
     loop {
         let mut pause = POLL;
@@ -406,158 +503,200 @@ fn run(asks: &Receiver<Ask>, publish: impl Fn(Update)) {
 
 impl Shelf {
     fn reconnect(&mut self) {
-        (self.client, self.listed) = (Client::new(), None);
+        (self.client, self.listed, self.lost) = (Client::patient(), None, None);
+        self.files.retain(|_, listed| listed.1);
     }
 
     /// Fetches the next few pictures wanted, and says whether that's all of them. Until it is, those
     /// of the ground last on show stay to stand in.
     fn fetch(&mut self, want: &Want) -> Result<bool> {
-        if self.listed.as_ref().is_none_or(|(at, _)| at.elapsed() >= POLL) {
-            let listed = times(&self.list()?)?;
-            self.listed = Some((Instant::now(), listed));
-            self.bad.clear();
+        let resting = self.lost.is_some_and(|at| at.elapsed() < STAND_IN);
+        if !want.plan.windows.is_empty() && !(resting && want.plan.frame.is_some()) {
+            match self.fetch_from(Origin::Files, want) {
+                Ok(done) => {
+                    self.lost = None;
+                    return Ok(done);
+                }
+                Err(error) if want.plan.frame.is_none() => return Err(error),
+                Err(error) => {
+                    eprintln!("satellite files: {error}");
+                    self.lost = Some(Instant::now());
+                }
+            }
         }
+        let done = self.fetch_from(Origin::NowCoast, want);
+        if done.is_err() {
+            self.lost = None;
+        }
+        done
+    }
+
+    fn fetch_from(&mut self, origin: Origin, want: &Want) -> Result<bool> {
+        let told = self.told.load(Ordering::Relaxed);
+        let listed = self.list(origin, want)?;
         // Where one can't be had, the next nearest does.
-        let good: Vec<i64> = self.listed.iter().flat_map(|l| &l.1).copied().filter(|ms| !self.bad.contains(ms)).collect();
+        let good: Vec<i64> = listed.times().into_iter().filter(|&ms| !self.bad.contains(&(origin, ms))).collect();
         let needed = needed(&want.times, &good);
-        tidy(&mut self.held, want.frame, &needed);
-        let has = |ms: i64| self.held.iter().any(|p| p.ms == ms && p.frame == want.frame);
+        if needed.is_empty() && origin == Origin::Files && want.plan.frame.is_some() {
+            return Err("none from around this time".into());
+        }
+        tidy(&mut self.held, &want.plan, &needed);
+        let has = |ms: i64| self.held.iter().any(|p| p.ms == ms && p.origin == origin && p.plan == want.plan);
         let missing: Vec<i64> = needed.iter().copied().filter(|ms| !has(*ms)).collect();
-        // The newest goes alone, so that it shows at once.
-        let alone = missing.first().is_some_and(|ms| Some(ms) == needed.first());
+        // The newest goes alone, so that it shows at once. The files' squares come a few at a time.
+        let alone = origin == Origin::Files || missing.first().is_some_and(|ms| Some(ms) == needed.first());
         let batch = &missing[..missing.len().min(if alone { 1 } else { WORKERS })];
+        let wanted = || self.told.load(Ordering::Relaxed) == told;
+        let pictures = match &batch {
+            [ms] => vec![self.picture(&listed, &want.plan, *ms, &wanted)],
+            _ => parallel(batch, |&ms| self.picture(&listed, &want.plan, ms, &wanted)),
+        };
         let mut lost = None;
-        for (&ms, picture) in batch.iter().zip(parallel(batch, |&ms| self.picture(want.frame, ms))) {
+        for (&ms, picture) in batch.iter().zip(pictures) {
             match picture {
-                Ok(picture) => self.held.push(Arc::new(picture)),
+                Ok(Some(picture)) => self.held.push(Arc::new(picture)),
+                Ok(None) => return Ok(false),
                 Err(error) => {
                     eprintln!("satellite picture: {error}");
-                    self.bad.push(ms);
+                    self.bad.push((origin, ms));
                     lost = Some(error);
                 }
             }
         }
-        let none = !self.held.iter().any(|p| p.frame == want.frame);
+        let none = !self.held.iter().any(|p| p.plan == want.plan && p.origin == origin);
+        let bad = self.bad.iter().filter(|b| b.0 == origin).count();
         if let Some(error) = lost {
             // Is the network still there?
-            if let Err(error) = self.list() {
-                self.bad.clear();
-                return Err(error);
-            }
-            return if none && self.bad.len() >= MOST_BAD { Err(error) } else { Ok(false) };
+            self.files.retain(|_, listed| listed.1);
+            self.listed = None;
+            let bads = std::mem::take(&mut self.bad);
+            self.list(origin, want)?;
+            self.bad = bads;
+            return if none && bad >= MOST_BAD { Err(error) } else { Ok(false) };
         }
-        if none && !self.bad.is_empty() {
+        if none && bad > 0 {
             return Err("no picture from around this time could be had".into());
         }
         let done = batch.len() == missing.len();
         if done {
-            self.held.retain(|p| p.frame == want.frame);
+            self.held.retain(|p| p.plan == want.plan && p.origin == origin);
         }
         Ok(done)
     }
 
-    fn list(&self) -> Result<String> {
-        let (_, body) = self.client.answer(&format!("{SERVICE}&request=GetCapabilities"), MOST_LISTING_BYTES)?;
-        Ok(String::from_utf8(body)?)
+    fn list(&mut self, origin: Origin, want: &Want) -> Result<Listed> {
+        let kind = want.plan.kind;
+        if origin == Origin::NowCoast {
+            let held = self.listed.as_ref().filter(|(k, at, _)| *k == kind && at.elapsed() < POLL);
+            if let Some((.., times)) = held {
+                return Ok(Listed::NowCoast(times.clone()));
+            }
+            let times = nowcoast::list(&self.client, kind)?;
+            self.listed = Some((kind, Instant::now(), times.clone()));
+            self.bad.retain(|b| b.0 != origin);
+            return Ok(Listed::NowCoast(times));
+        }
+        let now = now_ms();
+        let first = want.times.first().map_or(now, |&ms| ms.min(now)) - EARLIER_MS;
+        let last = want.times.last().map_or(now, |&ms| (ms + LATER_MS).min(now));
+        let mut windows = want.plan.windows.clone();
+        windows.sort_by_key(|w| std::cmp::Reverse(w.cols * w.rows));
+        windows.into_iter().map(|w| Ok((w, self.files_between(w, kind, first, last)?))).collect::<Result<_>>().map(Listed::Files)
     }
 
-    fn picture(&self, frame: Frame, ms: i64) -> Result<Picture> {
-        let (headers, body) = self.client.answer(&frame.url(ms)?, MOST_PICTURE_BYTES)?;
-        let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        check(ms, header("content-type"), header("warning"), &body)?;
-        Ok(Picture { ms, frame, cold: decode(&body, frame)? })
+    /// The files a window can come from, begun from one time to another, by the hour.
+    fn files_between(&mut self, window: Window, kind: Kind, first_ms: i64, last_ms: i64) -> Result<Vec<Entry>> {
+        const HOUR_MS: i64 = 3_600_000;
+        /// An hour's last file may take this long to come.
+        const LATE_MS: i64 = 20 * 60_000;
+        const MOST_HOURS: i64 = 4;
+        const MOST_KEPT: usize = 64;
+        let last = last_ms.div_euclid(HOUR_MS);
+        let mut entries = Vec::new();
+        for hour in first_ms.div_euclid(HOUR_MS).max(last - MOST_HOURS + 1)..=last {
+            let url = goes::listing(window, kind, hour * HOUR_MS)?;
+            if self.files.get(&url).is_none_or(|(at, over, _)| !over && at.elapsed() >= POLL) {
+                let (_, body) = self.client.answer(&url, MOST_LISTING_BYTES)?;
+                if self.files.len() >= MOST_KEPT {
+                    self.files.clear();
+                }
+                let over = now_ms() > (hour + 1) * HOUR_MS + LATE_MS;
+                self.files.insert(url.clone(), (Instant::now(), over, goes::entries(&String::from_utf8(body)?)?));
+                self.bad.retain(|b| b.0 != Origin::Files);
+            }
+            entries.extend(self.files.get(&url).into_iter().flat_map(|f| f.2.iter().cloned()));
+        }
+        Ok(entries)
+    }
+
+    fn picture(&self, listed: &Listed, plan: &Plan, ms: i64, wanted: &(impl Fn() -> bool + Sync)) -> Result<Option<Picture>> {
+        let (sheets, origin) = match listed {
+            Listed::NowCoast(_) => {
+                let frame = plan.frame.ok_or("nowCOAST doesn't cover this")?;
+                (vec![nowcoast::fetch(&self.client, frame, plan.kind, ms)?], Origin::NowCoast)
+            }
+            Listed::Files(windows) => {
+                let held: Vec<&Sheet> = self.held.iter().filter(|p| p.plan.kind == plan.kind).flat_map(|p| &p.sheets).collect();
+                let mut sheets = Vec::new();
+                for window in &plan.windows {
+                    let Some(entry) = windows.iter().find(|(w, _)| w == window).and_then(|(w, files)| nearest(*w, files, ms)) else { continue };
+                    let Some(sheet) = goes::fetch(&self.client, entry, *window, plan.kind, &held, wanted)? else { return Ok(None) };
+                    sheets.push(sheet);
+                }
+                (sheets, Origin::Files)
+            }
+        };
+        Ok(Some(Picture { ms, plan: plan.clone(), origin, sheets }))
     }
 }
 
-/// Lets go of pictures that aren't needed once there are more than an hour's, and of any ground but
-/// this and the last before it, so that a view that keeps moving can't pile them up.
-fn tidy(held: &mut Vec<Arc<Picture>>, frame: Frame, needed: &[i64]) {
-    let last = held.iter().rev().map(|p| p.frame).find(|f| *f != frame);
-    held.retain(|p| p.frame == frame || Some(p.frame) == last);
-    let mut spare = held.iter().filter(|p| p.frame == frame).count().saturating_sub(MOST);
+/// A window's file from the scan at a time.
+fn nearest(window: Window, files: &[Entry], ms: i64) -> Option<&Entry> {
+    files.iter().min_by_key(|e| (e.ms(window) - ms).abs()).filter(|e| (e.ms(window) - ms).abs() < TOGETHER_MS)
+}
+
+impl Listed {
+    /// When the pictures were taken, oldest first. One that another satellite's part is still to come
+    /// for isn't there yet.
+    fn times(&self) -> Vec<i64> {
+        match self {
+            Listed::NowCoast(times) => times.clone(),
+            Listed::Files(windows) => {
+                let Some(((window, files), others)) = windows.split_first() else { return Vec::new() };
+                let whole = |ms: &i64| {
+                    others.iter().all(|(w, files)| nearest(*w, files, *ms).is_some() || files.last().is_none_or(|newest| newest.ms(*w) < ms - STOPPED_MS))
+                };
+                files.iter().map(|e| e.ms(*window)).filter(whole).collect()
+            }
+        }
+    }
+}
+
+/// Lets go of pictures that aren't needed once there are more than an hour's, and of any made for
+/// another view but the last before this, so that a view that keeps moving can't pile them up.
+fn tidy(held: &mut Vec<Arc<Picture>>, plan: &Plan, needed: &[i64]) {
+    let last = held.iter().rev().map(|p| &p.plan).find(|p| *p != plan).cloned();
+    held.retain(|p| p.plan == *plan || Some(&p.plan) == last.as_ref());
+    let mut spare = held.iter().filter(|p| p.plan == *plan).count().saturating_sub(MOST);
     held.retain(|p| {
-        let drop = spare > 0 && p.frame == frame && !needed.contains(&p.ms);
+        let drop = spare > 0 && p.plan == *plan && !needed.contains(&p.ms);
         spare -= drop as usize;
         !drop
     });
 }
 
-/// The times in the service's description of itself, oldest first.
-fn times(xml: &str) -> Result<Vec<i64>> {
-    let list = xml.split("<Dimension").skip(1).find(|d| d.split('>').next().is_some_and(|tag| tag.contains("name=\"time\"")));
-    let list = list.and_then(|d| d.split_once('>')?.1.split('<').next()).ok_or_else(|| format!("no list of pictures: {}", complaint(xml)))?;
-    let mut times: Vec<i64> = list.split(',').filter_map(|t| Some(t.trim().parse::<jiff::Timestamp>().ok()?.as_millisecond())).collect();
-    times.sort_unstable();
-    times.dedup();
-    if times.is_empty() { Err("the list of pictures is empty".into()) } else { Ok(times) }
-}
-
-/// What an answer that isn't what was asked for says, cut short.
-fn complaint(body: &str) -> String {
-    let said = body.split_once("<ServiceException ").and_then(|(_, rest)| rest.split_once('>')?.1.split('<').next()).unwrap_or(body);
-    said.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect()
-}
-
-/// Whether an answer is the picture asked for. The service sends its errors as XML with status 200,
-/// and answers for a time it lacks with the nearest it has, or with nothing drawn.
-fn check(ms: i64, content_type: &str, warning: &str, body: &[u8]) -> Result<()> {
-    if content_type.split(';').next().map(str::trim) != Some("image/png") {
-        return Err(format!("not a picture: {}", complaint(&String::from_utf8_lossy(&body[..body.len().min(4096)]))).into());
-    }
-    // It may also name the very time asked for.
-    let used = warning.split_once("time=").and_then(|(_, rest)| rest.split_whitespace().next()?.parse::<jiff::Timestamp>().ok());
-    if warning.contains("nearest value") || warning.contains("Nearest value") && used.map(|t| t.as_millisecond()) != Some(ms) {
-        return Err("the picture is from another time".into());
-    }
-    Ok(())
-}
-
-fn decode(png: &[u8], frame: Frame) -> Result<Vec<u8>> {
-    const MOST_GREY_OFF: u8 = 8;
-    let mut decoder = png::Decoder::new_with_limits(Cursor::new(png), png::Limits { bytes: 32 << 20 });
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    // Before anything is set aside for its pixels.
-    let info = decoder.read_header_info()?;
-    if (info.width as usize, info.height as usize) != (frame.cols, frame.rows) {
-        return Err("the picture is the wrong size".into());
-    }
-    let mut reader = decoder.read_info()?;
-    let samples = reader.output_color_type().0.samples();
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or("the picture is too big")?];
-    reader.next_frame(&mut pixels)?;
-    let mut cold = Vec::with_capacity(frame.cols * frame.rows);
-    for pixel in pixels.chunks_exact(samples) {
-        let (grey, alpha) = match *pixel {
-            [grey] => (grey, 255),
-            [grey, alpha] => (grey, alpha),
-            [r, g, b, ref rest @ ..] => {
-                let (low, high) = (r.min(g).min(b), r.max(g).max(b));
-                let alpha = rest.first().copied().unwrap_or(255);
-                if alpha > 0 && high - low > MOST_GREY_OFF {
-                    return Err("the picture is in colour, so its greys can't be trusted".into());
-                }
-                (g, alpha)
-            }
-            _ => return Err("the picture has no pixels".into()),
-        };
-        cold.push(if alpha < 128 { 0 } else { grey.max(1) });
-    }
-    if cold.len() != frame.cols * frame.rows {
-        return Err("the picture is cut short".into());
-    }
-    if cold.iter().all(|&c| c == 0) {
-        return Err("the picture is blank".into());
-    }
-    Ok(cold)
-}
-
 /// Made-up clouds around the radar, 12 minutes behind a made-up scan, for a snapshot.
 pub fn example(s: &mut State) {
+    example_of(s, Kind::Infrared, false);
+}
+
+/// The same of any kind, with the sun down over half the view if it's `dusk`.
+pub fn example_of(s: &mut State, kind: Kind, dusk: bool) {
     use crate::rotation::{Spot, example};
     let now = now_ms();
     s.show_example(example(Spot { ground_m: 62_000.0, bearing: 228.0 }, now), Camera { center: s.site.at, zoom: 15.6 });
-    (s.layers.satellite, s.staged) = (true, true);
-    let Some(frame) = Frame::around(s.camera, s.size) else { return };
+    (s.layers.satellite, s.layers.clouds, s.staged) = (true, kind, true);
+    let Some(frame) = Frame::around(s.camera, s.size, Kind::Infrared) else { return };
     let hash = |x: i32, y: i32| (((x as f32 * 12.9898 + y as f32 * 78.233).sin() * 43758.547).fract()).abs();
     let ease = |t: f32| t * t * (3.0 - 2.0 * t);
     let noise = |x: f32, y: f32| {
@@ -565,20 +704,30 @@ pub fn example(s: &mut State) {
         let along = |j: i32| hash(i, j) * (1.0 - fx) + hash(i + 1, j) * fx;
         along(j) * (1.0 - fy) + along(j + 1) * fy
     };
-    let cold = (0..frame.cols * frame.rows).map(|i| {
+    let codes = (0..frame.cols * frame.rows).map(|i| {
         let (x, y) = ((i % frame.cols) as f32, (i / frame.cols) as f32);
+        if dusk && x > frame.cols as f32 * 0.55 + y * 0.2 {
+            return DARK;
+        }
         // Stretched along the wind, with a clear slot across the middle.
         let (along, across) = ((x + y * 0.5) / 170.0, (y * 1.0 - x * 0.35 + 400.0) / 70.0);
         let puffs = (0..4).map(|o| noise(along * (1 << o) as f32, across * (1 << o) as f32) / (2 << o) as f32).sum::<f32>();
-        (95.0 + ((puffs - 0.36) * 2.4).clamp(0.0, 1.0) * 135.0) as u8
+        let cloud = ((puffs - 0.36) * 2.4).clamp(0.0, 1.0);
+        kind.code(match kind {
+            Kind::Infrared => 10.0 - 88.0 * cloud,
+            Kind::WaterVapor => -4.0 - 62.0 * cloud,
+            Kind::Visible => 0.06 + 0.8 * cloud,
+        })
     });
-    let picture = Picture { ms: s.clouds_ms() - 12 * 60_000, frame, cold: cold.collect() };
-    s.satellite.pictures = vec![Arc::new(picture)];
+    let plan = Plan { kind, windows: Vec::new(), frame: Some(frame) };
+    let sheet = Sheet { ground: Ground::Map(frame), file: String::new(), codes: codes.collect() };
+    s.satellite.pictures = vec![Arc::new(Picture { ms: s.clouds_ms() - 12 * 60_000, plan, origin: Origin::Files, sheets: vec![sheet] })];
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goes::Bird;
     use rune::{NetworkKind, NetworkStatus, Tx};
 
     const SIZE: [f32; 2] = [1280.0, 820.0];
@@ -592,45 +741,45 @@ mod tests {
         over(35.3, -97.3, 16.0)
     }
 
-    fn picture(minute: i64, frame: Frame) -> Arc<Picture> {
-        Arc::new(Picture { ms: minute * MINUTE, frame, cold: vec![100; frame.cols * frame.rows] })
+    fn plan(camera: Camera) -> Plan {
+        Plan::around(camera, SIZE, Kind::Infrared, false).unwrap()
     }
 
-    fn encoded(cols: u32, rows: u32, color: png::ColorType, pixels: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(&mut out, cols, rows);
-        encoder.set_color(color);
-        encoder.write_header().unwrap().write_image_data(pixels).unwrap();
-        out
+    /// The same code everywhere the satellites' part of a plan reaches.
+    fn filled(minute: i64, plan: &Plan, code: u8) -> Arc<Picture> {
+        let sheet = |w: &Window| Sheet { ground: Ground::Sky(*w), file: String::new(), codes: vec![code; w.cols * w.rows] };
+        Arc::new(Picture { ms: minute * MINUTE, plan: plan.clone(), origin: Origin::Files, sheets: plan.windows.iter().map(sheet).collect() })
     }
 
-    fn frame(cols: usize, rows: usize) -> Frame {
-        Frame { cols, rows, ..Frame::around(norman(), SIZE).unwrap() }
+    fn picture(minute: i64, plan: &Plan) -> Arc<Picture> {
+        filled(minute, plan, 100)
+    }
+
+    fn pick(pictures: &[Arc<Picture>], minute: i64, camera: Camera, plan: Option<&Plan>) -> Option<i64> {
+        choose(pictures, Kind::Infrared, minute * MINUTE, Area::of(camera, SIZE), plan).map(|p| p.ms / MINUTE)
     }
 
     #[test]
     fn the_nearest_picture_shows_and_never_one_from_well_after_the_scan() {
-        let (camera, view) = (norman(), Area::of(norman(), SIZE));
-        let frame = Frame::around(camera, SIZE).unwrap();
-        let pictures: Vec<_> = [100, 105, 110].map(|m| picture(m, frame)).into();
-        let at = |minute: i64| choose(&pictures, minute * MINUTE, view).map(|p| p.ms / MINUTE);
+        let plan = plan(norman());
+        let pictures: Vec<_> = [100, 105, 110].map(|m| picture(m, &plan)).into();
+        let at = |minute: i64| pick(&pictures, minute, norman(), Some(&plan));
         assert_eq!(at(104), Some(105));
         assert_eq!(at(122), Some(110), "the satellite runs behind the radar");
         assert_eq!(at(130), Some(110));
         assert_eq!(at(131), None, "too old to stand for now");
         assert_eq!(at(95), Some(100));
         assert_eq!(at(94), None, "now must not show over then");
+        assert!(choose(&pictures, Kind::Visible, 105 * MINUTE, Area::of(norman(), SIZE), None).is_none(), "one kind must not pass for another");
     }
 
     #[test]
-    fn a_picture_that_covers_the_view_comes_before_a_nearer_one_that_does_not() {
-        let view = Area::of(norman(), SIZE);
-        let (here, beside) = (Frame::around(norman(), SIZE).unwrap(), Frame::around(over(35.3, -91.0, 16.0), SIZE).unwrap());
-        assert!(beside.area.meet(view).is_some() && !beside.area.holds(view));
-        let pictures = [picture(100, here), picture(105, beside)];
-        assert_eq!(choose(&pictures, 105 * MINUTE, view).unwrap().ms, 100 * MINUTE);
-        assert_eq!(choose(&pictures[1..], 105 * MINUTE, view).unwrap().ms, 105 * MINUTE, "part of the view is better than none");
-        assert!(choose(&pictures, 105 * MINUTE, Area::of(over(45.0, -120.0, 16.0), SIZE)).is_none());
+    fn a_picture_made_for_the_view_comes_before_a_nearer_one_that_was_not() {
+        let (here, beside) = (plan(norman()), plan(over(35.3, -91.0, 16.0)));
+        let pictures = [picture(100, &here), picture(105, &beside)];
+        assert_eq!(pick(&pictures, 105, norman(), Some(&here)), Some(100));
+        assert_eq!(pick(&pictures[1..], 105, norman(), Some(&here)), Some(105), "part of the view is better than none");
+        assert_eq!(pick(&pictures, 105, over(45.0, -120.0, 16.0), None), None);
     }
 
     #[test]
@@ -644,91 +793,32 @@ mod tests {
     }
 
     #[test]
-    fn a_small_move_keeps_the_picture_and_a_big_one_replaces_it() {
-        let camera = norman();
-        let frame = Frame::around(camera, SIZE).unwrap();
-        assert!(frame.serves(camera, SIZE));
-        let mut moved = camera;
-        moved.pan(150.0, -100.0);
-        moved.zoom += 0.3;
-        assert!(frame.serves(moved, SIZE));
-        assert!(!frame.serves(over(35.3, -90.0, 16.0), SIZE), "out of its reach");
-        let country = Frame::around(crate::geo::country(SIZE), SIZE).unwrap();
-        assert!(country.area.holds(Area::of(camera, SIZE)) && !country.serves(camera, SIZE), "too coarse up close");
-    }
-
-    #[test]
-    fn pictures_stay_small_and_inside_the_coverage() {
-        for (camera, size) in [(norman(), SIZE), (crate::geo::country(SIZE), SIZE), (over(39.0, -98.0, 12.0), [5120.0, 2880.0]), (over(28.0, -81.0, 20.5), SIZE)] {
-            let frame = Frame::around(camera, size).unwrap();
-            assert!(COVERAGE.holds(frame.area) && frame.cols.max(frame.rows) <= MOST_PIXELS as usize, "{frame:?}");
-            let down = (frame.area.max.y - frame.area.min.y) / frame.rows as f64;
-            assert!((down / frame.pixel() - 1.0).abs() < 0.01, "pixels are square");
-            assert!(frame.serves(camera, size), "or it would be fetched again and again");
-        }
-        assert!(Frame::around(over(64.0, -150.0, 16.0), SIZE).is_none(), "Alaska");
-    }
-
-    #[test]
     fn only_the_view_before_this_one_is_kept_while_another_loads() {
-        let frames = [-97.0, -90.0, -84.0].map(|lon| Frame::around(over(35.3, lon, 16.0), SIZE).unwrap());
-        let mut held: Vec<_> = frames.iter().flat_map(|f| (0..3).map(|m| picture(m, *f))).collect();
-        let next = Frame::around(over(40.0, -80.0, 16.0), SIZE).unwrap();
-        tidy(&mut held, next, &[]);
-        assert!(held.len() == 3 && held.iter().all(|p| p.frame == frames[2]));
-        let mut held: Vec<_> = (0..40).map(|m| picture(m, next)).collect();
-        tidy(&mut held, next, &[0, MINUTE]);
+        let plans = [-97.0, -90.0, -84.0].map(|lon| plan(over(35.3, lon, 16.0)));
+        let mut held: Vec<_> = plans.iter().flat_map(|p| (0..3).map(|m| filled(m, p, 9))).collect();
+        let next = plan(over(40.0, -80.0, 16.0));
+        tidy(&mut held, &next, &[]);
+        assert!(held.len() == 3 && held.iter().all(|p| p.plan == plans[2]));
+        let mut held: Vec<_> = (0..40).map(|m| Arc::new(Picture { ms: m * MINUTE, plan: next.clone(), origin: Origin::Files, sheets: Vec::new() })).collect();
+        tidy(&mut held, &next, &[0, MINUTE]);
         assert!(held.len() == MOST && held[1].ms == MINUTE, "what's needed stays, however old");
     }
 
     #[test]
-    fn times_are_read_from_the_service_and_nonsense_is_not() {
-        let xml = r#"<Layer><Dimension name="elevation">5</Dimension><Dimension name="time" default="x" nearestValue="1">2026-12-26T14:53:00.000Z,oops,2026-12-26T14:48:00.000Z</Dimension></Layer>"#;
-        let minutes: Vec<i64> = times(xml).unwrap().iter().map(|ms| ms / MINUTE % 60).collect();
-        assert_eq!(minutes, [48, 53]);
-        assert!(times(r#"<Dimension name="time"></Dimension>"#).is_err());
-        assert!(times("<html>Down for maintenance</html>").is_err());
-        assert!(times("").is_err());
-    }
-
-    #[test]
-    fn an_error_sent_as_a_success_is_not_a_picture() {
-        let xml = br#"<?xml version="1.0"?><ServiceExceptionReport><ServiceException code="LayerNotDefined">
-            Could not find layer</ServiceException></ServiceExceptionReport>"#;
-        let error = check(0, "text/xml;charset=UTF-8", "", xml).unwrap_err().to_string();
-        assert_eq!(error, "not a picture: Could not find layer");
-        assert!(check(0, "", "", b"").is_err());
-        assert!(decode(xml, frame(2, 2)).is_err());
-    }
-
-    #[test]
-    fn a_picture_from_another_time_is_refused() {
-        let ms = "2026-12-26T14:48:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond();
-        let answer = |warning: &str| check(ms, "image/png", warning, b"");
-        assert!(answer("").is_ok());
-        assert!(answer("99 Nearest value used: time=2026-12-26T14:48:00.000Z ISO8601 (satellite)").is_ok());
-        assert!(answer("99 Nearest value used: time=2026-12-26T14:43:00.000Z ISO8601 (satellite)").is_err());
-        assert!(answer("99 Nearest value used: soon").is_err());
-        assert!(answer("99 No nearest value found on satellite: time").is_err(), "nothing is drawn");
-        assert!(frame(2, 2).url(ms).unwrap().ends_with("&time=2026-12-26T14:48:00.000Z"));
-    }
-
-    #[test]
-    fn a_picture_is_read_as_coldness_with_gaps_where_it_is_clear() {
-        let png = encoded(2, 2, png::ColorType::GrayscaleAlpha, &[0, 255, 200, 255, 90, 0, 255, 255]);
-        assert_eq!(decode(&png, frame(2, 2)).unwrap(), [1, 200, 0, 255], "black is warm, not missing");
-        let png = encoded(2, 1, png::ColorType::Rgba, &[70, 70, 70, 255, 255, 0, 0, 0]);
-        assert_eq!(decode(&png, frame(2, 1)).unwrap(), [70, 0]);
-    }
-
-    #[test]
-    fn a_picture_that_is_not_what_was_asked_for_is_refused() {
-        let grey = encoded(4, 4, png::ColorType::Grayscale, &[80; 16]);
-        assert!(decode(&grey, frame(4, 4)).is_ok());
-        assert!(decode(&grey, frame(4, 5)).is_err(), "the wrong size");
-        assert!(decode(&grey[..grey.len() - 24], frame(4, 4)).is_err(), "cut short");
-        assert!(decode(&encoded(1, 1, png::ColorType::Rgb, &[250, 40, 40]), frame(1, 1)).is_err(), "in colour");
-        assert!(decode(&encoded(1, 1, png::ColorType::GrayscaleAlpha, &[80, 0]), frame(1, 1)).is_err(), "blank");
+    fn a_picture_waits_for_both_satellites_unless_one_has_stopped() {
+        let window = |bird| Window { bird, sector: goes::Sector::States, fine: false, col: 0, row: 0, cols: 250, rows: 250 };
+        let files = |minutes: &[i64]| minutes.iter().map(|m| Entry { key: String::new(), start_ms: m * MINUTE, end_ms: m * MINUTE }).collect::<Vec<_>>();
+        let times = |west: &[i64]| {
+            let listed = Listed::Files(vec![(window(Bird::East), files(&[0, 5, 10, 15, 20])), (window(Bird::West), files(west))]);
+            listed.times().iter().map(|ms| ms / MINUTE).collect::<Vec<_>>()
+        };
+        assert_eq!(times(&[0, 5, 10, 15, 20]), [0, 5, 10, 15, 20]);
+        assert_eq!(times(&[0, 5, 10, 15]), [0, 5, 10, 15], "the west's newest is on its way");
+        assert_eq!(times(&[0, 5]), [0, 5, 20], "the west has stopped");
+        assert_eq!(times(&[]), [0, 5, 10, 15, 20]);
+        let picked = nearest(window(Bird::West), &files(&[0, 5]), 6 * MINUTE).unwrap().start_ms;
+        assert_eq!(picked, 5 * MINUTE);
+        assert!(nearest(window(Bird::West), &files(&[0, 5]), 12 * MINUTE).is_none(), "halves of a picture are from the same scan");
     }
 
     /// Over a radar with a scan at minute 100, the layer on and the map still.
@@ -756,10 +846,38 @@ mod tests {
         s.steer_satellite();
         s.now += 0.2;
         s.steer_satellite();
-        assert_eq!(wanted(&s).unwrap().frame, first.frame);
+        assert_eq!(wanted(&s).unwrap().plan, first.plan);
         s.now += 0.3;
         s.steer_satellite();
-        assert_ne!(wanted(&s).unwrap().frame, first.frame);
+        assert_ne!(wanted(&s).unwrap().plan, first.plan);
+    }
+
+    #[test]
+    fn a_small_move_keeps_the_plan() {
+        let made = plan(norman());
+        let mut moved = norman();
+        moved.pan(100.0, -60.0);
+        moved.zoom += 0.1;
+        assert!(made.serves(norman(), SIZE, Kind::Infrared, false) && made.serves(moved, SIZE, Kind::Infrared, false));
+        assert!(!made.serves(norman(), SIZE, Kind::WaterVapor, false));
+        assert!(!made.serves(over(35.3, -85.0, 16.0), SIZE, Kind::Infrared, false));
+    }
+
+    #[test]
+    fn the_next_kind_comes_round_and_turns_the_layer_on() {
+        let mut s = watching();
+        s.toggle_satellite();
+        s.next_clouds();
+        assert_eq!((s.layers.satellite, s.layers.clouds), (true, Kind::Infrared), "the last one comes back first");
+        for kind in [Kind::WaterVapor, Kind::Visible, Kind::Infrared] {
+            s.next_clouds();
+            assert_eq!((s.layers.clouds, wanted(&s).unwrap().plan.kind), (kind, kind));
+        }
+        let told = s.satellite.told.load(Ordering::Relaxed);
+        s.show_clouds(Kind::Infrared);
+        assert_eq!(s.satellite.told.load(Ordering::Relaxed), told, "nothing new was asked for");
+        s.show_clouds(Kind::Visible);
+        assert!(s.satellite.told.load(Ordering::Relaxed) > told, "so the feed drops what it was fetching");
     }
 
     #[test]
@@ -774,7 +892,7 @@ mod tests {
         assert!(wanted(&s).is_some());
         s.toggle_satellite();
         assert_eq!((&s.satellite.asked, s.satellite_status()), (&Ask::Off, None));
-        s.hear_satellite(Update::Pictures(vec![picture(100, frame(4, 4))], None));
+        s.hear_satellite(Update::Pictures(vec![picture(100, &plan(norman()))], None));
         assert!(s.satellite.pictures.is_empty(), "one on its way when the layer went off");
     }
 
@@ -786,21 +904,39 @@ mod tests {
         s.hear_satellite(Update::Offline);
         assert_eq!(s.satellite_status(), Some(Status::Failing));
         for (minute, behind_ms) in [(98, None), (88, Some(12 * MINUTE))] {
-            s.hear_satellite(Update::Pictures(vec![picture(minute, want.frame)], Some(want.clone())));
-            assert_eq!(s.satellite_status(), Some(Status::Shown { ms: minute * MINUTE, behind_ms, partial: false }));
+            s.hear_satellite(Update::Pictures(vec![picture(minute, &want.plan)], Some(want.clone())));
+            let shown = Status::Shown { ms: minute * MINUTE, behind_ms, partial: false, dark: Dark::None, origin: Origin::Files };
+            assert_eq!(s.satellite_status(), Some(shown));
         }
-        s.hear_satellite(Update::Pictures(vec![picture(70, want.frame)], Some(want.clone())));
+        s.hear_satellite(Update::Pictures(vec![picture(70, &want.plan)], Some(want.clone())));
         assert_eq!((s.satellite_status(), s.clouds().is_none()), (Some(Status::NoneThen), true));
-        s.camera = over(64.0, -150.0, 16.0);
+        s.camera = over(75.0, 60.0, 16.0);
         assert_eq!(s.satellite_status(), Some(Status::Beyond));
     }
 
     #[test]
     fn a_view_the_picture_only_partly_fills_is_said_to_be_partial() {
         let mut s = watching();
-        s.camera = over(50.0, -97.0, 16.0);
-        let frame = Frame::around(s.camera, SIZE).unwrap();
-        s.hear_satellite(Update::Pictures(vec![picture(98, frame)], None));
+        let plan = plan(norman());
+        s.hear_satellite(Update::Pictures(vec![picture(98, &plan)], None));
+        s.camera = over(35.3, -88.0, 16.0);
         assert!(matches!(s.satellite_status(), Some(Status::Shown { partial: true, .. })));
+    }
+
+    #[test]
+    fn night_is_said_to_be_night() {
+        let mut s = watching();
+        s.show_clouds(Kind::Visible);
+        let plan = wanted(&s).unwrap().plan;
+        let dark = |s: &State| if let Some(Status::Shown { dark, partial, .. }) = s.satellite_status() { Some((dark, partial)) } else { None };
+        s.hear_satellite(Update::Pictures(vec![filled(98, &plan, DARK)], None));
+        assert_eq!(dark(&s), Some((Dark::All, false)));
+        let mut half = Arc::into_inner(filled(98, &plan, DARK)).unwrap();
+        for sheet in &mut half.sheets {
+            let cols = sheet.ground.size()[0];
+            sheet.codes.iter_mut().enumerate().filter(|(i, _)| i % cols < cols / 2).for_each(|(_, c)| *c = 90);
+        }
+        s.hear_satellite(Update::Pictures(vec![Arc::new(half)], None));
+        assert_eq!(dark(&s), Some((Dark::Some, false)));
     }
 }
