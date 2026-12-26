@@ -197,7 +197,7 @@ impl State {
             // Until the map is laid out, it's still where it was left.
             view: match self.size[0] == 0.0 {
                 true => self.kept.saved.view,
-                false => Some(View::of(self.flight.map_or(self.camera, |f| f.to), self.size, self.national)),
+                false => Some(View::of(self.bound_for(), self.size, self.national)),
             },
             forecast: self.forecast.to_keep(),
         }
@@ -421,7 +421,7 @@ mod tests {
         let key = s.warnings.iter().find(|w| w.center().is_some()).unwrap().key.clone();
         s.clicked = Some(key.clone());
         s.on_resize([0.0, 0.0, 1280.0, 820.0]);
-        assert!(s.selected == Some(key) && s.flight.is_some());
+        assert!(s.selected == Some(key) && s.moving.flight.is_some());
     }
 
     #[test]

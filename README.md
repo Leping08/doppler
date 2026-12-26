@@ -183,6 +183,7 @@ left.
 - `recovery.rs` notices sleep, a lost network and a hidden window, and has the feeds catch up. After a
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once
   the window has been out of sight for five minutes. Warnings never do.
+- `moving.rs` pans, zooms and flies the map, and drifts it on after a throw.
 - `location.rs` asks macOS where you are, only when you choose to go there.
 - `command.rs` lists everything you can do, with its name and key, and `menu.rs` builds the menu bar from
   it.

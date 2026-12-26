@@ -270,13 +270,13 @@ impl State {
         }
         let before = self.camera;
         self.camera = refit(before, from, to);
-        if let Some(flight) = &mut self.flight {
+        if let Some(flight) = &mut self.moving.flight {
             (flight.from, flight.to) = (refit(flight.from, from, to), refit(flight.to, from, to));
         }
-        self.zooming = self.zooming.map(|(left, at)| (left, self.camera.project(before.unproject(at, from), to)));
+        self.moving.zooming = self.moving.zooming.map(|(left, at)| (left, self.camera.project(before.unproject(at, from), to)));
         self.size = to;
         // Both were in the old layout's points.
-        self.drag = None;
+        self.moving.drag = None;
         self.forget_pointer();
         true
     }
@@ -377,10 +377,10 @@ mod tests {
         s.toggle_compare();
         s.fit();
         let at = geo::site("KFWS").unwrap().at;
-        s.flight = Some(Flight::new(s.camera, Camera::around(at, 90_000.0, s.size), 0.0));
+        s.moving.flight = Some(Flight::new(s.camera, Camera::around(at, 90_000.0, s.size), 0.0));
         s.toggle_compare();
         s.fit();
-        let (to, want) = (s.flight.unwrap().to, Camera::around(at, 90_000.0, s.size));
+        let (to, want) = (s.bound_for(), Camera::around(at, 90_000.0, s.size));
         assert!(to.center == want.center && (to.zoom - want.zoom).abs() < 1e-6);
     }
 
@@ -481,7 +481,7 @@ mod tests {
     fn the_national_picture_is_whole_and_the_halves_come_back_with_a_radar() {
         let mut s = split();
         let settle = |s: &mut State| {
-            s.camera = s.flight.take().map_or(s.camera, |f| f.to);
+            s.camera = s.moving.flight.take().map_or(s.camera, |f| f.to);
             s.update_view();
             s.fit();
         };
@@ -511,10 +511,10 @@ mod tests {
         (s.national, s.national_wanted) = (true, true);
         s.fit();
         let ground = s.camera.unproject(at, s.size);
-        s.zooming = Some((1.0, at));
+        s.moving.zooming = Some((1.0, at));
         (s.national, s.national_wanted) = (false, false);
         s.fit();
-        let held: Point = s.camera.unproject(s.zooming.unwrap().1, s.size);
+        let held: Point = s.camera.unproject(s.moving.zooming.unwrap().1, s.size);
         assert!((held.x - ground.x).abs() < 1e-9 && (held.y - ground.y).abs() < 1e-9);
     }
 }

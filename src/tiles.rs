@@ -326,6 +326,7 @@ impl State {
         if self.size[0] == 0.0 {
             return;
         }
+        let to = self.bound_for();
         let (tiles, size) = (&mut self.tiles, self.size);
         if tiles.lost.swap(false, Ordering::Relaxed) {
             tiles.held.retain(|_, h| h.tile.is_none());
@@ -339,7 +340,6 @@ impl State {
         };
         tiles.view = over(self.camera, 0);
         // On the way somewhere, only what's there is worth fetching.
-        let to = self.flight.map_or(self.camera, |f| f.to);
         let beneath = Source::Photos.level(to.zoom).filter(|z| sources.contains(&Source::Photos) && *z > EVERYWHERE).map(|_| cover(to, size, EVERYWHERE));
         let beneath = beneath.into_iter().flatten().map(|id| (Source::Photos, id));
         let coarse = beneath.chain(over(to, COARSER).into_iter().filter(|k| k.0 != Source::CloseUps && (k.0 != Source::Photos || k.1.z != EVERYWHERE)));

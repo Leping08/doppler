@@ -73,7 +73,7 @@ impl State {
     /// Shows the same ground from the next radar that covers it.
     pub fn step_radar(&mut self, by: i32) {
         if self.nearby.as_ref().is_none_or(|n| !self.is_over(n.ground)) {
-            self.nearby = Some(Nearby::new(self.flight.map_or(self.camera, |f| f.to).center));
+            self.nearby = Some(Nearby::new(self.bound_for().center));
         }
         match self.nearby.as_ref().and_then(|n| next(&n.radars, self.site, by)) {
             Some(site) => self.show_from(site),
@@ -104,7 +104,7 @@ impl State {
                 self.add_scans(vec![scan.clone()]);
             }
         }
-        self.drift = None;
+        self.moving.drift = None;
         self.chosen_for = Some(nearby.ground);
         nearby.until = self.now + CARD_SECONDS;
         self.nearby = Some(nearby);
@@ -138,7 +138,7 @@ impl State {
     /// Whether some ground is in the middle of the view, or where it's heading, give or take a nudge.
     fn is_over(&self, ground: Point) -> bool {
         const NUDGE: f32 = 4.0;
-        let [x, y] = self.flight.map_or(self.camera, |f| f.to).project(ground, self.size);
+        let [x, y] = self.bound_for().project(ground, self.size);
         (x - self.size[0] / 2.0).hypot(y - self.size[1] / 2.0) < NUDGE
     }
 
@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(s.site.id, "KICT", "round again");
         s.step_radar(-1);
         assert_eq!(s.site.id, *order.last().unwrap());
-        assert!(s.camera == camera && s.flight.is_none());
+        assert!(s.camera == camera && s.moving.flight.is_none());
     }
 
     #[test]

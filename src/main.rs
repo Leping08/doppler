@@ -21,6 +21,7 @@ mod location;
 mod memory;
 mod menu;
 mod mosaic;
+mod moving;
 mod names;
 mod net;
 mod notify;
@@ -50,15 +51,16 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use rune::{App, AppHandle, AppSpec, Cursor, Drag, Key, KeyEvent, MagnifyEvent, Phase, PointerEvent, TextEdit, Titlebar, Tx, WheelEvent};
+use rune::{App, AppHandle, AppSpec, Cursor, Key, KeyEvent, Phase, PointerEvent, TextEdit, Titlebar, Tx};
 
 use alerts::Warning;
 use command::Command;
 use compare::Side;
-use geo::{Camera, Flight, Point, SITES, Site};
+use geo::{Camera, Point, SITES, Site};
 use layers::{Layer, Layers};
 use location::{Location, Locator};
 use mosaic::Mosaic;
+use moving::Moving;
 use notify::{Notifier, Permission, Told};
 use palette::{Moment, Product};
 use places::{Editing, Place};
@@ -146,12 +148,7 @@ pub struct State {
     /// The map's size: one half's while it's split.
     pub size: [f32; 2],
     pub camera: Camera,
-    flight: Option<Flight>,
-    /// Where a mouse-wheel zoom is heading: doublings left, and the point it holds still.
-    zooming: Option<(f64, [f32; 2])>,
-    /// Points per second the map keeps drifting after a throw.
-    drift: Option<[f32; 2]>,
-    drag: Option<DragTrack>,
+    moving: Moving,
     pub pointer: Option<[f32; 2]>,
 
     pub site: &'static Site,
@@ -263,12 +260,6 @@ pub struct State {
     menu: Option<menu::MenuBar>,
 }
 
-struct DragTrack {
-    last: [f32; 2],
-    at: f64,
-    velocity: [f32; 2],
-}
-
 impl State {
     fn new() -> Self {
         Self::opened(prefs::Kept::load())
@@ -296,10 +287,7 @@ impl State {
             lead: 0.0,
             size: [0.0; 2],
             camera: Camera { center: site.at, zoom: 15.0 },
-            flight: None,
-            zooming: None,
-            drift: None,
-            drag: None,
+            moving: Moving::default(),
             pointer: None,
             site,
             hovered_site: None,
@@ -529,10 +517,10 @@ impl State {
         let across = |c: Camera| self.size[0].min(self.size[1]) as f64 / 2.0 / c.scale() / c.center.per_metre();
         let wide = |c: Camera| mosaic::covers(c.center) && across(c) > if self.national { IN_M } else { OUT_M };
         let national = wide(self.camera);
-        let wanted = self.flight.map_or(national, |f| wide(f.to));
+        let wanted = wide(self.bound_for());
         if self.national && !national {
             let pointed = self.pointer.map(|at| self.camera.unproject(at, self.size));
-            let focus = self.flight.map(|f| f.to.center).or(pointed).unwrap_or(self.camera.center);
+            let focus = self.moving.flight.map(|f| f.to.center).or(pointed).unwrap_or(self.camera.center);
             if geo::distance_bearing(self.site.at, focus).0 > SEES_WELL_M.min(self.site.reach_m()) && !self.is_chosen_for(focus) {
                 self.follow(geo::nearest_site(focus));
             }
@@ -790,23 +778,6 @@ impl State {
         found.into_iter().take(SHOWN).map(|f| f.2).collect()
     }
 
-    fn fly(&mut self, to: Camera) {
-        self.zooming = None;
-        self.drift = None;
-        self.flight = Some(Flight::new(self.camera, to, self.now));
-    }
-
-    pub fn recentre(&mut self) {
-        let home = self.home();
-        self.fly(home);
-    }
-
-    /// Zooms smoothly about the middle of the view, by so many doublings.
-    pub fn zoom_by(&mut self, doublings: f64) {
-        let left = self.zooming.map_or(0.0, |z| z.0);
-        self.zooming = Some((left + doublings, [self.size[0] / 2.0, self.size[1] / 2.0]));
-    }
-
     fn home(&self) -> Camera {
         Camera::around(self.site.at, if self.site.is_airport() { 100_000.0 } else { 190_000.0 }, self.size)
     }
@@ -982,7 +953,7 @@ impl State {
 
     /// Ends a drag that Escape or another window cut short: it isn't a click, and doesn't glide.
     fn drop_drag(&mut self) {
-        self.drag = None;
+        self.moving.drag = None;
         let begun = |m: &Measure| m.grip.is_some() && self.span(m).is_some_and(|(from, to)| geo::distance_bearing(from, to).0 < 1.0);
         let begun = self.ruling().is_some_and(begun);
         if let Some(m) = self.ruling_mut() {
@@ -1070,82 +1041,6 @@ impl State {
 
     // ---- map input
 
-    /// A drag that began in one half of the map; the whole of it is a left half.
-    pub fn on_drag(&mut self, side: Side, d: &mut Drag, tx: &mut Tx) {
-        tx.instant();
-        if d.phase == Phase::Down && self.is_split() {
-            self.focus_half(side);
-        }
-        // Panning goes by the hand's own movement, and everything else by the ground under it.
-        let at = [d.x, d.y];
-        let over = self.dragged_to(side, at);
-        if d.cancelled() {
-            self.drop_drag();
-            return;
-        }
-        if self.drag_measure(d.phase, over) {
-            if d.phase == Phase::Up {
-                self.focus_on_pointer();
-            }
-            (self.flight, self.zooming, self.drift) = (None, None, None);
-            return;
-        }
-        match d.phase {
-            Phase::Down => {
-                (self.flight, self.zooming, self.drift) = (None, None, None);
-                self.drag = Some(DragTrack { last: at, at: tx.clock(), velocity: [0.0; 2] });
-            }
-            Phase::Move => {
-                let Some(track) = &mut self.drag else { return };
-                let (moved, dt) = ([at[0] - track.last[0], at[1] - track.last[1]], (tx.clock() - track.at) as f32);
-                if dt > 0.0 {
-                    let blend = 1.0 - (-dt / 0.04).exp();
-                    for (velocity, moved) in track.velocity.iter_mut().zip(moved) {
-                        *velocity += (moved / dt - *velocity) * blend;
-                    }
-                }
-                (track.last, track.at) = (at, tx.clock());
-                self.camera.pan(moved[0], moved[1]);
-                self.pointer = Some(over);
-            }
-            Phase::Up => {
-                let Some(track) = self.drag.take() else { return };
-                if d.dx.hypot(d.dy) < 4.0 {
-                    self.click(over, d.clicks);
-                } else if tx.clock() - track.at < 0.05 && track.velocity[0].hypot(track.velocity[1]) > 60.0 {
-                    self.drift = Some(track.velocity);
-                }
-            }
-        }
-        tx.request_poll();
-    }
-
-    /// Two fingers on a trackpad pan, as in Maps. A mouse wheel, or a scroll with ⌘ held, zooms.
-    pub fn on_wheel(&mut self, e: WheelEvent, tx: &mut Tx) -> bool {
-        tx.instant();
-        tx.request_poll();
-        (self.flight, self.drift) = (None, None);
-        let at = [e.x, e.y];
-        if e.precise && !e.mods.cmd {
-            self.camera.pan(e.dx, e.dy);
-        } else if e.precise {
-            self.camera.zoom_about(e.dy as f64 / 160.0, at, self.size);
-        } else {
-            let left = self.zooming.map_or(0.0, |z| z.0);
-            self.zooming = Some(((left + e.dy as f64 / 110.0).clamp(-3.0, 3.0), at));
-            tx.request_poll();
-        }
-        true
-    }
-
-    pub fn on_magnify(&mut self, e: MagnifyEvent, tx: &mut Tx) -> bool {
-        tx.instant();
-        tx.request_poll();
-        (self.flight, self.drift, self.zooming) = (None, None, None);
-        self.camera.zoom_about((1.0 + e.delta as f64).max(0.2).log2(), [e.x, e.y], self.size);
-        true
-    }
-
     pub fn on_pointer(&mut self, e: PointerEvent, tx: &mut Tx) {
         tx.instant();
         self.pointer = Some([e.x, e.y]);
@@ -1174,26 +1069,7 @@ impl State {
             self.find_sun_zone();
             self.keep_prefs();
         }
-        let mut moving = false;
-        if let Some(flight) = self.flight {
-            let (camera, landed) = flight.at(now);
-            self.camera = camera;
-            self.flight = (!landed).then_some(flight);
-            moving = true;
-        }
-        if let Some((left, at)) = self.zooming {
-            let step = if left.abs() < 0.002 { left } else { left * (1.0 - (-dt / 0.07).exp()) };
-            self.camera.zoom_about(step, at, self.size);
-            self.zooming = (left != step).then_some((left - step, at));
-            moving = true;
-        }
-        if let Some(v) = self.drift {
-            self.camera.pan(v[0] * dt as f32, v[1] * dt as f32);
-            let keep = (-dt / 0.28).exp() as f32;
-            let v = v.map(|v| v * keep);
-            self.drift = (v[0].hypot(v[1]) > 8.0).then_some(v);
-            moving = true;
-        }
+        let moving = self.moving.step(&mut self.camera, self.size, now, dt);
         let was_national = self.national;
         self.update_view();
         let refitted = self.fit();
@@ -1747,7 +1623,7 @@ mod tests {
         let watch = s.warnings.iter().find(|w| w.kind.is_watch()).unwrap().key.clone();
         s.select(&watch);
         assert_eq!(s.selected, Some(watch));
-        assert!(s.list_open && s.flight.is_none() && std::ptr::eq(s.site, site));
+        assert!(s.list_open && s.moving.flight.is_none() && std::ptr::eq(s.site, site));
         s.click([640.0, 410.0], 1);
         assert_eq!(s.selected, None, "nowhere on the map belongs to it");
     }
