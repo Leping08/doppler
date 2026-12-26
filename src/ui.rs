@@ -1,5 +1,6 @@
 //! The interface over the map: the radar's name, the warnings, and one bar of controls.
 
+mod card;
 mod cells;
 mod compare;
 mod forecast;
@@ -397,7 +398,7 @@ fn measure_pill(s: &State) -> El {
     let Some((from, to)) = s.measured() else { return layer };
     let ([_, from_y], [x, y]) = (s.camera.project(from, s.size), s.camera.project(to, s.size));
     let (metres, bearing) = geo::distance_bearing(from, to);
-    if metres < 1.0 || !(0.0..s.size[0]).contains(&x) || !(0.0..s.size[1]).contains(&y) {
+    if metres < 1.0 || !card::on_map(s, [x, y]) {
         return layer;
     }
     let mut detail = format!("{} {:.0}\u{b0}", geo::compass(bearing), bearing.round() % 360.0);
@@ -405,9 +406,8 @@ fn measure_pill(s: &State) -> El {
         detail += &format!(" \u{b7} Beam {}", s.units.height(up));
     }
     let top = if y >= from_y { y + CLEAR } else { y - CLEAR - H };
-    let highest = clear_top(s);
-    let top = top.clamp(highest, (s.size[1] - dock_h(s) - 2.0 * MARGIN - H).max(highest));
-    let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
+    let [highest, lowest] = card::heights(s, H);
+    let place = [(x - W / 2.0).clamp(0.0, card::furthest(s, W)), top.clamp(highest, lowest)];
     let words = col()
         .role("status")
         .h(H)
@@ -416,37 +416,27 @@ fn measure_pill(s: &State) -> El {
         .justify_center()
         .child(text(s.units.distance(metres)).font(VALUE).color(t.ink()))
         .child(text(detail).font(SMALL).color(t.soft()));
-    let place = row().w(W).justify_center().child(glass(t, words).radius(12.0));
-    layer.absolute(left.round(), top.round()).frame_motion(Anim::INSTANT).child(place)
+    card::put(t, layer, place, W, words)
 }
 
 /// What the rotation meter found, clear of its marks.
 fn rotation_card(s: &State) -> El {
     const W: f32 = 250.0;
     const CLEAR: f32 = 20.0;
-    const LINE_H: f32 = 17.0;
     let (t, layer) = (s.theme, el().key("rotation").inert());
     let Some((at, report)) = s.rotation_report() else { return layer };
     let [x, y] = s.camera.project(at, s.size);
-    if !(0.0..s.size[0]).contains(&x) || !(0.0..s.size[1]).contains(&y) {
+    if !card::on_map(s, [x, y]) {
         return layer;
     }
     let (title, lines) = rotation_words(s, &report);
-    let h = 41.0 + lines.len() as f32 * LINE_H;
+    let h = card::height(lines.len());
     let marks = s.couplet().map_or([y, y], |ends| ends.map(|end| s.camera.project(end, s.size)[1]));
     let (above, below) = (marks[0].min(marks[1]) - CLEAR - h, marks[0].max(marks[1]) + CLEAR);
-    let highest = clear_top(s);
-    let lowest = (s.size[1] - dock_h(s) - 2.0 * MARGIN - h).max(highest);
+    let [highest, lowest] = card::heights(s, h);
     let top = if below <= lowest || above < highest { below.min(lowest) } else { above };
-    let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
-    let mut words = col().role("status").h(h).px(14.0).items_center().justify_center();
-    words = words.child(text(title).font(VALUE).color(t.ink()));
-    for (line, strong) in lines {
-        let (font, color) = if strong { (TextStyle { weight: 600.0, ..SMALL }, t.ink()) } else { (SMALL, t.soft()) };
-        words = words.child(text(line).font(font).color(color).h(LINE_H));
-    }
-    let place = row().w(W).justify_center().child(glass(t, words).radius(12.0));
-    layer.absolute(left.round(), top.round()).frame_motion(Anim::INSTANT).child(place)
+    let left = (x - W / 2.0).clamp(0.0, card::furthest(s, W));
+    card::put(t, layer, [left, top], W, card::words(t, title, lines))
 }
 
 /// The card's title, then its lines and whether each stands out.

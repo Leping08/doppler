@@ -59,9 +59,8 @@ fn marks(s: &State, cell: &Cell) -> impl Iterator<Item = [f32; 4]> {
 fn card_place(s: &State, cell: &Cell, [w, h]: [f32; 2]) -> [f32; 2] {
     const CLEAR: f32 = 22.0;
     let [x, y] = s.camera.project(cell.at, s.size);
-    let highest = clear_top(s);
-    let lowest = (s.size[1] - dock_h(s) - 2.0 * MARGIN - h).max(highest);
-    let widest = (s.size[0] - w).max(0.0);
+    let [highest, lowest] = card::heights(s, h);
+    let furthest = card::furthest(s, w);
     let own: Vec<[f32; 4]> = marks(s, cell).collect();
     let others: Vec<[f32; 4]> = s.shown_cells().iter().filter(|c| c.id != cell.id).flat_map(|c| marks(s, c).skip(1)).collect();
     let edge = |i: usize, most: fn(f32, f32) -> f32| own.iter().map(|m| m[i]).fold(own[0][i], most);
@@ -76,9 +75,9 @@ fn card_place(s: &State, cell: &Cell, [w, h]: [f32; 2]) -> [f32; 2] {
         [right + gap, centre],
         [left - gap - w, centre],
         [0.0, highest],
-        [widest, highest],
+        [furthest, highest],
     ];
-    let places = places.map(|[left, top]| [left.clamp(0.0, widest).round(), top.clamp(highest, lowest).round()]);
+    let places = places.map(|[left, top]| [left.clamp(0.0, furthest).round(), top.clamp(highest, lowest).round()]);
     let hidden = |[left, top]: [f32; 2]| {
         let card = [left - 4.0, top - 4.0, left + w + 4.0, top + h + 4.0];
         let count = |marks: &[[f32; 4]]| marks.iter().filter(|m| overlap(card, **m)).count();
@@ -90,25 +89,15 @@ fn card_place(s: &State, cell: &Cell, [w, h]: [f32; 2]) -> [f32; 2] {
 /// What the radar's algorithms make of the selected cell, clear of its mark and of any rotation.
 pub fn card(s: &State) -> El {
     const W: f32 = 290.0;
-    const LINE_H: f32 = 17.0;
     let (t, layer) = (s.theme, el().key("cell-card").inert());
     let (Some(cell), Some(Showing::Volume(volume))) = (s.selected_cell(), s.showing_cells()) else { return layer };
-    let [x, y] = s.camera.project(cell.at, s.size);
-    if !(0.0..s.size[0]).contains(&x) || !(0.0..s.size[1]).contains(&y) {
+    if !card::on_map(s, s.camera.project(cell.at, s.size)) {
         return layer;
     }
     let mut lines = about(s, cell, volume.checked);
     lines.push((format!("Estimated by the radar at {}", clock(volume.ms)), false));
-    let h = 41.0 + lines.len() as f32 * LINE_H;
-    let [left, top] = card_place(s, cell, [W, h]);
-    let mut words = col().role("status").h(h).px(14.0).items_center().justify_center();
-    words = words.child(text(format!("Storm cell {}", cell.id)).font(VALUE).color(t.ink()));
-    for (line, strong) in lines {
-        let (font, color) = if strong { (TextStyle { weight: 600.0, ..SMALL }, t.ink()) } else { (SMALL, t.soft()) };
-        words = words.child(text(line).font(font).color(color).h(LINE_H));
-    }
-    let place = row().w(W).justify_center().child(glass(t, words).radius(12.0));
-    layer.absolute(left, top).frame_motion(Anim::INSTANT).child(place)
+    let place = card_place(s, cell, [W, card::height(lines.len())]);
+    card::put(t, layer, place, W, card::words(t, format!("Storm cell {}", cell.id), lines))
 }
 
 /// The card's lines, and whether each stands out. `checked` says the radar's circulations are known.

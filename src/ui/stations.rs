@@ -197,15 +197,14 @@ fn card(s: &State, plot: &Plot, now_ms: i64) -> El {
     const CLEAR: f32 = 8.0;
     let (t, r) = (s.theme, plot.reading);
     let lines = words(s, r, now_ms);
-    let h = 41.0 + lines.len() as f32 * ROW_H;
+    let h = card::height(lines.len());
     let head = row().h(20.0).gap(7.0).items_center().child(text(r.id.clone()).font(VALUE).color(t.ink()));
     let head = head.children(r.near.map(|town| text(format!("Near {town}")).font(SMALL).color(t.soft()).truncate()));
     let body = lines.into_iter().map(|(line, color)| text(line).font(SMALL).color(color).h(ROW_H).w_full().truncate());
     let content = glass(t, col().role("status").w(W).h(h).px(13.0).justify_center().child(head).children(body)).radius(12.0);
     let [left, _, right, _] = plot.rect;
     let x = if right + CLEAR + W <= s.size[0] { right + CLEAR } else { left - CLEAR - W };
-    let highest = clear_top(s);
-    let lowest = (s.size[1] - dock_h(s) - 2.0 * MARGIN - h).max(highest);
+    let [highest, lowest] = card::heights(s, h);
     let y = (plot.at[1] - h / 2.0).clamp(highest, lowest);
     el().key("station-card").inert().absolute(x.round(), y.round()).frame_motion(Anim::INSTANT).child(content)
 }
