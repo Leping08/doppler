@@ -83,6 +83,26 @@ fn dot(size: f32, color: Color) -> El {
     el().size(size, size).radius(size / 2.0).fill(color)
 }
 
+/// A group to choose one from. Fill it with [`segment`]s.
+fn segments(t: Theme, key: &'static str, label: &'static str) -> El {
+    row().key(key).role("radiogroup").label(label).padding(2.5).radius(8.0).fill(t.tint(0.05))
+}
+
+/// One of a group, with its name as shown and as spoken. The caller says how big it is and what a press does.
+fn segment(t: Theme, shown: impl Into<String>, spoken: &'static str, on: bool) -> El {
+    row()
+        .key(spoken)
+        .role("radio")
+        .label(spoken)
+        .checked(on)
+        .items_center()
+        .radius(6.0)
+        .fill(if on { t.chosen() } else { t.tint(0.0) })
+        .hover(t.tint(if on { 0.0 } else { 0.04 }))
+        .focusable(true)
+        .child(text(shown.into()).font(CONTROL).color(if on { t.ink() } else { t.soft() }))
+}
+
 /// A thin line between the parts of a panel.
 fn rule(t: Theme) -> El {
     el().w_full().h(1.0).fill(t.tint(0.07))

@@ -87,27 +87,10 @@ fn amount(s: &State, total: Option<&Total>) -> El {
 }
 
 fn periods(t: Theme, shown: Period) -> El {
-    let mut group = row().key("periods").role("radiogroup").label("Rainfall period").padding(2.5).radius(8.0).fill(t.tint(0.05));
-    for period in Period::ALL {
-        let on = period == shown;
-        group = group.child(
-            row()
-                .key(period.name())
-                .role("radio")
-                .label(period.name())
-                .checked(on)
-                .h(21.0)
-                .px(8.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on { 0.0 } else { 0.04 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| s.show_rainfall(period))
-                .child(text(format!("{} hr", period.hours())).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
-        );
-    }
-    group
+    Period::ALL.into_iter().fold(segments(t, "periods", "Rainfall period"), |group, period| {
+        let words = format!("{} hr", period.hours());
+        group.child(segment(t, words, period.name(), period == shown).h(21.0).px(8.0).on_press(move |s: &mut State| s.show_rainfall(period)))
+    })
 }
 
 fn close(t: Theme) -> El {

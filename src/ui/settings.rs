@@ -94,28 +94,12 @@ fn group(t: Theme, name: Option<&'static str>, rows: Vec<El>) -> El {
 
 /// One of a few, each with its name as shown and as spoken. A press applies it and saves it.
 pub fn choice<T: Copy + PartialEq + 'static>(t: Theme, name: &'static str, options: &[(T, &'static str, &'static str)], now: T, set: fn(&mut State, T)) -> El {
-    let mut group = row().key(name).role("radiogroup").label(name).focus_group().padding(2.5).radius(8.0).fill(t.tint(0.05));
+    let mut group = segments(t, name, name).focus_group();
     for &(option, shown, spoken) in options {
-        let on = option == now;
-        group = group.child(
-            row()
-                .key(spoken)
-                .role("radio")
-                .label(spoken)
-                .checked(on)
-                .h(23.0)
-                .px(11.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on { 0.0 } else { 0.04 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| {
-                    set(s, option);
-                    s.save_prefs();
-                })
-                .child(text(shown).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
-        );
+        group = group.child(segment(t, shown, spoken, option == now).h(23.0).px(11.0).on_press(move |s: &mut State| {
+            set(s, option);
+            s.save_prefs();
+        }));
     }
     row().w_full().h(36.0).pl(10.0).pr(4.0).items_center().child(text(name).font(STRONG).color(t.ink())).child(spacer()).child(group)
 }
