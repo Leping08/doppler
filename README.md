@@ -200,8 +200,9 @@ left.
 - `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement. `files.rs` saves
   both your settings and your places without losing a file it couldn't read.
 - `names.rs` holds county names and interstate shields.
-- `ui.rs` lays out the controls and city names, and `ui/` the panels and cards. `ui/card.rs` is the small card that
-  the measuring tools, storm cells and stations share, and `ui/scenes.rs` has the made-up states that pictures start from.
+- `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
+  `ui/dock.rs` along the bottom, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
+  cells and stations share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it

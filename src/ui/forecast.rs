@@ -32,7 +32,7 @@ pub fn dock(s: &State) -> El {
         .child(legend(s))
         .child(notes(s, &now))
         .child(readout(s))
-        .child(switch(s.theme, "smooth", "Smooth", "Smooth the forecast", s.smooth, |s| s.smooth = !s.smooth));
+        .child(dock::switch(s.theme, "smooth", "Smooth", "Smooth the forecast", s.smooth, |s| s.smooth = !s.smooth));
     col().key("dock").role("group").label("Forecast").w(DOCK_W).h(H).px(DOCK_PAD).pt(6.0).gap(3.0).child(strip(s, &now)).child(timeline(s, &now)).child(fields(s)).child(bottom)
 }
 
@@ -244,7 +244,7 @@ fn timeline(s: &State, now: &Zoned) -> El {
         run = run.child(text(words).font(SMALL).color(if old { t.amber() } else { t.soft() }).truncate()).help(help);
     }
     let track = WIDE - PLAY_W - run_w - 2.0 * GAP;
-    row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(play_button(s).w(PLAY_W)).child(scrubber(s, &steps, track, now)).child(run)
+    row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(dock::play_button(s).w(PLAY_W)).child(scrubber(s, &steps, track, now)).child(run)
 }
 
 /// Midnights between two times, where the user is.
@@ -495,7 +495,7 @@ fn readout(s: &State) -> El {
 /// The nearest city, or far from any, the coordinates.
 fn whereabouts(at: geo::Point) -> String {
     const NEAR_M: f64 = 160_000.0;
-    let city = nearest_city(at);
+    let city = dock::nearest_city(at);
     if geo::distance_bearing(city.at, at).0 < NEAR_M {
         return format!("Near {}", city.name);
     }

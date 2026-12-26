@@ -46,7 +46,7 @@ pub fn name(s: &State, side: Side) -> String {
 /// ringed, and a press moves the focus.
 fn header(s: &State, side: Side) -> El {
     let (t, product, focused) = (s.theme, s.product_in(side), s.focus() == side);
-    let value = if s.national { None } else { probe(s, product).and_then(|p| p.value) };
+    let value = if s.national { None } else { dock::probe(s, product).and_then(|p| p.value) };
     let mut words = col()
         .key("header")
         .role("radio")
@@ -60,7 +60,7 @@ fn header(s: &State, side: Side) -> El {
         .focusable(true)
         .on_press(move |s: &mut State| s.focus_on(side))
         .child(text(product.name()).font(STRONG).color(if focused { t.ink() } else { t.soft() }))
-        .child(legend(s, product, value));
+        .child(dock::legend(s, product, value));
     let late = lateness(s, side);
     let spoken = format!("{}{}", name(s, side), late.as_ref().map_or_else(String::new, |late| format!(". {late}")));
     if let Some(late) = late {
@@ -127,7 +127,7 @@ pub fn focus_button(s: &State) -> El {
 /// The value in each half under the pointer, left first, and where that is.
 pub fn readout(s: &State) -> El {
     let t = s.theme;
-    let probes = Side::BOTH.map(|side| probe(s, s.product_in(side)).filter(|_| !s.national));
+    let probes = Side::BOTH.map(|side| dock::probe(s, s.product_in(side)).filter(|_| !s.national));
     let value = |side: Side| {
         let product = s.product_in(side);
         match (&probes[side as usize], s.sweep_in(side)) {
@@ -137,14 +137,14 @@ pub fn readout(s: &State) -> El {
         }
     };
     let both = Side::BOTH.map(value).join(" \u{b7} ");
-    let unsure = motion_unknown(s);
+    let unsure = dock::motion_unknown(s);
     let detail = match probes.iter().flatten().next() {
-        Some(_) if unsure => about(s, Product::StormRelative),
-        Some(p) => whereabouts(s, p),
+        Some(_) if unsure => dock::about(s, Product::StormRelative),
+        Some(p) => dock::whereabouts(s, p),
         None if s.scan().is_none() => "Waiting for radar".to_owned(),
         // The motion taken off is worth knowing whichever half it's in.
-        None if s.products().contains(&Product::StormRelative) => about(s, Product::StormRelative),
-        None => about(s, s.product),
+        None if s.products().contains(&Product::StormRelative) => dock::about(s, Product::StormRelative),
+        None => dock::about(s, s.product),
     };
     col()
         .key("readout")
