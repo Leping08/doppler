@@ -71,6 +71,7 @@ left.
 - `feed.rs` follows one site's Level II chunks in NOAA's public bucket. New radials land in the
   sweep a few seconds after the radar scans them. A second thread fetches the past hour at the tilt
   in view.
+- `feed/bucket.rs` finds a radar's newest volumes in that bucket, and fetches their chunks.
 - `feed/airport.rs` does the same for an airport's radar, from NOAA's Level III files. A scan of each tilt
   comes about every six minutes, and the lowest about every minute with storms near the airport. Not every
   airport's radar is always on the air.

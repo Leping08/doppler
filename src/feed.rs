@@ -1,35 +1,29 @@
 //! Follows one radar's real-time Level II chunks in NOAA's public bucket, and fetches its last hour.
-//!
-//! Keys look like `KTLX/585/20261223-192333-062-I`: site, a volume number that cycles through
-//! 1..=999, the volume's start time, the chunk's number, and S, I or E for its first, middle and
-//! last chunks. The bucket keeps about two days.
 
 mod airport;
+mod bucket;
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use bucket::{Bucket, TRIES, Volume, WORKERS, number_of};
+pub use bucket::{parallel, tags};
 
 use crate::geo::{Kind, Site};
 use crate::net::Result;
 use crate::recovery::{Connection, Woke, now_ms};
 use crate::sweep::{Builder, Scan, same_tilt};
 
-const BUCKET: &str = "https://unidata-nexrad-level2-chunks.s3.amazonaws.com";
 const POLL: Duration = Duration::from_secs(2);
 /// A volume takes at most about 10 minutes; past this, look for the newest one again.
 const QUIET_SECONDS: i64 = 12 * 60;
 /// Chunks come every few seconds. A radar can cut a volume short, so after this look for the next.
 const STALLED_SECONDS: i64 = 60;
-const WORKERS: usize = 12;
-/// Times to ask for a chunk while the bucket still answers.
-const TRIES: u32 = 3;
 /// A search for the newest volume lists some 40 folders, so asks closer than this share one.
 const JOIN_EVERY_MS: i64 = 5_000;
 /// How far back a loop reaches.
 pub const HISTORY_SECONDS: i64 = 60 * 60;
-/// Volumes to look back through. The quickest take over 4 minutes.
-const HISTORY_VOLUMES: u16 = 15;
 
 pub enum Update {
     /// From the volume being followed, or the one before it.
@@ -162,24 +156,6 @@ fn drive(asks: &Receiver<Ask>, publish: &Publish, begin: fn(Ask) -> Box<dyn Foll
             }
             Woke::Quit => return,
         }
-    }
-}
-
-/// A volume's number and its start time, as `YYYYMMDD-HHMMSS`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Volume {
-    number: u16,
-    start: String,
-}
-
-impl Volume {
-    fn id(&self) -> u64 {
-        self.start.replace('-', "").parse().unwrap_or(0)
-    }
-
-    fn age_seconds(&self) -> Option<i64> {
-        let start = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", &self.start).ok()?.to_zoned(jiff::tz::TimeZone::UTC).ok()?;
-        Some(jiff::Timestamp::now().as_second() - start.timestamp().as_second())
     }
 }
 
@@ -487,159 +463,9 @@ impl History {
     }
 }
 
-struct Bucket<'a> {
-    get: &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync),
-    site: &'static Site,
-}
-
-impl Bucket<'_> {
-    /// The newest volume and the one before it.
-    fn newest(&self) -> Result<(Volume, Option<Volume>)> {
-        let listing = self.text(&format!("{BUCKET}/?list-type=2&prefix={}/&delimiter=/", self.site.id))?;
-        let mut numbers: Vec<u16> = tags(&listing, "Prefix").filter_map(|p| p.trim_end_matches('/').rsplit('/').next()?.parse().ok()).collect();
-        numbers.sort_unstable();
-        // By number, start times rise, drop once where the numbers wrapped, and rise again. The
-        // newest volume follows the newest of any evenly spaced sample, before the next sample.
-        let (mut lo, mut hi) = (0, numbers.len());
-        let mut found: Vec<Volume> = Vec::new();
-        while lo < hi {
-            let step = (hi - lo).div_ceil(WORKERS);
-            let probes: Vec<usize> = (lo..hi).step_by(step).collect();
-            let starts: Result<Vec<_>> = parallel(&probes, |&i| self.start_time(numbers[i])).into_iter().collect();
-            found.extend(starts?.into_iter().flatten());
-            let Some(best) = found.iter().max_by(|a, b| a.start.cmp(&b.start)) else { break };
-            let at = numbers.binary_search(&best.number).expect("probed from this list");
-            if step == 1 {
-                break;
-            }
-            (lo, hi) = (at, (at + step).min(hi));
-        }
-        found.sort_by(|a, b| b.start.cmp(&a.start));
-        let newest = found.first().cloned().ok_or("no data for this site")?;
-        let previous = self.start_time(if newest.number == 1 { 999 } else { newest.number - 1 })?;
-        Ok((newest.clone(), previous.filter(|p| p.start < newest.start)))
-    }
-
-    /// Tries again after a failure: a search asks this some 25 times, and needs every answer.
-    fn start_time(&self, number: u16) -> Result<Option<Volume>> {
-        const LONGEST: Duration = Duration::from_secs(8);
-        let url = format!("{BUCKET}/?list-type=2&max-keys=1&prefix={}/{number}/", self.site.id);
-        let began = Instant::now();
-        let again = |found: &Result<String>| found.is_err() && began.elapsed() < LONGEST;
-        let mut listing = self.text(&url);
-        for _ in 1..TRIES {
-            if again(&listing) {
-                listing = self.text(&url);
-            }
-        }
-        let listing = listing?;
-        Ok(tags(&listing, "Key").next().and_then(start_of).map(|start| Volume { number, start: start.into() }))
-    }
-
-    fn after(&self, volume: &Volume) -> Result<Option<Volume>> {
-        Ok(self.start_time(volume.number % 999 + 1)?.filter(|next| next.start > volume.start))
-    }
-
-    /// The volume's chunk keys after `last`, in order.
-    fn keys(&self, volume: &Volume, last: Option<&str>) -> Result<Vec<String>> {
-        let mut url = format!("{BUCKET}/?list-type=2&prefix={}/{}/{}", self.site.id, volume.number, volume.start);
-        if let Some(last) = last {
-            url += &format!("&start-after={last}");
-        }
-        Ok(tags(&self.text(&url)?, "Key").map(String::from).collect())
-    }
-
-    fn chunk(&self, key: &str) -> Result<Vec<u8>> {
-        (self.get)(&format!("{BUCKET}/{key}"))
-    }
-
-    fn text(&self, url: &str) -> Result<String> {
-        Ok(String::from_utf8((self.get)(url)?)?)
-    }
-
-    /// The volumes that began in the past hour, newest first, but for the newest of all.
-    fn past_hour(&self) -> Result<Vec<Volume>> {
-        let (newest, _) = self.newest()?;
-        let numbers: Vec<u16> = (1..=HISTORY_VOLUMES).map(|back| (newest.number + 998 - back) % 999 + 1).collect();
-        let found: Result<Vec<_>> = parallel(&numbers, |&n| self.start_time(n)).into_iter().collect();
-        let recent = |v: &Volume| v.start < newest.start && v.age_seconds().is_some_and(|age| age < HISTORY_SECONDS);
-        Ok(found?.into_iter().flatten().filter(recent).collect())
-    }
-
-    /// Fetches chunks at once, and returns the keys of those that didn't arrive.
-    fn load(&self, builder: &mut Builder, keys: &[String]) -> Vec<String> {
-        let mut lost = Vec::new();
-        for batch in keys.chunks(WORKERS) {
-            for (key, chunk) in batch.iter().zip(parallel(batch, |key: &String| self.chunk(key))) {
-                match chunk.map(|c| builder.chunk(&c)) {
-                    Ok(Ok(())) => {}
-                    // One damaged chunk leaves a wedge from the sweep before.
-                    Ok(Err(error)) => eprintln!("{key}: {error}"),
-                    Err(error) => {
-                        eprintln!("{key}: {error}");
-                        lost.push(key.clone());
-                    }
-                }
-            }
-        }
-        lost
-    }
-
-    /// Fetches chunks of a volume that has ended, going back for any that are lost. It fails when
-    /// the bucket stops answering, and otherwise gives up on those it can't get.
-    fn load_all(&self, builder: &mut Builder, volume: &Volume, mut keys: Vec<String>) -> Result<()> {
-        for _ in 0..TRIES {
-            keys = self.load(builder, &keys);
-            if keys.is_empty() {
-                break;
-            }
-            self.keys(volume, None)?;
-        }
-        Ok(())
-    }
-
-    /// Publishes the scans that have changed.
-    fn send(&self, builder: &mut Builder, publish: &Publish, update: fn(Vec<Scan>) -> Update) {
-        let scans = builder.take_changed();
-        if !scans.is_empty() {
-            publish(self.site, update(scans));
-        }
-    }
-}
-
-/// Runs `f` over `items` on a thread each, keeping their order.
-pub fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Vec<Result<R>> {
-    std::thread::scope(|scope| {
-        let threads: Vec<_> = items.iter().map(|item| scope.spawn(|| f(item))).collect();
-        threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("a download thread panicked".into()))).collect()
-    })
-}
-
-/// The text of each `<name>` element in an S3 listing, whose keys never need unescaping here.
-pub fn tags<'a>(xml: &'a str, name: &str) -> impl Iterator<Item = &'a str> {
-    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
-    let mut rest = xml;
-    std::iter::from_fn(move || {
-        let start = rest.find(&open)? + open.len();
-        let end = start + rest[start..].find(&close)?;
-        let text = &rest[start..end];
-        rest = &rest[end + close.len()..];
-        Some(text)
-    })
-}
-
-/// `20261223-192333` from a chunk's key.
-fn start_of(key: &str) -> Option<&str> {
-    key.rsplit('/').next()?.get(..15)
-}
-
-/// 62 from `…-062-I`; 0 when there is none.
-fn number_of(key: &str) -> usize {
-    key.rsplit('-').nth(1).and_then(|n| n.parse().ok()).unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::bucket::{BUCKET, start_of};
     use super::*;
 
     use std::collections::{BTreeMap, HashSet};
@@ -970,14 +796,5 @@ mod tests {
         assert!(!behind(Some(0)) && !behind(Some(10 * 60)));
         assert!(!behind(Some(-90)), "a clock running slow");
         assert!(behind(Some(13 * 60)) && behind(None));
-    }
-
-    #[test]
-    fn listings_give_keys_volume_starts_and_chunk_numbers() {
-        let xml = "<Prefix>KTLX/</Prefix><Contents><Key>KTLX/9/20261223-192333-001-S</Key></Contents><Contents><Key>KTLX/9/20261223-192333-002-I</Key></Contents>";
-        let keys: Vec<_> = tags(xml, "Key").collect();
-        assert_eq!(keys, ["KTLX/9/20261223-192333-001-S", "KTLX/9/20261223-192333-002-I"]);
-        assert_eq!(start_of(keys[1]), Some("20261223-192333"));
-        assert_eq!(number_of(keys[1]), 2);
     }
 }
