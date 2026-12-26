@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
 bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 nexrad-data = { version = "1.0", default-features = false }
 nexrad-decode = { version = "1.0", default-features = false }

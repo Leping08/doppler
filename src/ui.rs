@@ -1,18 +1,27 @@
 //! The interface over the map: the radar's name, the warnings, and one bar of controls.
 
+mod layers;
+mod places;
+
+pub use places::place_at;
+
 use rune::tok::TextStyle;
 use rune::{Anim, Color, Cursor, Cx, El, LineCap, ScrollSpec, Shape, Transition, Tx, canvas, col, effect, el, row, spacer, text, text_input};
 
 use crate::alerts::{Kind, Warning};
 use crate::geo::{self, PLACES, RANGE_M, Site};
 use crate::palette::{Moment, Product};
+use crate::places::Place;
+use crate::rotation::{self, NEAREST_M, REACH_M, Reading};
 use crate::theme::Theme;
-use crate::{History, Link, Motion, State, gpu};
+use crate::track::{self, arrival_text};
+use crate::{History, Link, Motion, State, gpu, panel};
 
 const TITLE: TextStyle = TextStyle::new(13.5, 600.0);
 const BODY: TextStyle = TextStyle::new(13.0, 450.0);
 const STRONG: TextStyle = TextStyle::new(13.0, 550.0);
 const SMALL: TextStyle = TextStyle::new(11.5, 450.0).features("\"tnum\"");
+const NAMES: TextStyle = TextStyle::new(11.5, 600.0);
 const CONTROL: TextStyle = TextStyle::new(11.0, 550.0);
 const CLOCK: TextStyle = TextStyle::new(12.0, 550.0).features("\"tnum\"");
 const VALUE: TextStyle = TextStyle::new(13.5, 600.0).features("\"tnum\"");
@@ -20,10 +29,12 @@ const TICK: TextStyle = TextStyle::new(10.0, 500.0).features("\"tnum\"");
 
 const MARGIN: f32 = 14.0;
 pub const PANEL_W: f32 = 320.0;
-const DOCK_W: f32 = 728.0;
+const DOCK_W: f32 = 806.0;
 const DOCK_H: f32 = 76.0;
 const DOCK_PAD: f32 = 8.0;
 const LEGEND_W: f32 = 190.0;
+/// About where the top bar's buttons are, as left, top, right and bottom.
+const TOP_BAR: [f32; 4] = [0.0, 0.0, 644.0, 44.0];
 
 fn rgb([r, g, b]: [u8; 3]) -> Color {
     Color::srgb((r as u32) << 16 | (g as u32) << 8 | b as u32)
@@ -45,10 +56,18 @@ fn dot(size: f32, color: Color) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.theme;
-    let mut root = el().w_full().h_full().fill(t.water()).child(map(s)).child(labels(s)).child(measure_pill(s));
+    let mut root = el().w_full().h_full().fill(t.water()).child(ground(s));
+    // Coming back from System Settings, say.
+    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
     root = root.child(top_bar(s, cx)).child(dock(s));
     if s.list_open {
         root = root.child(warning_panel(s));
+    }
+    if s.layers_open {
+        root = root.child(layers::panel(s, cx));
+    }
+    if s.places_open {
+        root = root.child(places::panel(s, cx));
     }
     if let Some(notice) = s.notice() {
         root = root.child(notice_pill(t, notice));
@@ -61,9 +80,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 // ---- the map
 
+/// The map and everything placed by its camera. `s.size` is this element's, not the window's.
+fn ground(s: &State) -> El {
+    el().key("ground").w_full().h_full().child(map(s)).child(labels(s)).child(measure_pill(s)).child(rotation_card(s))
+}
+
 fn map(s: &State) -> El {
+    let over_place = s.pointer.is_some_and(|at| place_at(s, at).is_some());
     let cursor = match (s.measuring_cursor(), s.hovered_site) {
+        _ if s.is_picking() => Cursor::Crosshair,
         (Some(cursor), _) => cursor,
+        (None, None) if over_place => Cursor::Pointer,
         (None, Some(_)) => Cursor::Pointer,
         (None, None) => Cursor::Default,
     };
@@ -109,12 +136,21 @@ fn labels(s: &State) -> El {
         layer = layer.child(label([x + 11.0, y - 8.5], 12.5, &name, t.ink(), "hovered-site".into()));
     }
     // Names keep out from behind the top bar, where only pieces of them would show.
-    taken.push([0.0, 0.0, 520.0, 44.0]);
+    taken.push(TOP_BAR);
     // Names keep off the ends of a measurement.
-    for end in s.measured().into_iter().flat_map(|(from, to)| [from, to]) {
+    let ends = s.measured().into_iter().flat_map(|(from, to)| [from, to]);
+    for end in ends.chain(s.couplet().into_iter().flatten()) {
         let [x, y] = s.camera.project(end, s.size);
         taken.push([x - 9.0, y - 9.0, x + 9.0, y + 9.0]);
     }
+    // Times along the selected storm's path hold their place before any town.
+    for (time, [x, y]) in path_times(s) {
+        let color = if time < jiff::Timestamp::now() { t.soft() } else { t.ink() };
+        let clock = time.to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M").to_string();
+        taken.push([x - 18.0, y - 9.0, x + 18.0, y + 9.0]);
+        layer = layer.child(label([x - clock.len() as f32 * 3.3, y - 8.5], 12.5, &clock, color, format!("path-{}", time.as_second())));
+    }
+    layer = layer.child(places::pins(s, &mut taken));
     // Smaller towns earn a name as the map gets closer.
     let least = (2.6e6 / ((s.camera.zoom - 12.6) * 1.9).exp2()) as u32;
     for (i, place) in PLACES.iter().enumerate().take_while(|(_, p)| p.population >= least) {
@@ -129,17 +165,40 @@ fn labels(s: &State) -> El {
         };
         let half = place.name.chars().count() as f32 * size * 0.29;
         let rect = [x - half - 16.0, y - size - 5.0, x + half + 16.0, y + size + 5.0];
-        if taken.iter().any(|t| rect[0] < t[2] && rect[2] > t[0] && rect[1] < t[3] && rect[3] > t[1]) {
+        if taken.iter().any(|t| overlap(rect, *t)) {
             continue;
         }
         taken.push(rect);
         let color = if place.population >= 200_000 { t.ink().alpha(0.94) } else { t.ink().alpha(0.76) };
         layer = layer.child(label([x - half, y - size * 0.68], size, place.name, color, format!("place-{i}")));
-        if taken.len() == MOST {
+        if taken.len() >= MOST {
             break;
         }
     }
     layer
+}
+
+/// Where to write the time beside each mark on the selected storm's path, as many as have room.
+fn path_times(s: &State) -> Vec<(jiff::Timestamp, [f32; 2])> {
+    const ROOM: f32 = 40.0;
+    const BESIDE: f64 = 26.0;
+    let Some((w, track)) = s.selected_warning().and_then(|w| Some((w, w.track.as_ref()?))) else { return Vec::new() };
+    let [dx, dy] = track.direction();
+    // A line of storms runs through its mark, so its time goes ahead of that.
+    let ahead = if track.points.len() > 1 { 14.0 } else { 0.0 };
+    let mut out: Vec<(jiff::Timestamp, [f32; 2])> = Vec::new();
+    for time in track.marks(w.expires, s.camera.scale()) {
+        let [x, y] = s.camera.project(track::middle(&track.at(time)), s.size);
+        let at = [x + (dx * ahead - dy * BESIDE) as f32, y + (dy * ahead + dx * BESIDE) as f32];
+        if out.last().is_none_or(|(_, last)| (last[0] - at[0]).hypot(last[1] - at[1]) > ROOM) {
+            out.push((time, at));
+        }
+    }
+    out
+}
+
+fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]
 }
 
 /// How far apart the measured points are, beside the second one and clear of the line.
@@ -155,8 +214,8 @@ fn measure_pill(s: &State) -> El {
         return layer;
     }
     let mut detail = format!("{} {:.0}\u{b0}", geo::compass(bearing), bearing.round() % 360.0);
-    if let Some(feet) = beam_feet(s, to) {
-        detail += &format!(" \u{b7} Beam {} ft", round_feet(feet));
+    if let Some(up) = beam_m(s, to) {
+        detail += &format!(" \u{b7} Beam {}", s.units.height(up));
     }
     let top = if y >= from_y { y + CLEAR } else { y - CLEAR - H };
     let top = top.clamp(56.0, (s.size[1] - DOCK_H - 2.0 * MARGIN - H).max(56.0));
@@ -167,17 +226,74 @@ fn measure_pill(s: &State) -> El {
         .px(12.0)
         .items_center()
         .justify_center()
-        .child(text(miles(metres)).font(VALUE).color(t.ink()))
+        .child(text(s.units.distance(metres)).font(VALUE).color(t.ink()))
         .child(text(detail).font(SMALL).color(t.soft()));
     let place = row().w(W).justify_center().child(glass(t, words).radius(12.0));
     layer.absolute(left.round(), top.round()).frame_motion(Anim::INSTANT).child(place)
 }
 
-fn miles(metres: f64) -> String {
-    match metres / 1609.344 {
-        near @ ..10.0 => format!("{near:.1} mi"),
-        far => format!("{} mi", thousands(far.round() as i64)),
+/// What the rotation meter found, clear of its marks.
+fn rotation_card(s: &State) -> El {
+    const W: f32 = 250.0;
+    const CLEAR: f32 = 20.0;
+    const LINE_H: f32 = 17.0;
+    let (t, layer) = (s.theme, el().key("rotation").inert());
+    let Some((at, report)) = s.rotation_report() else { return layer };
+    let [x, y] = s.camera.project(at, s.size);
+    if !(0.0..s.size[0]).contains(&x) || !(0.0..s.size[1]).contains(&y) {
+        return layer;
     }
+    let (title, lines) = rotation_words(s, &report);
+    let h = 41.0 + lines.len() as f32 * LINE_H;
+    let marks = s.couplet().map_or([y, y], |ends| ends.map(|end| s.camera.project(end, s.size)[1]));
+    let (above, below) = (marks[0].min(marks[1]) - CLEAR - h, marks[0].max(marks[1]) + CLEAR);
+    let lowest = (s.size[1] - DOCK_H - 2.0 * MARGIN - h).max(56.0);
+    let top = if below <= lowest || above < 56.0 { below.min(lowest) } else { above };
+    let left = (x - W / 2.0).clamp(0.0, (s.size[0] - W).max(0.0));
+    let mut words = col().role("status").h(h).px(14.0).items_center().justify_center();
+    words = words.child(text(title).font(VALUE).color(t.ink()));
+    for (line, strong) in lines {
+        let (font, color) = if strong { (TextStyle { weight: 600.0, ..SMALL }, t.ink()) } else { (SMALL, t.soft()) };
+        words = words.child(text(line).font(font).color(color).h(LINE_H));
+    }
+    let place = row().w(W).justify_center().child(glass(t, words).radius(12.0));
+    layer.absolute(left.round(), top.round()).frame_motion(Anim::INSTANT).child(place)
+}
+
+/// The card's title, then its lines and whether each stands out.
+fn rotation_words(s: &State, report: &rotation::Report) -> (String, Vec<(String, bool)>) {
+    let none = |title: &str, why: String| (title.to_owned(), vec![(why, false)]);
+    let c = match report.reading {
+        Reading::Couplet(couplet) => couplet,
+        Reading::Nothing => return none("No clear rotation here", format!("Nothing stands out within {}", s.units.distance(REACH_M))),
+        Reading::TooFewEchoes => return none("No clear rotation here", "Too little echo to tell".to_owned()),
+        Reading::TooClose => return none("Too close to the radar to tell", format!("Part of this area is within {} of it", s.units.distance(NEAREST_M))),
+        Reading::Unfinished => return none("No full scan here yet", "Rotation can\u{2019}t be measured".to_owned()),
+    };
+    let sense = if c.cyclonic { "Cyclonic" } else { "Anticyclonic" };
+    let up = s.sweep_height_m(c.middle().ground_m).map(|m| s.units.height(m));
+    let mut lines = vec![(format!("{sense} \u{b7} Peaks {} apart", apart(s, c.apart_m, c.row_m)), false)];
+    lines.extend(up.map(|up| (format!("Beam {up} above the radar"), false)));
+    let correlation = report.correlation.map(|cc| format!(" \u{b7} Correlation {}", Product::Correlation.format(cc)));
+    lines.push((format!("Scanned {}{}", clock(c.ms), correlation.unwrap_or_default()), false));
+    if report.low_correlation {
+        lines.push(("Low correlation here".to_owned(), true));
+    }
+    if c.unfolded {
+        lines.push(("Less certain: velocities were dealiased".to_owned(), false));
+    }
+    lines.push(("An estimate from radar".to_owned(), false));
+    (format!("Rotational velocity {}", Product::Velocity.format(c.speed * Product::Velocity.per_unit())), lines)
+}
+
+/// A distance between gates, no finer than the rows are wide.
+fn apart(s: &State, metres: f64, row_m: f64) -> String {
+    const HALF_MILE: f64 = 804.672;
+    if row_m < HALF_MILE / 2.0 {
+        return s.units.distance(metres);
+    }
+    let halves = (metres / HALF_MILE).round().max(1.0);
+    format!("about {} mi", halves / 2.0)
 }
 
 // ---- the top bar
@@ -202,6 +318,9 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         .child(locate_button(s))
         .child(national_button(s))
         .child(measure_button(s))
+        .child(rotation_button(s))
+        .child(places::button(s))
+        .child(layers::button(s))
         .child(theme_button(s))
         .child(spacer())
         .child(warning_button(s))
@@ -209,9 +328,11 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
 
 fn site_button(s: &State) -> El {
     let t = s.theme;
+    let last = s.newest_ms().map(|ms| format!(" \u{b7} last scan {}", clock(ms)));
     let (color, status) = match (s.shown_link(), s.age()) {
-        (Link::Connecting, _) => (Color::srgb(0x7c8698), "Connecting".to_owned()),
-        (Link::Offline, _) => (t.amber(), "No signal".to_owned()),
+        (Link::Connecting, None) => (Color::srgb(0x7c8698), "Connecting".to_owned()),
+        (Link::Connecting, _) => (t.amber(), format!("Reconnecting{}", last.unwrap_or_default())),
+        (Link::Offline, _) => (t.amber(), format!("{}{}", if s.online() { "No signal" } else { "Offline" }, last.unwrap_or_default())),
         (Link::Live, Some(age)) if s.is_live() => (t.live(), ago(age)),
         (Link::Live, age) => (t.amber(), age.map_or_else(|| "No echoes yet".to_owned(), ago)),
     };
@@ -258,6 +379,13 @@ fn measure_button(s: &State) -> El {
     round_button(s.theme, "measure", if on { "Stop measuring" } else { "Measure a distance" }, icon(s.theme, points, on), |s, _| s.toggle_measure())
 }
 
+/// Two arrows chasing each other round.
+fn rotation_button(s: &State) -> El {
+    let on = s.metering().is_some();
+    let arrows = "M2 6.2A5.1 5.1 0 0 1 11.4 4.4M11.8 1.6V4.6H8.8M12 7.8A5.1 5.1 0 0 1 2.6 9.6M2.2 12.4V9.4H5.2";
+    round_button(s.theme, "rotation-meter", if on { "Stop measuring rotation" } else { "Measure rotation" }, icon(s.theme, arrows, on), |s, _| s.toggle_rotation())
+}
+
 /// A sun or a moon: the look a press changes to.
 fn theme_button(s: &State) -> El {
     let (name, path) = match s.theme {
@@ -297,6 +425,17 @@ fn chevron(t: Theme) -> El {
     canvas(Shape::new().stroke(vec![[1.5, 3.0], [4.5, 6.0], [7.5, 3.0]], 1.4, t.soft())).size(9.0, 9.0)
 }
 
+fn chevron_up(t: Theme) -> El {
+    canvas(Shape::new().stroke(vec![[1.5, 6.0], [4.5, 3.0], [7.5, 6.0]], 1.4, t.soft())).size(9.0, 9.0)
+}
+
+/// A time of day, with the day unless it's today.
+fn clock(ms: i64) -> String {
+    let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system());
+    let today = time.date() == jiff::Zoned::now().date();
+    time.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }).to_string()
+}
+
 fn ago(seconds: i64) -> String {
     match seconds {
         ..60 => format!("{seconds}s ago"),
@@ -312,30 +451,28 @@ fn warning_button(s: &State) -> El {
         .role("button")
         .h(34.0)
         .px(13.0)
-        .gap(11.0)
+        .gap(9.0)
         .items_center()
         .hover(t.tint(0.05))
         .press(t.tint(0.09))
         .focusable(true)
         .on_press(|s: &mut State| s.list_open = !s.list_open);
-    let kinds = [Kind::Tornado, Kind::Severe];
-    let counts = kinds.map(|kind| s.warnings.iter().filter(|w| w.kind == kind).count());
-    for (kind, count) in kinds.into_iter().zip(counts).filter(|(_, n)| *n > 0) {
-        button = button.child(
-            row().gap(6.0).items_center().child(dot(7.0, rgb(kind.color()))).child(text(count.to_string()).font(STRONG).color(t.ink())),
-        );
+    let fetched = s.warnings_ms.is_some();
+    let doubtful = s.warnings_link == Link::Offline || s.warnings_link == Link::Connecting && fetched || s.warnings_incomplete;
+    let (counts, words) = panel::button(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings);
+    for (kind, count) in counts {
+        button = button.child(row().gap(5.0).items_center().child(mark(kind)).child(text(count.to_string()).font(STRONG).color(t.ink())));
     }
-    let label = match (s.warnings_link, s.warnings.is_empty()) {
-        (Link::Connecting, _) => "Loading warnings",
-        (Link::Offline, true) => "Warnings unavailable",
-        (Link::Offline, false) => "Warnings not updating",
-        (Link::Live, true) => "No warnings",
-        (Link::Live, false) => "Warnings",
-    };
-    let color = if s.warnings_link == Link::Offline { t.amber() } else { t.soft() };
-    let [tornado, severe] = counts;
-    let spoken = format!("{label}: {tornado} tornado, {severe} severe thunderstorm");
-    glass(t, button.label(spoken).child(text(label).font(BODY).color(color))).radius(17.0)
+    if !words.is_empty() {
+        button = button.child(text(words).font(BODY).color(if doubtful { t.amber() } else { t.soft() }));
+    }
+    glass(t, button.label(panel::button_spoken(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings))).radius(17.0)
+}
+
+/// A dot for a warning, and a ring for a watch.
+fn mark(kind: Kind) -> El {
+    let color = rgb(kind.color());
+    if kind.is_watch() { el().size(8.0, 8.0).radius(4.0).border(2.0, color) } else { dot(7.0, color) }
 }
 
 // ---- warnings
@@ -344,32 +481,102 @@ fn warning_panel(s: &State) -> El {
     let t = s.theme;
     let mut list = col().key("list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
     // Never let a lost connection read as an all-clear.
-    let note = match (s.warnings_link, s.warnings.is_empty()) {
-        (Link::Connecting, _) => Some(("Loading warnings", t.soft())),
-        (Link::Offline, _) => Some(("Can\u{2019}t reach the National Weather Service. Trying again.", t.amber())),
-        (Link::Live, true) => Some(("No tornado or severe thunderstorm warnings", t.soft())),
-        (Link::Live, false) => None,
+    let since = s.warnings_ms.map(|ms| match s.warnings.is_empty() {
+        true => format!(" Last checked at {}. There may be new alerts since.", clock(ms)),
+        false => format!(" These are from {} and may be out of date.", clock(ms)),
+    });
+    let note = match (s.warnings_link, since) {
+        (Link::Connecting, None) => Some(("Loading warnings and watches".to_owned(), t.soft())),
+        (Link::Connecting, Some(since)) => Some((format!("Checking for new alerts.{since}"), t.amber())),
+        (Link::Offline, since) => {
+            Some((format!("Can\u{2019}t reach the National Weather Service. Trying again.{}", since.unwrap_or_default()), t.amber()))
+        }
+        (Link::Live, _) if s.warnings_incomplete => {
+            Some(("Doppler couldn\u{2019}t read some of the alerts in force, so this list is incomplete. Check weather.gov.".to_owned(), t.amber()))
+        }
+        (Link::Live, _) => panel::none_note(&s.warnings).map(|note| (note.to_owned(), t.soft())),
     };
+    let say = |note: String, color: Color| text(note).font(BODY).color(color).wrap().w_full().padding(11.0);
     if let Some((note, color)) = note {
-        list = list.child(text(note).font(BODY).color(color).wrap().w_full().padding(11.0));
+        list = list.child(say(note, color));
     }
-    for warning in s.warnings.iter() {
-        list = list.child(warning_row(t, warning, Some(&warning.key) == s.selected.as_ref()));
+    let watched = s.watched();
+    let parts = panel::sections(&s.warnings, &watched);
+    let is_open = |w: &Warning| Some(&w.key) == s.selected.as_ref();
+    let unchecked = panel::unchecked_note(&s.warnings, &watched);
+    let personal = !parts.yours.is_empty() || unchecked.is_some();
+    if personal {
+        list = list.child(heading(t, "Your places"));
+    }
+    for (warning, places) in &parts.yours {
+        list = list.child(warning_row(s, warning, Some(places.as_str()), is_open(warning)));
+    }
+    if let Some(note) = unchecked {
+        list = list.child(say(note, t.amber()));
+    }
+    if personal && !parts.warnings.is_empty() {
+        list = list.child(heading(t, "Other warnings"));
+    }
+    for warning in &parts.warnings {
+        list = list.child(warning_row(s, warning, None, is_open(warning)));
+    }
+    if !parts.watches.is_empty() {
+        let open = s.elsewhere_open || parts.watches.iter().any(|w| is_open(w));
+        list = list.child(watches_toggle(t, panel::watches_heading(&parts.watches, &watched), open));
+        for warning in parts.watches.iter().filter(|_| open) {
+            list = list.child(warning_row(s, warning, None, is_open(warning)));
+        }
     }
     let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(s.size[1] - 52.0 - DOCK_H - 2.0 * MARGIN).clip_rounded(13.0);
     el().key("warning-place").absolute((s.size[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 
-fn warning_row(t: Theme, w: &Warning, open: bool) -> El {
+/// When the storm comes near each of the user's places.
+fn arrivals(s: &State, w: &Warning) -> Option<El> {
+    let (now, zone) = (jiff::Timestamp::now(), jiff::tz::TimeZone::system());
+    let lines: Vec<String> = s.watched().iter().filter_map(|place| arrival_text(w, place, now, &zone)).collect();
+    let line = |line: String| text(line).font(STRONG).color(s.theme.ink()).wrap().w_full();
+    (!lines.is_empty()).then(|| col().w_full().pt(8.0).gap(4.0).children(lines.into_iter().map(line)))
+}
+
+fn heading(t: Theme, name: &'static str) -> El {
+    text(name).key(name).role("heading").font(CONTROL).color(t.soft()).px(10.0).pt(8.0).pb(3.0)
+}
+
+/// Shows or hides the watches that aren't at the user's places: on a stormy day there are dozens.
+fn watches_toggle(t: Theme, name: String, open: bool) -> El {
+    row()
+        .key("watches")
+        .role("button")
+        .label(format!("{} {name}", if open { "Hide" } else { "Show" }))
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .items_center()
+        .radius(9.0)
+        .hover(t.tint(0.05))
+        .focusable(true)
+        .on_press(move |s: &mut State| s.show_elsewhere(!open))
+        .child(text(name).font(STRONG).color(t.soft()))
+        .child(spacer())
+        .child(if open { chevron_up(t) } else { chevron(t) })
+}
+
+/// `places` names those of the user's that it covers.
+fn warning_row(s: &State, w: &Warning, places: Option<&str>, open: bool) -> El {
+    let t = s.theme;
     let key = w.key.clone();
     let color = rgb(w.kind.color());
     let head = row()
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(text(w.event.clone()).font(STRONG).color(t.ink()).grow(1.0).truncate())
+        .child(text(w.title()).font(STRONG).color(t.ink()).grow(1.0).truncate())
         .child(text(remaining(w)).font(SMALL).color(t.soft()));
     let mut body = col().grow(1.0).shrink().min_w(0.0).gap(3.0).child(head);
+    if let Some(places) = places {
+        body = body.child(text(places.to_owned()).font(NAMES).color(t.ink()).w_full().truncate());
+    }
     let areas = text(w.areas.clone()).font(SMALL).color(t.soft()).w_full();
     body = body.child(if open { areas.wrap() } else { areas.truncate() });
     if open {
@@ -380,6 +587,9 @@ fn warning_row(t: Theme, w: &Warning, open: bool) -> El {
             }
             body = body.child(tags);
         }
+        if let Some(arrivals) = arrivals(s, w) {
+            body = body.child(arrivals);
+        }
         body = body
             .child(text(w.body.clone()).font(TextStyle::new(12.0, 420.0).lh(18.0)).color(t.prose()).wrap().w_full().pt(7.0))
             .child(text(w.office.clone()).font(SMALL).color(t.soft()).pt(6.0));
@@ -387,7 +597,7 @@ fn warning_row(t: Theme, w: &Warning, open: bool) -> El {
     row()
         .key(format!("warning-{}", w.key))
         .role("button")
-        .label(format!("{}, {}, {}", w.event, w.areas, remaining(w)))
+        .label(format!("{}{}, {}, {}", w.title(), places.map_or_else(String::new, |p| format!(" at {p}")), w.areas, remaining(w)))
         .w_full()
         .px(10.0)
         .py(9.0)
@@ -410,7 +620,7 @@ fn remaining(w: &Warning) -> String {
         _ => {
             let local = w.expires.to_zoned(jiff::tz::TimeZone::system());
             let today = local.date() == jiff::Zoned::now().date();
-            format!("Until {}", local.strftime(if today { "%-I:%M %p" } else { "%a %-I %p" }))
+            format!("Until {}", local.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }))
         }
     }
 }
@@ -552,7 +762,7 @@ fn shown_time(s: &State) -> El {
     let clock = time.to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
     let (color, note) = match (s.at_newest(), s.is_live()) {
         (true, true) => (t.live(), "Live".to_owned()),
-        (true, false) => (t.amber(), "Latest".to_owned()),
+        (true, false) => (t.amber(), s.age().map_or_else(|| "Latest".to_owned(), ago)),
         (false, _) => (t.amber(), ago((jiff::Timestamp::now().as_second() - time.as_second()).max(0))),
     };
     row()
@@ -615,6 +825,7 @@ fn products(s: &State) -> El {
                 .key(product.name())
                 .role("radio")
                 .label(product.name())
+                .help(product.name())
                 .checked(on)
                 .h(23.0)
                 .px(8.0)
@@ -624,7 +835,7 @@ fn products(s: &State) -> El {
                 .hover(t.tint(if on { 0.0 } else { 0.04 }))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.choose(product))
-                .child(text(product.name()).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
+                .child(text(product.short_name()).font(CONTROL).color(if on { t.ink() } else { t.soft() })),
         );
     }
     group
@@ -666,9 +877,10 @@ fn legend(s: &State) -> El {
 /// What the radar sees under the pointer.
 struct Probe {
     value: Option<f32>,
-    miles: f64,
+    metres: f64,
     bearing: f64,
-    feet: f64,
+    /// The beam's height above sea level.
+    up_m: f64,
 }
 
 fn probe(s: &State) -> Option<Probe> {
@@ -678,14 +890,14 @@ fn probe(s: &State) -> Option<Probe> {
     let [east, north] = s.motion_removed();
     let storm = (east as f64 * bearing.to_radians().sin() + north as f64 * bearing.to_radians().cos()) as f32;
     let value = sweep.sample(metres, bearing, s.unfold).map(|v| (v - storm) * s.product.per_unit());
-    Some(Probe { value, miles: metres / 1609.344, bearing, feet: beam_feet(s, at)? })
+    Some(Probe { value, metres, bearing, up_m: beam_m(s, at)? })
 }
 
-/// How high above sea level the beam on show passes over a place, if it reaches there.
-fn beam_feet(s: &State, at: geo::Point) -> Option<f64> {
+/// How high above sea level, in metres, the beam on show passes over a place, if it reaches there.
+fn beam_m(s: &State, at: geo::Point) -> Option<f64> {
     let metres = geo::distance_bearing(s.site.at, at).0;
     let sweep = s.sweep().filter(|_| !s.national && metres < RANGE_M)?;
-    Some((sweep.beam_height_m(metres) + s.site.elevation_m as f64) * 3.280_84)
+    Some(sweep.beam_height_m(metres) + s.site.elevation_m as f64)
 }
 
 /// The national reflectivity under the pointer, and the nearest city.
@@ -708,7 +920,7 @@ fn readout(s: &State) -> El {
         },
         (Some(p), _) => (
             echo(p.value),
-            format!("{:.0} mi {} \u{b7} {} ft", p.miles, geo::compass(p.bearing), round_feet(p.feet)),
+            format!("{} {} \u{b7} {}", s.units.rough_distance(p.metres), geo::compass(p.bearing), s.units.height(p.up_m)),
         ),
         (None, Some(_)) => (s.product.unit().to_owned(), about(s)),
         (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
@@ -736,15 +948,9 @@ fn about(s: &State) -> String {
             format!("{name} {} at {:.0} kt", geo::compass(toward), east.hypot(north) * s.product.per_unit())
         }
         Product::Correlation => "Low can mean debris".to_owned(),
+        Product::SpectrumWidth => "Turbulence".to_owned(),
+        Product::DifferentialReflectivity => "Drop shape".to_owned(),
     }
-}
-
-fn round_feet(feet: f64) -> String {
-    thousands((feet / 100.0).round() as i64 * 100)
-}
-
-fn thousands(n: i64) -> String {
-    if n >= 1000 { format!("{},{:03}", n / 1000, n % 1000) } else { n.to_string() }
 }
 
 // ---- the radar picker
@@ -783,7 +989,7 @@ fn picker(s: &State, cx: &mut Cx<State>) -> El {
 
 fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {
     let t = s.theme;
-    let miles = geo::distance_bearing(s.camera.center, site.at).0 / 1609.344;
+    let away = s.units.rough_distance(geo::distance_bearing(s.camera.center, site.at).0);
     row()
         .key(format!("site-{}", site.id))
         .role("option")
@@ -800,10 +1006,36 @@ fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {
         .child(text(site.name).font(STRONG).color(t.ink()))
         .child(text(site.id).font(SMALL).color(t.soft()))
         .child(spacer())
-        .child(text(format!("{} mi", thousands(miles.round() as i64))).font(SMALL).color(t.soft()))
+        .child(text(away).font(SMALL).color(t.soft()))
 }
 
 // ---- states for headless snapshots
+
+/// A made-up warning for a storm seen 11 minutes ago near the radar, with places in its way.
+fn stage_storm(s: &mut State, points: &[(f64, f64)]) {
+    let now = jiff::Timestamp::now();
+    let after = |minutes: i64| now + jiff::SignedDuration::from_mins(minutes);
+    let from = s.site.at;
+    let place = |east_km: f64, north_km: f64| geo::destination(from, east_km.hypot(north_km) * 1000.0, east_km.atan2(north_km).to_degrees());
+    let lat_lon = |p: geo::Point| format!("{:.2},{:.2}", p.lat(), p.lon());
+    let seen: Vec<String> = points.iter().map(|&(e, n)| lat_lon(place(e, n))).collect();
+    let reach = points.iter().fold(12.0, |most: f64, p| most.max(p.1.abs() + 10.0));
+    let corners = [(-35.0, -reach), (35.0, -reach * 0.8), (45.0, reach * 1.5), (-30.0, reach * 1.1), (-35.0, -reach)];
+    let ring: Vec<[f64; 2]> = corners.iter().map(|&(e, n)| place(e, n)).map(|p| [p.lon(), p.lat()]).collect();
+    let json = format!(
+        r#"{{"features":[{{"geometry":{{"type":"Polygon","coordinates":[{ring:?}]}},"properties":{{"id":"made-up","areaDesc":"Made-up County","event":"Severe Thunderstorm Warning",
+        "expires":"{}","description":"A made-up storm for a snapshot.","parameters":{{"maxWindGust":["60 MPH"],"eventMotionDescription":["{}...storm...255DEG...38KT...{}"]}}}}}}]}}"#,
+        after(37),
+        after(-11),
+        seen.join(" "),
+    );
+    s.warnings = std::sync::Arc::new(crate::alerts::parse(&json).expect("made-up warnings are well formed"));
+    (s.warnings_link, s.staged) = (Link::Live, true);
+    (s.selected, s.list_open) = (Some("made-up".into()), true);
+    s.places = [("Home", 12.0, 4.0), ("School", 22.0, -7.0), ("Work", 90.0, 60.0)].map(|(name, e, n)| crate::places::Place::new(name, place(e, n))).into();
+    s.size = [1280.0, 820.0];
+    s.camera = geo::Camera::around(from, 60_000.0, s.size);
+}
 
 type Scene = (&'static str, fn(&mut State));
 
@@ -812,6 +1044,10 @@ pub const SCENES: &[Scene] = &[
     ("wrapped", |s| (s.product, s.unfold) = (Product::Velocity, false)),
     ("storm", |s| s.product = Product::StormRelative),
     ("correlation", |s| s.product = Product::Correlation),
+    ("width", |s| s.product = Product::SpectrumWidth),
+    ("zdr", |s| s.product = Product::DifferentialReflectivity),
+    ("layers", |s| s.layers_open = true),
+    ("layers-light", |s| (s.layers_open, s.theme) = (true, Theme::Light)),
     ("tilt", |s| s.tilt = 1.8),
     ("here", |s| s.here = Some(geo::Point::from_lat_lon(36.53, -87.36))),
     ("national", |s| (s.national, s.camera) = (true, geo::country(s.size))),
@@ -820,8 +1056,64 @@ pub const SCENES: &[Scene] = &[
         let to = geo::destination(s.site.at, 120_000.0, 118.0);
         s.measure = Some(crate::Measure { from: Some(s.site.at), to: Some(to), grip: None });
     }),
+    ("track", |s| stage_storm(s, &[(-28.0, -6.0)])),
+    ("track-light", |s| {
+        s.theme = Theme::Light;
+        stage_storm(s, &[(-28.0, -6.0)]);
+    }),
+    ("track-line", |s| stage_storm(s, &[(-22.0, 34.0), (-14.0, 12.0), (-16.0, -8.0), (-25.0, -30.0)])),
+    ("rotation", example_rotation),
+    ("rotation-light", |s| {
+        example_rotation(s);
+        s.theme = Theme::Light;
+    }),
     ("raw", |s| s.smooth = false),
     ("warnings", |s| s.list_open = true),
+    ("places", places::scene),
+    ("places-light", |s| {
+        places::scene(s);
+        s.theme = Theme::Light;
+    }),
+    ("places-off", |s| {
+        places::scene(s);
+        (s.warnings_link, s.permission) = (Link::Offline, Some(crate::notify::Permission::Denied));
+        s.rename_place(1);
+    }),
+    ("places-empty", |s| (s.places, s.places_open, s.permission) = (Vec::new(), true, Some(crate::notify::Permission::NotDetermined))),
+    ("watches", scene_watches),
+    ("watches-light", |s| {
+        scene_watches(s);
+        s.theme = Theme::Light;
+    }),
+    ("watches-unchecked", |s| {
+        scene_watches(s);
+        s.places[0].zones.clear();
+        s.elsewhere_open = true;
+    }),
+    ("offline", |s| {
+        s.theme = Theme::Dark;
+        crate::recovery::outage(s);
+    }),
+    ("offline-light", |s| {
+        s.theme = Theme::Light;
+        crate::recovery::outage(s);
+    }),
     ("picker", |s| s.picker = Some(crate::Picker { query: Default::default(), index: 0 })),
 ];
 
+/// Every kind of alert, three of them at a saved place.
+fn scene_watches(s: &mut State) {
+    let home = Place { zones: vec!["GAC069".into()], ..Place::new("Home", geo::Point::from_lat_lon(31.45, -82.885)) };
+    s.site = geo::site("KJAX").expect("KJAX is embedded");
+    (s.warnings, s.warnings_link, s.staged) = (std::sync::Arc::new(crate::alerts::examples()), Link::Live, true);
+    (s.places, s.list_open) = (vec![home], true);
+}
+
+/// A made-up storm southwest of the radar, with the rotation meter on its couplet.
+fn example_rotation(s: &mut State) {
+    let spot = rotation::Spot { ground_m: 62_000.0, bearing: 228.0 };
+    let at = geo::destination(s.site.at, spot.ground_m, spot.bearing);
+    s.show_example(rotation::example(spot, jiff::Timestamp::now().as_millisecond()), geo::Camera { center: at, zoom: 18.8 });
+    s.product = Product::StormRelative;
+    s.rotation = Some(rotation::Meter::at(at));
+}

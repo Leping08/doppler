@@ -4,32 +4,57 @@
 //! interface over the map, which `gpu` draws from the same state.
 
 mod alerts;
+mod cells;
+mod command;
+mod compare;
 mod dealias;
 mod feed;
 mod geo;
 mod gpu;
+mod layers;
 mod location;
 mod mosaic;
+mod names;
 mod net;
+mod notify;
+mod nearby;
 mod palette;
+mod panel;
+mod places;
+mod prefs;
+mod recovery;
+mod rotation;
+mod satellite;
+mod section;
+mod stations;
 mod sweep;
 mod theme;
+mod track;
 mod ui;
+mod units;
+mod zones;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rune::{App, AppHandle, AppSpec, Cursor, Drag, Key, KeyEvent, MagnifyEvent, Phase, PointerEvent, TextEdit, Titlebar, Tx, WheelEvent};
 
 use alerts::Warning;
+use command::Command;
 use geo::{Camera, Flight, Point, SITES, Site};
+use layers::Layers;
 use location::Locator;
 use mosaic::Mosaic;
+use notify::{Notifier, Permission, Told};
 use palette::{Moment, Product};
+use places::{Editing, Place};
+use recovery::Machine;
+use rotation::{Meter, Reading};
 use sweep::{Scan, Sweep, same_tilt};
 use theme::Theme;
+use units::Units;
 
 const FADE_SECONDS: f64 = 0.35;
 /// A sweep older than this is no longer live: volumes finish within about 10 minutes.
@@ -42,8 +67,10 @@ const NOTICE_SECONDS: f64 = 7.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Link {
+    /// Waiting for a first answer, or for one after sleep or a lost network.
     Connecting,
     Live,
+    /// The last try failed. The feed keeps trying.
     Offline,
 }
 
@@ -123,6 +150,8 @@ pub struct State {
 
     /// The past time on show, in Unix milliseconds; `None` follows the newest.
     at: Option<i64>,
+    /// The time a paused loop rested on when its feed lost touch.
+    held: Option<i64>,
     /// When a playing loop moves on.
     next_frame: Option<f64>,
     /// When this site's first echoes landed, for their fade in.
@@ -130,20 +159,61 @@ pub struct State {
 
     pub warnings: Arc<Vec<Warning>>,
     pub warnings_link: Link,
+    /// Some of the alerts in the last list couldn't be read.
+    pub warnings_incomplete: bool,
+    /// A snapshot's made-up warnings stand in for the feed's.
+    pub staged: bool,
+    /// When the warnings last arrived, in Unix milliseconds.
+    pub warnings_ms: Option<i64>,
     pub selected: Option<String>,
     pub list_open: bool,
+    /// The list shows watches that cover none of the user's places.
+    pub elsewhere_open: bool,
     pub picker: Option<Picker>,
     pub measure: Option<Measure>,
+    pub rotation: Option<Meter>,
+    pub section: Option<section::Section>,
+    /// The map is split in two, with a product in each half.
+    pub compare: Option<compare::Compare>,
+    /// What's drawn on the map besides the radar and warnings.
+    pub layers: Layers,
+    pub layers_open: bool,
+    pub cells: cells::Cells,
+    pub satellite: satellite::Satellite,
+    pub stations: stations::Stations,
     pub theme: Theme,
+    pub units: Units,
 
+    /// Saved places, in the order they were added.
+    pub places: Vec<Place>,
+    /// There's a saved list that couldn't be read. It's kept beside the next one saved.
+    pub places_unreadable: bool,
+    pub places_open: bool,
+    pub editing: Option<Editing>,
+    /// Whether macOS lets alerts through, once it has said.
+    pub permission: Option<Permission>,
+    /// The alerts already posted.
+    told: Vec<Told>,
+    /// The warning a clicked alert is about, until it can be opened.
+    clicked: Option<String>,
     pub here: Option<Point>,
+    /// The zones `here` lies in, once they've been looked up.
+    here_zones: Vec<String>,
+    /// The Weather Service says it doesn't cover `here`.
+    here_outside: bool,
+    /// When `here` was found, in Unix milliseconds.
+    here_ms: i64,
     pub locating: bool,
     /// Something to tell the user, and when to stop.
     notice: Option<(&'static str, f64)>,
 
     feed: Option<feed::Feed>,
-    national_feed: Option<Sender<bool>>,
+    national_feed: Option<Sender<mosaic::Show>>,
+    warnings_feed: Option<Sender<()>>,
+    machine: Machine,
     locator: Option<Locator>,
+    notifier: Option<Notifier>,
+    zone_finder: Option<zones::Finder>,
 }
 
 struct DragTrack {
@@ -155,6 +225,7 @@ struct DragTrack {
 impl State {
     fn new() -> Self {
         let site = saved(SITE_FILE).and_then(|id| geo::site(&id)).unwrap_or_else(|| geo::site("KTLX").expect("KTLX is embedded"));
+        let (places, places_unreadable) = file(PLACES_FILE).map(|f| places::load(&f)).unwrap_or_default();
         Self {
             now: 0.0,
             size: [0.0; 2],
@@ -181,21 +252,50 @@ impl State {
             national_link: Link::Connecting,
             national_history: History::Loading,
             at: None,
+            held: None,
             next_frame: None,
             shown_at: None,
             warnings: Arc::default(),
             warnings_link: Link::Connecting,
+            warnings_incomplete: false,
+            staged: false,
+            warnings_ms: None,
             selected: None,
             list_open: false,
+            elsewhere_open: false,
             picker: None,
             measure: None,
+            rotation: None,
+            section: None,
+            compare: None,
+            layers: Layers::default(),
+            layers_open: false,
+            cells: Default::default(),
+            satellite: Default::default(),
+            stations: Default::default(),
             theme: saved_theme(),
+            units: Units::default(),
+            places,
+            places_unreadable,
+            // Nothing is being watched, which the panel says.
+            places_open: places_unreadable,
+            editing: None,
+            permission: None,
+            told: Vec::new(),
+            clicked: None,
             here: None,
+            here_zones: Vec::new(),
+            here_outside: false,
+            here_ms: 0,
             locating: false,
             notice: None,
             feed: None,
             national_feed: None,
+            warnings_feed: None,
+            machine: Machine::new(),
             locator: None,
+            notifier: None,
+            zone_finder: None,
         }
     }
 
@@ -351,7 +451,7 @@ impl State {
         if wanted != self.national_wanted {
             self.national_wanted = wanted;
             if let Some(feed) = &self.national_feed {
-                feed.send(wanted).ok();
+                feed.send(mosaic::Show::of(wanted)).ok();
             }
         }
     }
@@ -373,9 +473,13 @@ impl State {
                     self.national_link = Link::Live;
                 }
                 self.national_history = if complete { History::Complete } else { History::Loading };
-                self.mosaics = mosaics;
+                let kept = self.mosaic().filter(|m| self.holding() && mosaics.first().is_some_and(|first| m.ms < first.ms)).cloned();
+                self.mosaics = kept.into_iter().chain(mosaics).collect();
             }
-            mosaic::Update::Offline => (self.national_link, self.national_history) = (Link::Offline, History::Failed),
+            mosaic::Update::Offline => {
+                (self.national_link, self.national_history) = (Link::Offline, History::Failed);
+                self.hold_frame();
+            }
         }
     }
 
@@ -402,20 +506,28 @@ impl State {
     fn ask(&mut self) {
         self.site_history = History::Loading;
         if let Some(feed) = &self.feed {
-            feed.ask(feed::Ask { site: self.site, tilt: self.tilt });
+            feed.ask(self.asking(feed::Want::All));
         }
     }
 
-    /// Drops scans older than the loop, and past ones at tilts out of view.
+    fn asking(&self, want: feed::Want) -> feed::Ask {
+        feed::Ask { site: self.site, tilt: self.tilt, want }
+    }
+
+    /// Drops scans older than the loop, and past ones at tilts out of view. The newest at the tilt in
+    /// view stays whatever its age, so that the map isn't blank after a gap.
     fn prune(&mut self) {
         let Some(newest) = self.scans.iter().map(|s| s.start_ms).max() else { return };
         let mut newer: Vec<f32> = Vec::new();
         let tilt = self.tilt;
+        let held = self.scan().filter(|_| self.holding()).map(|s| s.id);
         for i in (0..self.scans.len()).rev() {
             let s = &self.scans[i];
             let latest = !newer.iter().any(|&t| same_tilt(t, s.tilt));
             newer.push(s.tilt);
-            if s.start_ms < newest - feed::HISTORY_SECONDS * 1000 || !(latest || same_tilt(s.tilt, tilt)) {
+            let (old, in_view) = (s.start_ms < newest - feed::HISTORY_SECONDS * 1000, same_tilt(s.tilt, tilt));
+            let shown = Some(s.id) == held || (latest && in_view);
+            if (old && !shown) || !(latest || in_view) {
                 self.scans.remove(i);
             }
         }
@@ -427,16 +539,16 @@ impl State {
     /// the wind.
     pub fn storm_motion(&self) -> Option<Motion> {
         const NEAR_M: f64 = 230_000.0;
-        let away = |w: &Warning| geo::distance_bearing(self.site.at, w.center()).0;
+        let away = |w: &Warning| w.center().map(|at| geo::distance_bearing(self.site.at, at).0);
         let near = || {
-            let moving = self.warnings.iter().filter_map(|w| Some((away(w), w.motion?)));
+            let moving = self.warnings.iter().filter_map(|w| Some((away(w)?, w.motion?)));
             moving.filter(|(m, _)| *m < NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, motion)| motion)
         };
         let wind = || {
             let winds = self.scans.iter().filter_map(|s| s.sweeps[Moment::Velocity as usize].as_ref()?.wind);
             winds.max_by(|a, b| a.gates.total_cmp(&b.gates)).map(|w| Motion::Wind([w.east, w.north]))
         };
-        self.selected_warning().filter(|w| away(w) < NEAR_M).and_then(|w| w.motion).or_else(near).map(Motion::Storm).or_else(wind)
+        self.selected_warning().filter(|w| away(w).is_some_and(|m| m < NEAR_M)).and_then(|w| w.motion).or_else(near).map(Motion::Storm).or_else(wind)
     }
 
     /// The motion taken off the velocities on show.
@@ -449,10 +561,12 @@ impl State {
 
     // ---- where the user is
 
+    /// Goes to where the user was last found, if they have been, and asks again: they may have moved.
     pub fn locate(&mut self) {
         if self.here.is_some() {
             self.go_here();
-        } else if let Some(locator) = &self.locator {
+        }
+        if let Some(locator) = &self.locator {
             self.locating = true;
             locator.request();
         }
@@ -464,10 +578,23 @@ impl State {
         }
         match found {
             Ok(here) => {
-                self.here = Some(here);
-                self.go_here();
+                const MOVED_M: f64 = 1000.0;
+                self.here_ms = recovery::now_ms();
+                if self.here.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M) {
+                    (self.here, self.here_zones, self.here_outside) = (Some(here), Vec::new(), false);
+                    self.find_zones();
+                    self.go_here();
+                }
             }
             Err(why) => self.notice = Some((why, self.now + NOTICE_SECONDS)),
+        }
+    }
+
+    /// Drops a location found a while before the Mac slept: a laptop may have travelled since.
+    pub fn doubt_here(&mut self, now_ms: i64) {
+        const KEEP_MS: i64 = 3600 * 1000;
+        if now_ms - self.here_ms > KEEP_MS {
+            self.here = None;
         }
     }
 
@@ -483,9 +610,69 @@ impl State {
         self.fly(Camera::around(here, 90_000.0, self.size));
     }
 
+    /// Everywhere the user cares about: their saved places, then where they are, if it's known.
+    pub fn watched(&self) -> Vec<Place> {
+        let here = self.here.map(|at| Place { zones: self.here_zones.clone(), outside: self.here_outside, ..Place::new("Your location", at) });
+        self.places.iter().cloned().chain(here).collect()
+    }
+
+    /// Keeps the saved places for the next launch.
+    fn save_places(&mut self) {
+        // Tests have no feed, and like snapshots must leave the user's places alone.
+        if self.feed.is_none() || rune::is_headless() {
+            return;
+        }
+        match file(PLACES_FILE).map(|f| places::store(&f, &self.places, self.places_unreadable)) {
+            Some(Ok(())) => self.places_unreadable = false,
+            _ => self.notice = Some(("Couldn\u{2019}t save your places. Changes will be lost when Doppler quits", self.now + NOTICE_SECONDS)),
+        }
+    }
+
+    /// Looks up the zones of every watched place that lacks them, however it came to be there. Cheap
+    /// enough to call often: each is asked about once, and again a while after a failure.
+    fn find_zones(&mut self) {
+        // A scene's places are made up, and must not be saved over the user's.
+        if rune::is_headless() || self.zone_finder.is_none() {
+            return;
+        }
+        let unknown = self.watched().into_iter().filter(|p| p.zones.is_empty());
+        for at in unknown.map(|p| zones::coordinates(p.at())).collect::<Vec<_>>() {
+            if let Some(finder) = &mut self.zone_finder {
+                finder.find(at, Instant::now());
+            }
+        }
+    }
+
+    /// Takes the zones found for some coordinates, unless every place there has since gone. None are
+    /// found for a place the Weather Service doesn't cover.
+    fn hear_zones(&mut self, at: &str, found: Option<Vec<String>>) {
+        if let Some(finder) = &mut self.zone_finder {
+            finder.heard(at, found.as_deref(), Instant::now());
+        }
+        let Some(found) = found else { return };
+        if self.here.is_some_and(|here| zones::coordinates(here) == at) {
+            self.here_zones.clone_from(&found);
+            self.here_outside = found.is_empty();
+        }
+        let mut changed = false;
+        for place in self.places.iter_mut().filter(|p| p.zones.is_empty() && zones::coordinates(p.at()) == at) {
+            place.zones.clone_from(&found);
+            place.outside = found.is_empty();
+            changed |= !found.is_empty();
+        }
+        if changed {
+            self.save_places();
+        }
+        // A watch already in force may turn out to cover one of them.
+        self.alert_places();
+    }
+
     pub fn notice(&self) -> Option<&'static str> {
         let empty = self.measure.as_ref().is_some_and(|m| m.from.is_none());
-        self.notice.map(|n| n.0).or(empty.then_some("Click two points to measure between them"))
+        let picking = self.is_picking().then_some("Click the map where the place is");
+        let unset = !self.national && self.rotation.as_ref().is_some_and(|r| r.at.is_none());
+        let hint = empty.then_some("Click two points to measure between them");
+        self.notice.map(|n| n.0).or(picking).or(hint).or(unset.then_some("Click where inbound meets outbound to measure rotation"))
     }
 
     pub fn radar_opacity(&self) -> f32 {
@@ -501,13 +688,17 @@ impl State {
         if self.national { self.national_link } else { self.link }
     }
 
-    /// Seconds since the newest national picture, or the newest radial at this tilt.
+    /// When the newest national picture was made, or the newest radial at this tilt scanned.
+    pub fn newest_ms(&self) -> Option<i64> {
+        match self.national {
+            true => Some(self.mosaics.last()?.ms),
+            false => Some(self.frames().next_back()?.sweeps[self.product.moment() as usize].as_ref()?.newest_ms),
+        }
+    }
+
+    /// Seconds since then.
     pub fn age(&self) -> Option<i64> {
-        let newest = match self.national {
-            true => self.mosaics.last()?.ms,
-            false => self.frames().next_back()?.sweeps[self.product.moment() as usize].as_ref()?.newest_ms,
-        };
-        Some(((jiff::Timestamp::now().as_millisecond() - newest) / 1000).max(0))
+        Some(((recovery::now_ms() - self.newest_ms()?) / 1000).max(0))
     }
 
     pub fn is_live(&self) -> bool {
@@ -547,6 +738,17 @@ impl State {
         self.flight = Some(Flight::new(self.camera, to, self.now));
     }
 
+    pub fn recentre(&mut self) {
+        let home = self.home();
+        self.fly(home);
+    }
+
+    /// Zooms smoothly about the middle of the view, by so many doublings.
+    pub fn zoom_by(&mut self, doublings: f64) {
+        let left = self.zooming.map_or(0.0, |z| z.0);
+        self.zooming = Some((left + doublings, [self.size[0] / 2.0, self.size[1] / 2.0]));
+    }
+
     fn home(&self) -> Camera {
         Camera::around(self.site.at, 190_000.0, self.size)
     }
@@ -560,6 +762,8 @@ impl State {
         (self.at, self.next_frame) = (None, None);
         self.shown_at = None;
         self.link = Link::Connecting;
+        // What it was pointed at may be out of this radar's reach.
+        self.rotation = self.rotation.take().map(|_| Meter::default());
         self.ask();
         // Tests have no feed, and must leave the user's radar alone.
         if self.feed.is_some() {
@@ -576,11 +780,12 @@ impl State {
 
     pub fn select(&mut self, key: &str) {
         let Some(warning) = self.warnings.iter().find(|w| w.key == key) else { return };
-        let center = warning.center();
-        let across = (warning.max.x - warning.min.x).max(warning.max.y - warning.min.y);
-        let radius = (across / center.per_metre()).max(70_000.0);
+        let shape = warning.bounds().zip(warning.center());
         self.selected = Some(key.into());
         self.list_open = true;
+        // Without a shape there's nowhere to go: its details open where the map is.
+        let Some(((min, max), center)) = shape else { return };
+        let radius = ((max.x - min.x).max(max.y - min.y) / center.per_metre()).max(70_000.0);
         // Watch it from a radar that sees it well.
         if geo::distance_bearing(self.site.at, center).0 > 150_000.0 {
             self.follow(geo::nearest_site(center));
@@ -589,6 +794,15 @@ impl State {
         // Centre it in the part of the map the list leaves clear.
         to.pan(-ui::PANEL_W / 2.0, 0.0);
         self.fly(to);
+    }
+
+    /// Shows or hides the watches that cover none of the user's places, closing any that's open.
+    pub fn show_elsewhere(&mut self, open: bool) {
+        self.elsewhere_open = open;
+        let watched = self.watched();
+        if !open && panel::sections(&self.warnings, &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
+            self.selected = None;
+        }
     }
 
     pub fn open_picker(&mut self, tx: &mut Tx) {
@@ -601,11 +815,17 @@ impl State {
         SITES.iter().filter(|s| away(s) < 10.0).min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
+    /// Puts away whatever takes the map's clicks, since only one thing can at a time.
+    pub fn end_tools(&mut self) {
+        (self.picker, self.editing, self.measure, self.rotation, self.section) = (None, None, None, None, None);
+    }
+
     // ---- measuring
 
     pub fn toggle_measure(&mut self) {
-        self.picker = None;
-        self.measure = if self.measure.is_some() { None } else { Some(Measure::default()) };
+        let on = self.measure.is_some();
+        self.end_tools();
+        self.measure = (!on).then(Measure::default);
     }
 
     /// The points being measured between.
@@ -635,6 +855,9 @@ impl State {
     }
 
     pub fn measuring_cursor(&self) -> Option<Cursor> {
+        if self.metering().is_some() {
+            return Some(Cursor::Crosshair);
+        }
         let gripping = self.measure.as_ref()?.grip.is_some();
         let over = self.pointer.and_then(|at| self.end_at(at)).is_some();
         Some(if gripping { Cursor::Grabbing } else if over { Cursor::Grab } else { Cursor::Crosshair })
@@ -669,10 +892,62 @@ impl State {
         self.measure.as_ref().is_some_and(|m| m.grip.is_some())
     }
 
+    // ---- rotation
+
+    /// The rotation meter, if it's in use. The national picture has no velocities, so over that it
+    /// only waits for the radar to come back.
+    pub fn metering(&self) -> Option<&Meter> {
+        self.rotation.as_ref().filter(|_| !self.national)
+    }
+
+    /// Turns the rotation meter on, over a product that shows rotation, or off.
+    pub fn toggle_rotation(&mut self) {
+        if self.metering().is_some() {
+            self.rotation = None;
+            return;
+        }
+        self.end_tools();
+        self.choose(if self.product.moment() == Moment::Velocity { self.product } else { Product::StormRelative });
+        self.rotation = Some(Meter::default());
+    }
+
+    /// What the rotation meter makes of the scan on show, and where it's pointed.
+    pub fn rotation_report(&self) -> Option<(Point, rotation::Report)> {
+        let meter = self.metering()?;
+        let motion = match self.storm_motion() {
+            Some(Motion::Storm(v) | Motion::Wind(v)) => v,
+            None => [0.0; 2],
+        };
+        Some((meter.at?, meter.read(self.site.at, self.scan()?, motion)?))
+    }
+
+    /// How high above the radar the velocities on show were measured, this far out.
+    pub fn sweep_height_m(&self, ground_m: f64) -> Option<f64> {
+        Some(self.scan()?.sweeps[Moment::Velocity as usize].as_ref()?.beam_height_m(ground_m))
+    }
+
+    /// Puts a made-up scan on the map, for a scene.
+    pub fn show_example(&mut self, scan: Scan, camera: Camera) {
+        // A view with a size keeps its camera when it's first laid out.
+        (self.size, self.camera) = ([1280.0, 820.0], camera);
+        self.scans.push(scan);
+    }
+
+    /// The gates the meter measured between, inbound first.
+    pub fn couplet(&self) -> Option<[Point; 2]> {
+        let Reading::Couplet(c) = self.rotation_report()?.1.reading else { return None };
+        Some([c.inbound, c.outbound].map(|spot| geo::destination(self.site.at, spot.ground_m, spot.bearing)))
+    }
+
     fn click(&mut self, at: [f32; 2], clicks: u32) {
         let ground = self.camera.unproject(at, self.size);
         let snapped = self.snap(at);
-        if let Some(m) = &mut self.measure {
+        if self.is_picking() {
+            // Never a radar's dot: a place saved miles off would be watched in the wrong spot.
+            self.name_place(self.here.filter(|&p| self.away(p, at) < 10.0).unwrap_or(ground));
+        } else if self.metering().is_some() {
+            self.rotation = Some(Meter::at(ground));
+        } else if let Some(m) = &mut self.measure {
             // With both points set, a click starts over from there.
             *m = match m.to {
                 None => Measure { to: Some(snapped), ..std::mem::take(m) },
@@ -684,6 +959,9 @@ impl State {
             self.fly(to);
         } else if let Some(site) = self.site_at(at) {
             self.open_site(site);
+        } else if let Some(index) = ui::place_at(self, at) {
+            self.places_open = true;
+            self.visit(index);
         } else if let Some(key) = self.warnings.iter().find(|w| w.contains(ground)).map(|w| w.key.clone()) {
             // Already in view: show its details without moving the map.
             self.selected = Some(key);
@@ -769,6 +1047,7 @@ impl State {
         self.size = [w, h];
         if first {
             self.camera = if self.national { geo::country(self.size) } else { self.home() };
+            self.open_clicked();
         }
     }
 
@@ -779,6 +1058,9 @@ impl State {
         // Ages and expiry times count along while nothing else moves.
         let ticked = now.floor() != self.now.floor();
         self.now = now;
+        if ticked {
+            self.find_zones();
+        }
         let mut moving = false;
         if let Some(flight) = self.flight {
             let (camera, landed) = flight.at(now);
@@ -801,6 +1083,7 @@ impl State {
         }
         let was_national = self.national;
         self.update_view();
+        self.keep_up(tx.window_visible());
         let (target, step) = (self.national_target(), (dt / FADE_SECONDS) as f32);
         let mixing = self.national_mix != target;
         self.national_mix += (target - self.national_mix).clamp(-step, step);
@@ -830,35 +1113,22 @@ impl State {
         if e.mods.cmd || e.mods.ctrl {
             return false;
         }
-        let middle = [self.size[0] / 2.0, self.size[1] / 2.0];
         match &e.key {
-            Key::Text(t) => match t.as_str() {
-                "1" => self.choose(Product::Reflectivity),
-                "2" => self.choose(Product::Velocity),
-                "3" => self.choose(Product::StormRelative),
-                "4" => self.choose(Product::Correlation),
-                " " => self.toggle_play(tx),
-                "d" => self.unfold = !self.unfold,
-                "l" => self.locate(),
-                "m" => self.toggle_measure(),
-                "n" => self.toggle_national(),
-                "s" => self.smooth = !self.smooth,
-                "t" => self.toggle_theme(tx),
-                "w" => self.list_open = !self.list_open,
-                "0" => {
-                    let home = self.home();
-                    self.fly(home);
-                }
-                "=" | "+" => self.zooming = Some((self.zooming.map_or(0.0, |z| z.0) + 0.7, middle)),
-                "-" => self.zooming = Some((self.zooming.map_or(0.0, |z| z.0) - 0.7, middle)),
-                _ => return false,
+            Key::Text(t) => match Command::for_key(t) {
+                Some(command) => self.run(command, tx),
+                None => return false,
             },
-            Key::Left => self.step(-1),
-            Key::Right => self.step(1),
-            Key::Up if !self.national => self.step_tilt(1),
-            Key::Down if !self.national => self.step_tilt(-1),
+            Key::Left => self.run(Command::StepBack, tx),
+            Key::Right => self.run(Command::StepForward, tx),
+            Key::Up => self.run(Command::HigherTilt, tx),
+            Key::Down => self.run(Command::LowerTilt, tx),
             Key::Escape if self.picker.is_some() => self.picker = None,
+            Key::Escape if self.metering().is_some() => self.rotation = None,
+            Key::Escape if self.section.is_some() => self.section = None,
             Key::Escape if self.measure.is_some() => self.measure = None,
+            Key::Escape if self.editing.is_some() => self.editing = None,
+            Key::Escape if self.layers_open => self.layers_open = false,
+            Key::Escape if self.places_open => self.places_open = false,
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape if self.list_open => self.list_open = false,
             _ => return false,
@@ -894,19 +1164,12 @@ impl State {
         }
         match update {
             feed::Update::Scans(scans) => {
-                for scan in scans {
-                    match self.scans.binary_search_by_key(&scan.id, |s| s.id) {
-                        Ok(i) => self.scans[i] = scan,
-                        Err(i) => self.scans.insert(i, scan),
-                    }
-                }
-                self.prune();
+                self.add_scans(scans);
                 self.link = Link::Live;
-                if self.sweep().is_some() {
-                    self.shown_at.get_or_insert(self.now);
-                }
             }
+            feed::Update::Past(scans) => self.add_scans(scans),
             feed::Update::Tilts(tilts) => {
+                self.doubt_offline();
                 let nearest = tilts.iter().copied().min_by(|a, b| (a - self.tilt).abs().total_cmp(&(b - self.tilt).abs()));
                 self.tilts = tilts;
                 // Some radars start lower, and a radar can change its pattern.
@@ -917,23 +1180,80 @@ impl State {
             feed::Update::HistoryDone(tilt) if same_tilt(tilt, self.tilt) => self.site_history = History::Complete,
             feed::Update::HistoryDone(_) => {}
             feed::Update::HistoryFailed => self.site_history = History::Failed,
-            feed::Update::Offline => self.link = Link::Offline,
+            // Until a scan has landed there is nothing to call live.
+            feed::Update::Reached if self.scans.is_empty() => {}
+            feed::Update::Reached => self.link = Link::Live,
+            feed::Update::Skipped(id) => {
+                self.doubt_offline();
+                self.hold_frame();
+                self.site_history = History::Loading;
+                if let Some(feed) = &self.feed {
+                    feed.ask(self.asking(feed::Want::Since(id)));
+                }
+            }
+            feed::Update::Offline => {
+                self.link = Link::Offline;
+                self.hold_frame();
+            }
+        }
+    }
+
+    fn add_scans(&mut self, scans: Vec<Scan>) {
+        for scan in scans {
+            match self.scans.binary_search_by_key(&scan.id, |s| s.id) {
+                Ok(i) => self.scans[i] = scan,
+                Err(i) => self.scans.insert(i, scan),
+            }
+        }
+        self.prune();
+        if self.sweep().is_some() {
+            self.shown_at.get_or_insert(self.now);
+        }
+    }
+
+    /// The radar's bucket has answered, though its scans are still on their way.
+    fn doubt_offline(&mut self) {
+        if self.link == Link::Offline {
+            self.link = Link::Connecting;
+        }
+    }
+
+    /// Takes a list of alerts asked for at `asked_ms`. One that sat through a sleep is dropped: it's
+    /// old, and the feed asks again on waking.
+    fn hear_alerts(&mut self, asked_ms: i64, list: Option<alerts::List>) {
+        if (recovery::now_ms() - asked_ms).abs() > recovery::WARNINGS_OVERDUE_MS {
+            return;
+        }
+        let incomplete = list.as_ref().map(|l| l.incomplete);
+        self.warnings_incomplete = incomplete.unwrap_or(self.warnings_incomplete);
+        self.hear_warnings(list.map(|l| l.warnings));
+        if incomplete.is_some() {
+            self.warnings_ms = Some(asked_ms);
         }
     }
 
     fn hear_warnings(&mut self, warnings: Option<Vec<Warning>>) {
         self.warnings_link = if warnings.is_some() { Link::Live } else { Link::Offline };
+        self.warnings_ms = if warnings.is_some() { Some(recovery::now_ms()) } else { self.warnings_ms };
         if let Some(warnings) = warnings.filter(|w| *w != *self.warnings) {
             self.warnings = Arc::new(warnings);
             if self.selected_warning().is_none() {
                 self.selected = None;
             }
         }
+        self.alert_places();
+        self.open_clicked();
+        // The user can turn alerts on or off in System Settings at any time.
+        self.check_alerts();
+        // The window's clock may stop while it's hidden, but these keep coming.
+        self.find_zones();
+        self.count_hidden(recovery::now_ms());
     }
 }
 
 const SITE_FILE: &str = "site";
 const THEME_FILE: &str = "theme";
+const PLACES_FILE: &str = "places.json";
 
 fn file(name: &str) -> Option<PathBuf> {
     Some(rune::dirs::AppDirs::new("doppler")?.data().join(name))
@@ -959,14 +1279,31 @@ fn start_feeds(app: AppHandle<State>) {
     let radar = app.clone();
     let feed = feed::start(move |site, update| radar.update(move |s, _| s.hear_radar(site, update)));
     let warnings = app.clone();
-    alerts::start(move |list| warnings.update(move |s, _| s.hear_warnings(list)));
+    let warnings_feed = alerts::start(move |asked_ms, list| {
+        warnings.update(move |s, _| {
+            if !s.staged {
+                s.hear_alerts(asked_ms, list);
+            }
+        })
+    });
     let national = app.clone();
     let national_feed = mosaic::start(move |update| national.update(move |s, _| s.hear_national(update)));
+    let zoned = app.clone();
+    let zone_finder = zones::Finder::start(move |at, found| zoned.update(move |s, _| s.hear_zones(&at, found)));
+    cells::start(&app);
+    satellite::start(&app);
+    stations::start(&app);
     let located = app.clone();
+    let permitted = app.clone();
     app.update(move |s, _| {
         s.locator = Some(Locator::new(move |found| located.update(move |s, _| s.hear_location(found))));
+        // A snapshot shows the permission its scene sets, and never posts.
+        s.notifier = (!rune::is_headless()).then(|| Notifier::new(move |p| permitted.update(move |s, _| s.hear_permission(p))));
+        s.check_alerts();
+        s.zone_finder = Some(zone_finder);
         s.feed = Some(feed);
-        national_feed.send(s.national_wanted).ok();
+        s.warnings_feed = Some(warnings_feed);
+        national_feed.send(mosaic::Show::of(s.national_wanted)).ok();
         s.national_feed = Some(national_feed);
         s.ask();
     });
@@ -984,12 +1321,20 @@ fn main() {
         .titlebar(Titlebar::new(52.0).traffic_lights(20.0, 19.0))
         .color_scheme(saved_theme().scheme())
         .standard_menus()
+        // Alerts go on with the window closed. The Dock brings it back.
+        .keep_running()
         .compositor(gpu::Map::default())
+        .on_power(State::on_power)
+        .on_network_change(State::on_network)
         .settle_ready(Duration::from_secs(20), |s: &State| {
-            s.warnings_link == Link::Live
-                && (!s.national || !s.mosaics.is_empty())
-                && s.scan().is_some_and(|s| s.sweeps.iter().all(|s| s.as_ref().is_some_and(|s| s.complete())))
+            // Without a network there is nothing to wait for.
+            !s.online()
+                || s.warnings_link == Link::Live
+                    && (!s.national || !s.mosaics.is_empty())
+                    && s.scan().is_some_and(|s| s.sweeps.iter().all(|s| s.as_ref().is_some_and(|s| s.complete())))
         });
+    notify::on_click(app.handle());
+    notify::stay_prompt();
     start_feeds(app.handle());
     app.run();
 }
@@ -999,10 +1344,50 @@ mod tests {
     use super::*;
     use sweep::Format;
 
+    #[test]
+    fn a_place_goes_where_the_map_was_clicked_even_beside_a_radar() {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        s.camera = geo::country(s.size);
+        let [x, y] = s.camera.project(geo::site("KTLX").unwrap().at, s.size);
+        let ground = s.camera.unproject([x + 9.0, y], s.size);
+        s.pick_place();
+        s.click([x + 9.0, y], 1);
+        let Some(Editing::Naming { at, .. }) = &s.editing else { panic!("no name asked for") };
+        assert!(geo::distance_bearing(ground, *at).0 < 100.0);
+    }
+
+    #[test]
+    fn a_new_location_replaces_the_old_one_and_an_old_one_is_dropped_after_sleep() {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        let (norman, tulsa) = (Point::from_lat_lon(35.22, -97.44), Point::from_lat_lon(36.15, -95.99));
+        for at in [norman, tulsa] {
+            s.locating = true;
+            s.hear_location(Ok(at));
+            assert_eq!(s.here, Some(at));
+        }
+        let found = s.here_ms;
+        s.doubt_here(found + 60_000);
+        assert!(s.here.is_some());
+        s.doubt_here(found + 2 * 3600 * 1000);
+        assert!(s.here.is_none());
+    }
+
+    #[test]
+    fn a_place_the_service_does_not_cover_is_said_to_be_outside() {
+        let mut s = State::new();
+        s.places = vec![Place::new("Toronto", Point::from_lat_lon(43.65, -79.38))];
+        s.hear_zones("43.6500,-79.3800", Some(Vec::new()));
+        assert_eq!(s.status(&s.places[0]), places::Status::Outside);
+        s.hear_zones("43.6500,-79.3800", Some(vec!["NYC001".into()]));
+        assert!(!s.places[0].outside, "the service was wrong");
+    }
+
     fn scan(minute: i64, tilt: f32) -> Scan {
         let format = Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
         let sweep = Some(Arc::new(Sweep::new(Moment::Reflectivity, format)));
-        Scan { id: (minute as u64, 0), tilt, start_ms: minute * 60_000, sweeps: [sweep, None, None] }
+        Scan { id: (minute as u64, 0), tilt, start_ms: minute * 60_000, sweeps: [sweep, None, None, None, None] }
     }
 
     fn hear(s: &mut State, scans: Vec<Scan>) {
@@ -1039,6 +1424,47 @@ mod tests {
         assert_eq!(shown(&s), 100);
         s.step(9);
         assert!(s.at_newest() && shown(&s) == 155);
+    }
+
+    #[test]
+    fn a_paused_loop_keeps_its_frame_while_a_gap_fills() {
+        let mut s = State::new();
+        hear(&mut s, vec![scan(80, 0.5), scan(90, 0.5), scan(100, 0.5)]);
+        s.step(-1);
+        s.hear_radar(s.site, feed::Update::Offline);
+        assert!(s.scan().is_some() && !s.is_live());
+        s.hear_radar(s.site, feed::Update::Skipped(100));
+        for minute in [400, 395, 390, 345] {
+            hear(&mut s, vec![scan(minute, 0.5)]);
+            assert_eq!(s.scan().unwrap().id.0, 90);
+        }
+        assert_eq!(minutes(&s), [90, 345, 390, 395, 400]);
+        s.show_newest();
+        hear(&mut s, vec![scan(405, 0.5)]);
+        assert_eq!(minutes(&s), [345, 390, 395, 400, 405], "it goes once it's no longer on show");
+    }
+
+    #[test]
+    fn the_map_keeps_its_last_scan_until_a_newer_one_at_that_tilt() {
+        let mut s = State::new();
+        s.tilt = 1.8;
+        hear(&mut s, vec![scan(100, 1.8)]);
+        hear(&mut s, vec![scan(400, 0.5)]);
+        assert_eq!(minutes(&s), [100]);
+        hear(&mut s, vec![scan(402, 1.8)]);
+        assert_eq!(minutes(&s), [402]);
+    }
+
+    #[test]
+    fn a_feed_that_answers_with_nothing_new_is_live_again() {
+        let mut s = State::new();
+        s.hear_radar(s.site, feed::Update::Reached);
+        assert!(s.link == Link::Connecting, "with no scan there is nothing to call live");
+        hear(&mut s, vec![scan(100, 0.5)]);
+        s.hear_radar(s.site, feed::Update::Offline);
+        s.hear_radar(s.site, feed::Update::Reached);
+        assert!(s.link == Link::Live);
+        assert!(!s.is_live(), "a scan from 1970 is not");
     }
 
     #[test]
@@ -1093,11 +1519,121 @@ mod tests {
     }
 
     #[test]
+    fn the_rotation_meter_turns_measuring_off_and_shows_a_velocity() {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        s.toggle_measure();
+        s.toggle_rotation();
+        assert!(s.measure.is_none() && s.product == Product::StormRelative);
+        s.click([400.0, 300.0], 1);
+        assert!(s.rotation.as_ref().unwrap().at.is_some());
+        s.toggle_measure();
+        assert!(s.rotation.is_none());
+        s.toggle_rotation();
+        s.pick_place();
+        assert!(s.rotation.is_none(), "the next click is for the place");
+        s.product = Product::Velocity;
+        s.toggle_rotation();
+        assert!(s.product == Product::Velocity, "either velocity will do");
+        s.toggle_rotation();
+        assert!(s.rotation.is_none());
+        // Over the national picture it's out of sight, so it can only be asked for.
+        s.toggle_rotation();
+        s.national = true;
+        assert!(s.metering().is_none());
+        s.toggle_rotation();
+        assert!(s.rotation.is_some());
+    }
+
+    #[test]
+    fn the_rotation_meter_follows_the_loop_and_forgets_its_point_at_another_radar() {
+        let mut s = State::new();
+        (s.site, s.size) = (geo::site("KTLX").unwrap(), [1280.0, 820.0]);
+        let spot = rotation::Spot { ground_m: 60_000.0, bearing: 215.0 };
+        let still = Format { rows: 720, gates: 400, first_gate_m: 2125.0, gate_m: 250.0, scale: 2.0, offset: 129.0, interval: 126.0 };
+        let calm = Some(Arc::new(Sweep::made_up(Moment::Velocity, still, |_| 60_000, |_, _| Some(5.0))));
+        let storm = rotation::example(spot, 360_000);
+        hear(&mut s, vec![Scan { id: (1, 0), tilt: 0.5, start_ms: 60_000, sweeps: [None, calm, None, None, None] }, storm]);
+        s.product = Product::Velocity;
+        s.toggle_rotation();
+        s.rotation = Some(Meter::at(geo::destination(s.site.at, spot.ground_m, spot.bearing)));
+        assert!(s.couplet().is_some());
+        s.step(-1);
+        assert_eq!(s.rotation_report().unwrap().1.reading, Reading::Nothing);
+        s.show_newest();
+        assert!(s.couplet().is_some());
+        s.follow(geo::site("KFWS").unwrap());
+        assert!(s.rotation.as_ref().is_some_and(|r| r.at.is_none()));
+    }
+
+    #[test]
     fn the_national_picture_is_only_for_where_it_reaches() {
         let mut s = State::new();
         s.size = [1280.0, 820.0];
         s.camera = Camera::around(Point::from_lat_lon(61.2, -150.0), 900_000.0, s.size);
         s.update_view();
         assert!(!s.national, "Alaska has no national picture");
+    }
+
+    #[test]
+    fn an_alert_without_a_shape_opens_without_moving_the_map() {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        s.warnings = Arc::new(alerts::examples());
+        s.site = geo::site("KJAX").unwrap();
+        s.camera = Camera::around(Point::from_lat_lon(30.0, -80.0), 60_000.0, s.size);
+        let site = s.site;
+        let watch = s.warnings.iter().find(|w| w.kind.is_watch()).unwrap().key.clone();
+        s.select(&watch);
+        assert_eq!(s.selected, Some(watch));
+        assert!(s.list_open && s.flight.is_none() && std::ptr::eq(s.site, site));
+        s.click([640.0, 410.0], 1);
+        assert_eq!(s.selected, None, "nowhere on the map belongs to it");
+    }
+
+    #[test]
+    fn storm_motion_comes_only_from_an_alert_that_has_one() {
+        let mut s = State::new();
+        s.site = geo::site("KJAX").unwrap();
+        let motion = |s: &State| s.storm_motion().map(|m| match m {
+            Motion::Storm(v) => v,
+            Motion::Wind(_) => panic!("no radar data"),
+        });
+        let all = alerts::examples();
+        s.warnings = Arc::new(all.iter().filter(|w| w.motion.is_none()).cloned().collect());
+        assert_eq!(s.warnings.len(), 4);
+        assert_eq!(motion(&s), None);
+        s.warnings = Arc::new(all.clone());
+        // The flash flood and the watch are nearby but still: the nearest storm's motion stands in.
+        for still in all.iter().filter(|w| w.motion.is_none()) {
+            s.selected = Some(still.key.clone());
+            assert_eq!(motion(&s), all[0].motion);
+        }
+    }
+
+    #[test]
+    fn zones_found_reach_every_place_there_and_no_other() {
+        let mut s = State::new();
+        let (home, away) = (Point::from_lat_lon(31.45, -82.885), Point::from_lat_lon(35.4676, -97.5164));
+        s.here = Some(home);
+        s.places = vec![Place::new("Home", home), Place::new("Away", away)];
+        s.hear_zones("31.4500,-82.8850", None);
+        assert!(s.watched().iter().all(|p| p.zones.is_empty()), "a failure leaves them unknown");
+        s.hear_zones("31.4500,-82.8850", Some(vec!["GAC069".into()]));
+        let zones: Vec<_> = s.watched().into_iter().map(|p| (p.name, p.zones.len())).collect();
+        assert_eq!(zones, [("Home".into(), 1), ("Away".into(), 0), ("Your location".into(), 1)]);
+    }
+
+    #[test]
+    fn hiding_the_other_watches_closes_the_one_being_read() {
+        let mut s = State::new();
+        s.places.clear();
+        s.warnings = Arc::new(alerts::examples());
+        s.selected = Some("KCHS.TO.A.0740".into());
+        s.show_elsewhere(false);
+        assert_eq!(s.selected, None);
+        s.selected = Some(s.warnings[0].key.clone());
+        s.show_elsewhere(false);
+        assert!(s.selected.is_some(), "a warning isn't among them");
     }
 }

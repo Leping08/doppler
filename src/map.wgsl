@@ -81,7 +81,7 @@ fn line_fs(in: Line) -> @location(0) vec4<f32> {
 // ---- radar
 // a: opacity, smooth. b: sin(lat), cos(lat), exp(mercator latitude), tilt in radians.
 // c: rows, gates, first gate and gate length in metres. d.x: metres per pixel. d.y: range ring.
-// d.z: codes per velocity fold, 0 to leave them wrapped. d.w: 1 for velocity.
+// d.z: codes per velocity fold, 0 to leave them wrapped. d.w: 1 where code 1 means range folded.
 // e: colour steps per code, the step at code 0, then the storm motion in steps, east and north.
 
 @group(0) @binding(0) var codes: texture_2d<u32>;

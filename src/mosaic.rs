@@ -5,12 +5,13 @@
 
 use std::io::{BufReader, Read};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use crate::feed::{HISTORY_SECONDS, parallel, tags};
 use crate::geo::Point;
 use crate::net::{Client, Result};
+use crate::recovery::{Watch, Woke, retry_after, wait};
 
 const BUCKET: &str = "https://noaa-mrms-pds.s3.amazonaws.com";
 const PRODUCT: &str = "MergedBaseReflectivityQC_00.50";
@@ -53,6 +54,30 @@ pub enum Update {
     Offline,
 }
 
+/// What the national feed should do.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Show {
+    On,
+    /// The view has left. Its pictures are dropped after a while.
+    Off,
+    /// No one is looking. Keep the pictures, but fetch no more.
+    Paused,
+    /// Time or the network was lost: try now, if it's on.
+    Again,
+}
+
+impl Show {
+    pub fn of(on: bool) -> Self {
+        if on { Self::On } else { Self::Off }
+    }
+
+    fn hear(&mut self, ask: Self) {
+        if ask != Self::Again {
+            *self = ask;
+        }
+    }
+}
+
 /// The mosaic covers the lower 48 states and their surroundings.
 pub fn covers(p: Point) -> bool {
     (WEST..WEST + COLS as f64 * CELL_DEG).contains(&p.lon()) && (NORTH - ROWS as f64 * CELL_DEG..NORTH).contains(&p.lat())
@@ -87,39 +112,66 @@ impl Grid {
 }
 
 /// Starts the thread. Tell it when the national view is on show, and when it isn't.
-pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<bool> {
+pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Show> {
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new().name("mosaic".into()).spawn(move || run(&rx, publish)).expect("spawn the mosaic thread");
     tx
 }
 
-fn run(shown: &Receiver<bool>, publish: impl Fn(Update)) {
-    let client = Client::new();
+fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
+    let (mut client, mut watch, mut failures) = (Client::new(), Watch::new(), 0);
     let mut held: Vec<Mosaic> = Vec::new();
-    let mut on = false;
+    let mut show = Show::Off;
     loop {
-        if on && let Err(error) = refresh(&client, &mut held, shown, &mut on, &publish) {
-            eprintln!("mosaic: {error}");
-            publish(Update::Offline);
+        if show == Show::On {
+            failures = match refresh(&client, &mut held, asks, &mut show, &publish) {
+                Ok(true) => {
+                    client = Client::new();
+                    continue;
+                }
+                Ok(false) => 0,
+                Err(error) => {
+                    eprintln!("mosaic: {error}");
+                    publish(Update::Offline);
+                    failures + 1
+                }
+            };
         }
-        match shown.recv_timeout(if on { POLL } else { LINGER }) {
-            Ok(next) => on = shown.try_iter().last().unwrap_or(next),
-            Err(RecvTimeoutError::Timeout) if !on && !held.is_empty() => {
+        let pause = match show {
+            Show::On if failures > 0 => retry_after(failures),
+            Show::On => POLL,
+            _ => LINGER,
+        };
+        match wait(asks, &mut watch, pause) {
+            Woke::Asked(ask) => {
+                for ask in std::iter::once(ask).chain(asks.try_iter()) {
+                    if ask == Show::Again {
+                        client = Client::new();
+                    }
+                    show.hear(ask);
+                }
+                failures = 0;
+            }
+            // Connections opened before the sleep are dead, but would look young.
+            Woke::Slept => (client, failures) = (Client::new(), 0),
+            Woke::Due if show == Show::Off && !held.is_empty() => {
                 held.clear();
                 publish(Update::Pictures(Vec::new(), false));
             }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Woke::Due => {}
+            Woke::Quit => return,
         }
     }
 }
 
-/// Fetches what the past hour lacks, the newest picture first, until the view leaves.
-fn refresh(client: &Client, held: &mut Vec<Mosaic>, shown: &Receiver<bool>, on: &mut bool, publish: &impl Fn(Update)) -> Result<()> {
+/// Fetches what the past hour lacks, the newest picture first, until the view leaves. Says whether
+/// it was asked to start again, on new connections.
+fn refresh(client: &Client, held: &mut Vec<Mosaic>, asks: &Receiver<Show>, show: &mut Show, publish: &impl Fn(Update)) -> Result<bool> {
     let since = jiff::Timestamp::now().as_millisecond() - HISTORY_SECONDS * 1000;
     let after = jiff::Timestamp::from_millisecond(since)?.strftime("%Y%m%d/MRMS_").to_string();
     let after = format!("CONUS/{PRODUCT}/{after}{PRODUCT}_{}", jiff::Timestamp::from_millisecond(since)?.strftime("%Y%m%d-%H%M%S"));
-    let listing = client.text(&format!("{BUCKET}/?list-type=2&prefix=CONUS/{PRODUCT}/&start-after={after}"))?;
+    let url = format!("{BUCKET}/?list-type=2&prefix=CONUS/{PRODUCT}/&start-after={after}");
+    let listing = client.text(&url)?;
     let keys: Vec<(i64, String)> = tags(&listing, "Key").filter_map(|k| Some((time_of(k)?, k.to_owned()))).collect();
     let times: Vec<i64> = keys.iter().map(|k| k.0).collect();
     let newest = *times.last().ok_or("no recent national picture")?;
@@ -134,22 +186,35 @@ fn refresh(client: &Client, held: &mut Vec<Mosaic>, shown: &Receiver<bool>, on: 
             let full = decode(&client.bytes(&format!("{BUCKET}/{key}"))?)?;
             Ok(Mosaic { ms, half: Arc::new(full.halved()), full: (ms == newest).then(|| Arc::new(full)) })
         };
-        let pictures: Result<Vec<Mosaic>> = parallel(batch, fetch).into_iter().collect();
-        held.extend(pictures?);
+        let before = held.len();
+        for (key, picture) in batch.iter().zip(parallel(batch, fetch)) {
+            match picture {
+                Ok(picture) => held.push(picture),
+                Err(error) if key.0 == newest => return Err(error),
+                // One bad past picture leaves a gap in the loop. The next refresh tries it again.
+                Err(error) => eprintln!("{}: {error}", key.1),
+            }
+        }
+        if held.len() == before {
+            // None came: is the network still there?
+            client.text(&url)?;
+        }
         held.sort_by_key(|m| m.ms);
         for m in held.iter_mut().filter(|m| m.ms != newest) {
             m.full = None;
         }
         publish(Update::Pictures(held.clone(), false));
-        if let Some(next) = shown.try_iter().last() {
-            *on = next;
+        let mut again = false;
+        for ask in asks.try_iter() {
+            again |= ask == Show::Again;
+            show.hear(ask);
         }
-        if !*on {
-            return Ok(());
+        if again || *show != Show::On {
+            return Ok(again);
         }
     }
     publish(Update::Pictures(held.clone(), true));
-    Ok(())
+    Ok(false)
 }
 
 /// The newest time, and the first in each slot. Slots follow the clock, so a new picture never

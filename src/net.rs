@@ -10,6 +10,9 @@ pub struct Client(ureq::Agent);
 impl Client {
     pub fn new() -> Self {
         let config = ureq::Agent::config_builder()
+            // Without a way through, find out well before giving up on a slow answer.
+            .timeout_resolve(Some(Duration::from_secs(5)))
+            .timeout_connect(Some(Duration::from_secs(8)))
             .timeout_global(Some(Duration::from_secs(20)))
             .user_agent(concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)"))
             .max_idle_connections_per_host(16)

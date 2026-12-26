@@ -9,6 +9,17 @@ pub enum Moment {
     Reflectivity,
     Velocity,
     Correlation,
+    SpectrumWidth,
+    DifferentialReflectivity,
+}
+
+impl Moment {
+    pub const COUNT: usize = 5;
+
+    /// Whether code 1 marks echoes from beyond the range where velocities can be told apart.
+    pub fn range_folds(self) -> bool {
+        matches!(self, Moment::Velocity | Moment::SpectrumWidth)
+    }
 }
 
 /// What the map shows.
@@ -18,16 +29,27 @@ pub enum Product {
     Velocity,
     StormRelative,
     Correlation,
+    SpectrumWidth,
+    DifferentialReflectivity,
 }
 
 impl Product {
-    pub const ALL: [Product; 4] = [Product::Reflectivity, Product::Velocity, Product::StormRelative, Product::Correlation];
+    pub const ALL: [Product; 6] = [
+        Product::Reflectivity,
+        Product::Velocity,
+        Product::StormRelative,
+        Product::Correlation,
+        Product::SpectrumWidth,
+        Product::DifferentialReflectivity,
+    ];
 
     pub fn moment(self) -> Moment {
         match self {
             Product::Reflectivity => Moment::Reflectivity,
             Product::Velocity | Product::StormRelative => Moment::Velocity,
             Product::Correlation => Moment::Correlation,
+            Product::SpectrumWidth => Moment::SpectrumWidth,
+            Product::DifferentialReflectivity => Moment::DifferentialReflectivity,
         }
     }
 
@@ -37,26 +59,40 @@ impl Product {
             Product::Velocity => "Velocity",
             Product::StormRelative => "Storm relative",
             Product::Correlation => "Correlation",
+            Product::SpectrumWidth => "Spectrum width",
+            Product::DifferentialReflectivity => "Differential reflectivity",
+        }
+    }
+
+    /// Its name where there's little room.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Product::StormRelative => "Storm rel.",
+            Product::SpectrumWidth => "Width",
+            Product::DifferentialReflectivity => "ZDR",
+            _ => self.name(),
         }
     }
 
     pub fn unit(self) -> &'static str {
         match self {
             Product::Reflectivity => "dBZ",
-            Product::Velocity | Product::StormRelative => "kt",
+            Product::Velocity | Product::StormRelative | Product::SpectrumWidth => "kt",
             Product::Correlation => "CC",
+            Product::DifferentialReflectivity => "dB",
         }
     }
 
     /// Display units per unit of the radar's own (dBZ, m/s, ratio).
     pub fn per_unit(self) -> f32 {
-        if self.moment() == Moment::Velocity { 1.943_844 } else { 1.0 }
+        if self.unit() == "kt" { 1.943_844 } else { 1.0 }
     }
 
     /// A value in display units, as text.
     pub fn format(self, value: f32) -> String {
         match self {
             Product::Correlation => format!("{value:.2}"),
+            Product::DifferentialReflectivity => format!("{value:.1} dB"),
             _ => format!("{value:.0} {}", self.unit()),
         }
     }
@@ -67,6 +103,8 @@ impl Product {
             Moment::Reflectivity => (5.0, 75.0),
             Moment::Velocity => (-100.0, 100.0),
             Moment::Correlation => (0.3, 1.05),
+            Moment::SpectrumWidth => (0.0, 30.0),
+            Moment::DifferentialReflectivity => (-2.0, 6.0),
         }
     }
 
@@ -75,6 +113,8 @@ impl Product {
             Moment::Reflectivity => &[10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0],
             Moment::Velocity => &[-75.0, -50.0, -25.0, 0.0, 25.0, 50.0, 75.0],
             Moment::Correlation => &[0.4, 0.6, 0.8, 0.9, 1.0],
+            Moment::SpectrumWidth => &[5.0, 10.0, 15.0, 20.0, 25.0],
+            Moment::DifferentialReflectivity => &[-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
         }
     }
 
@@ -120,6 +160,31 @@ impl Product {
                 (0.99, [158, 36, 58, 255]),
                 (1.05, [104, 36, 84, 255]),
             ],
+            // Smooth winds stay quiet, so that turbulence and rotation stand out.
+            Moment::SpectrumWidth => &[
+                (0.0, [58, 64, 82, 170]),
+                (5.0, [62, 92, 140, 230]),
+                (9.0, [52, 150, 170, 255]),
+                (13.0, [96, 196, 110, 255]),
+                (17.0, [246, 212, 78, 255]),
+                (22.0, [238, 124, 48, 255]),
+                (28.0, [200, 40, 56, 255]),
+                (36.0, [250, 224, 240, 255]),
+            ],
+            // Round drops, hail and debris sit near zero. Big, flat raindrops go well above it.
+            Moment::DifferentialReflectivity => &[
+                (-4.0, [40, 34, 62, 255]),
+                (-1.0, [104, 92, 150, 255]),
+                (0.0, [150, 156, 170, 235]),
+                (0.5, [84, 132, 190, 255]),
+                (1.2, [48, 168, 176, 255]),
+                (2.0, [78, 190, 98, 255]),
+                (3.0, [246, 214, 74, 255]),
+                (4.0, [240, 138, 48, 255]),
+                (5.0, [206, 44, 56, 255]),
+                (6.5, [226, 120, 200, 255]),
+                (8.0, [250, 236, 250, 255]),
+            ],
         }
     }
 
@@ -141,6 +206,8 @@ impl Product {
             Moment::Reflectivity => (0.0, 80.0),
             Moment::Velocity => (-127.5, 127.5),
             Moment::Correlation => (0.2, 1.06),
+            Moment::SpectrumWidth => (0.0, 40.0),
+            Moment::DifferentialReflectivity => (-4.0, 8.0),
         }
     }
 

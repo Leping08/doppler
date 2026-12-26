@@ -1,0 +1,320 @@
+//! The user's saved places: their pins on the map, and the panel that keeps them.
+
+use super::*;
+use crate::notify::{self, Remedy};
+use crate::places::{Editing, NAME_MAX, Place, Status, tidy};
+
+const NAME: TextStyle = TextStyle::new(12.5, 600.0);
+const PIN_W: f32 = 18.0;
+const PIN_H: f32 = 23.0;
+
+/// A place's mark on the map.
+struct Pin<'a> {
+    /// Its place in the list; the one being named has none yet.
+    index: Option<usize>,
+    name: &'a str,
+    body: [f32; 4],
+    /// Where its name goes, if there's room.
+    label: Option<[f32; 4]>,
+}
+
+/// Every pin in view, each named only where its name clears the other pins and the top bar.
+fn layout(s: &State) -> Vec<Pin<'_>> {
+    let new = match &s.editing {
+        Some(Editing::Naming { at, .. }) => Some((None, "", *at)),
+        _ => None,
+    };
+    let saved = s.places.iter().enumerate().map(|(i, p)| (Some(i), p.name.as_str(), p.at()));
+    let mut pins: Vec<Pin> = saved
+        .chain(new)
+        .filter_map(|(index, name, at)| {
+            let [x, y] = s.camera.project(at, s.size);
+            let body = [x - PIN_W / 2.0, y - PIN_H, x + PIN_W / 2.0, y + 2.0];
+            overlap(body, [0.0, 0.0, s.size[0], s.size[1]]).then_some(Pin { index, name, body, label: None })
+        })
+        .collect();
+    for i in 0..pins.len() {
+        let Pin { name, body: [_, top, right, _], .. } = pins[i];
+        let label = [right, top, right + 8.0 + width(name), top + 19.0];
+        let others = pins.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, p)| [Some(p.body), p.label]).flatten();
+        if !name.is_empty() && !others.chain([TOP_BAR]).any(|t| overlap(label, t)) {
+            pins[i].label = Some(label);
+        }
+    }
+    pins
+}
+
+/// Roughly how wide a name is drawn. Characters of East Asian scripts, and emoji, take a full square.
+fn width(name: &str) -> f32 {
+    name.chars().map(|c| if c >= '\u{1100}' { 13.5 } else { 7.2 }).sum()
+}
+
+/// The saved place whose pin or name is at a point on the map.
+pub fn place_at(s: &State, [x, y]: [f32; 2]) -> Option<usize> {
+    let inside = |r: [f32; 4]| (r[0]..r[2]).contains(&x) && (r[1]..r[3]).contains(&y);
+    let pins = layout(s);
+    // The last drawn is on top.
+    pins.iter().rev().find(|p| inside(p.body) || p.label.is_some_and(inside))?.index
+}
+
+/// Draws the pins, and marks where they are as `taken`.
+pub fn pins(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
+    let t = s.theme;
+    let mut layer = el().key("pins").absolute(0.0, 0.0).w_full().h_full().inert();
+    let pins = layout(s);
+    for (i, pin) in pins.iter().enumerate() {
+        let color = pin.index.map_or(t.accent(), |i| color(t, &s.status(&s.places[i])));
+        let [left, top, ..] = pin.body;
+        // The tip is where the place is.
+        let shape = "M9 22.4C9 22.4 16 15 16 9A7 7 0 1 0 2 9C2 15 9 22.4 9 22.4Z";
+        let icon = Shape::new()
+            .stroke_svg(shape, 3.0, LineCap::Round, t.surface())
+            .fill_svg(shape, color)
+            .fill_svg("M9 6.4A2.6 2.6 0 1 1 9 11.6A2.6 2.6 0 1 1 9 6.4Z", t.surface());
+        let still = |e: El| e.frame_motion(Anim::INSTANT).transition(Transition::none());
+        layer = layer.child(still(canvas(icon).size(PIN_W, PIN_H).key(format!("pin-{i}")).absolute(left.round(), top.round())));
+        taken.push(pin.body);
+        if let Some(label) = pin.label {
+            let name = text(pin.name.to_owned()).key(format!("pin-name-{i}")).font(NAME).color(t.ink()).text_stroke(2.0, t.name_halo());
+            layer = layer.child(still(name.absolute((label[0] + 3.0).round(), (label[1] + 1.0).round())));
+            taken.push(label);
+        }
+    }
+    layer
+}
+
+fn color(t: Theme, status: &Status) -> Color {
+    match status {
+        Status::Unknown | Status::Outside | Status::Unchecked { warnings: false } => t.soft(),
+        Status::Incomplete | Status::Unchecked { warnings: true } => t.amber(),
+        Status::Clear => t.accent(),
+        Status::Warned(w, _) => rgb(w.kind.color()),
+    }
+}
+
+pub fn button(s: &State) -> El {
+    let pin = "M7 13.2C7 13.2 11.6 8.8 11.6 5.4A4.6 4.6 0 1 0 2.4 5.4C2.4 8.8 7 13.2 7 13.2ZM7 3.9A1.5 1.5 0 1 1 7 6.9A1.5 1.5 0 1 1 7 3.9Z";
+    let name = if s.places_open { "Hide your places" } else { "Your places" };
+    round_button(s.theme, "places", name, icon(s.theme, pin, s.places_open), |s, _| s.toggle_places())
+}
+
+pub fn panel(s: &State, cx: &Cx<State>) -> El {
+    let t = s.theme;
+    let mut list = col().key("places-list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
+    for (note, color) in notes(s) {
+        list = list.child(text(note).font(BODY).color(color).wrap().w_full().px(10.0).py(8.0));
+    }
+    for (i, place) in s.places.iter().enumerate() {
+        list = list.child(match &s.editing {
+            Some(Editing::Renaming { index, .. }) if *index == i => name_field(s, "Save"),
+            _ => place_row(s, i, place),
+        });
+    }
+    if matches!(s.editing, Some(Editing::Naming { .. })) {
+        list = list.child(name_field(s, "Add"));
+    }
+    let mut add = row().w_full().px(10.0).pb(10.0).gap(6.0).flex_wrap();
+    add = add.child(action(t, "pick-place", if s.is_picking() { "Cancel" } else { "Add from the map" }, State::pick_place));
+    if let Some(here) = s.here {
+        add = add.child(action(t, "add-here", "Add your location", move |s| s.name_place(here)));
+    }
+    let content = col().child(list).child(add).child(el().w_full().h(1.0).fill(t.tint(0.07))).child(alert_note(s));
+    let panel = solid(glass(t, content)).key("places-panel").w(PANEL_W).max_h(s.size[1] - 52.0 - DOCK_H - 2.0 * MARGIN).clip_rounded(13.0);
+    el().key("places-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
+}
+
+/// What to know before trusting the list.
+fn notes(s: &State) -> Vec<(&'static str, Color)> {
+    let t = s.theme;
+    let mut notes = Vec::new();
+    if s.places_unreadable {
+        notes.push(("Your saved places couldn\u{2019}t be read, so none are being watched. Adding one starts a new list and keeps the old file beside it.", t.amber()));
+    } else if s.places.is_empty() {
+        notes.push(("Save a place, such as home or a school, to be told when a warning covers it.", t.soft()));
+    }
+    if s.warnings_link == Link::Offline && !s.places.is_empty() {
+        notes.push(("Can\u{2019}t reach the National Weather Service, so new warnings won\u{2019}t show. Trying again.", t.amber()));
+    }
+    notes
+}
+
+fn place_row(s: &State, index: usize, place: &Place) -> El {
+    let t = s.theme;
+    let status = s.status(place);
+    let (words, key) = match &status {
+        Status::Unknown if s.warnings_link == Link::Connecting => ("Checking for warnings".to_owned(), None),
+        Status::Unknown => ("Unknown".to_owned(), None),
+        Status::Outside => ("Not covered by the Weather Service".to_owned(), None),
+        Status::Incomplete => ("Some alerts couldn\u{2019}t be read".to_owned(), None),
+        Status::Unchecked { warnings: true } => ("Can\u{2019}t check every warning yet".to_owned(), None),
+        Status::Unchecked { warnings: false } => ("Can\u{2019}t check watches yet".to_owned(), None),
+        Status::Clear => ("No storm or flash flood alerts".to_owned(), None),
+        Status::Warned(w, 0) => (format!("{} \u{b7} {}", w.title(), remaining(w)), Some(w.key.clone())),
+        Status::Warned(w, more) => (format!("{} and {more} more \u{b7} {}", w.title(), remaining(w)), Some(w.key.clone())),
+    };
+    let spoken = format!("{}, {words}. Go there", place.name);
+    let mut note = row().child(text(words).font(SMALL).color(if key.is_some() { t.ink() } else { t.soft() }).truncate());
+    if let Some(key) = key {
+        note = note.key("open-warning").role("button").label("Read the warning").focusable(true).on_press(move |s: &mut State| s.select(&key));
+    }
+    let names = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(text(place.name.clone()).font(STRONG).color(t.ink()).w_full().truncate()).child(note);
+    let tool = |key: &'static str, name: &'static str, path: &str, press: fn(&mut State, usize)| {
+        row()
+            .key(key)
+            .role("button")
+            .label(format!("{name} {}", place.name))
+            .help(name)
+            .size(24.0, 24.0)
+            .items_center()
+            .justify_center()
+            .radius(7.0)
+            .hover(t.tint(0.08))
+            .focusable(true)
+            .on_press(move |s: &mut State| press(s, index))
+            .child(canvas(Shape::new().stroke_svg(path, 1.2, LineCap::Round, t.soft())).size(12.0, 12.0))
+    };
+    row()
+        .key(format!("saved-{index}"))
+        .role("button")
+        .label(spoken)
+        .w_full()
+        .pl(10.0)
+        .pr(6.0)
+        .py(7.0)
+        .gap(10.0)
+        .items_center()
+        .radius(9.0)
+        .hover(t.tint(0.05))
+        .focusable(true)
+        .on_press(move |s: &mut State| s.visit(index))
+        .child(dot(8.0, color(t, &status)))
+        .child(names)
+        .child(tool("rename", "Rename", "M1.8 10.2L2.4 7.8L8.6 1.6L10.4 3.4L4.2 9.6Z", State::rename_place))
+        .child(tool("remove", "Remove", "M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5", State::remove_place))
+}
+
+fn name_field(s: &State, done: &'static str) -> El {
+    let t = s.theme;
+    let Some(name) = s.editing.as_ref().and_then(Editing::name) else { return el() };
+    let field = text_input(name, BODY)
+        .key("place-name")
+        .label("Name")
+        .placeholder("Name, such as Home", t.soft())
+        .color(t.ink())
+        .single_line()
+        .max_len(NAME_MAX)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .px(9.0)
+        .py(6.0)
+        .radius(7.0)
+        .fill(t.tint(0.06))
+        .on_edit_opt(|s: &mut State| s.editing.as_mut().and_then(Editing::name_mut))
+        .on_submit(|s: &mut State, _: &mut Tx| s.finish_editing())
+        .on_input_key(|s: &mut State, e, _: &mut Tx| {
+            let escape = e.key == rune::Key::Escape;
+            if escape {
+                s.editing = None;
+            }
+            escape
+        });
+    let blank = tidy(&name.text).is_none();
+    let save = action(t, "save-place", done, State::finish_editing).disabled(blank).opacity(if blank { 0.5 } else { 1.0 });
+    row().key("naming").w_full().px(4.0).py(5.0).gap(6.0).items_center().child(field).child(save)
+}
+
+fn action(t: Theme, key: &'static str, name: &'static str, press: impl Fn(&mut State) + 'static) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .h(26.0)
+        .px(10.0)
+        .items_center()
+        .radius(7.0)
+        .fill(t.tint(0.07))
+        .hover(t.tint(0.05))
+        .press(t.tint(0.09))
+        .focusable(true)
+        .on_press(move |s: &mut State| press(s))
+        .child(text(name).font(CONTROL).color(t.ink()))
+}
+
+/// Whether alerts would come, and what they depend on.
+fn alert_note(s: &State) -> El {
+    let t = s.theme;
+    let mut note = col().w_full().padding(12.0).gap(8.0);
+    // Saving the first place asks for permission, so until then there's nothing to put right.
+    let off = notify::off(s.permission).filter(|(_, remedy)| *remedy != Some(Remedy::Allow) || !s.places.is_empty());
+    if let Some((why, remedy)) = off {
+        note = note.child(text(why).font(BODY).color(if s.permission.is_some() { t.amber() } else { t.soft() }).wrap().w_full());
+        if let Some(remedy) = remedy {
+            let name = match remedy {
+                Remedy::Allow => "Allow notifications",
+                Remedy::OpenSettings => "Open System Settings",
+            };
+            note = note.child(row().child(action(t, "fix-alerts", name, move |s| s.fix_alerts(remedy))));
+        }
+    }
+    let needs = "Alerts cover tornadoes, severe thunderstorms and flash floods only. Doppler must be running, though you can close its window, and your Mac awake. A Focus can silence them.";
+    note.child(text(needs).font(SMALL).color(t.soft()).wrap().w_full())
+}
+
+/// Made-up places under a made-up warning, with another being named.
+pub fn scene(s: &mut State) {
+    let at = |metres, bearing| geo::destination(s.site.at, metres, bearing);
+    let corners = [(20_000.0, 250.0), (75_000.0, 262.0), (80_000.0, 290.0), (25_000.0, 310.0)].map(|(m, b)| at(m, b));
+    let warning = Warning {
+        key: "KTLX.TO.W.0001".into(),
+        kind: Kind::Tornado,
+        event: "Tornado Warning".into(),
+        areas: "Canadian, OK; Oklahoma, OK".into(),
+        office: "NWS Norman OK".into(),
+        expires: jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 24 * 60).unwrap_or_default(),
+        tags: vec!["Considerable threat".into(), "Tornado: observed".into()],
+        motion: None,
+        track: None,
+        body: "A made-up warning.".into(),
+        zones: Vec::new(),
+        rings: vec![corners.to_vec()],
+    };
+    let places = [("Home", 48_000.0, 275.0), ("Lake house", 120_000.0, 140.0), ("Grandma and Grandpa\u{2019}s house", 95_000.0, 35.0)];
+    s.places = places.map(|(name, metres, bearing)| Place { zones: vec!["OKC109".into()], ..Place::new(name, at(metres, bearing)) }).to_vec();
+    s.here = Some(at(60_000.0, 200.0));
+    (s.warnings, s.warnings_link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
+    (s.places_open, s.permission) = (true, Some(notify::Permission::Allowed));
+    s.name_place(at(60_000.0, 200.0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geo::{Camera, Point};
+
+    /// Places at points in the window.
+    fn state(places: &[(&str, [f32; 2])]) -> State {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        s.camera = Camera::around(Point::from_lat_lon(39.0, -98.0), 200_000.0, s.size);
+        s.places = places.iter().map(|(name, at)| Place::new(*name, s.camera.unproject(*at, s.size))).collect();
+        s
+    }
+
+    #[test]
+    fn a_click_on_a_pin_or_its_name_finds_the_place() {
+        let s = state(&[("Home", [600.0, 400.0]), ("School", [900.0, 400.0]), ("Away", [5000.0, 400.0])]);
+        assert_eq!(place_at(&s, [600.0, 390.0]), Some(0));
+        assert_eq!(place_at(&s, [925.0, 388.0]), Some(1), "on the name");
+        assert_eq!(place_at(&s, [600.0, 420.0]), None, "below the tip");
+        assert_eq!(place_at(&s, [570.0, 390.0]), None);
+    }
+
+    #[test]
+    fn crowded_pins_keep_their_places_and_drop_names_that_would_cover_others() {
+        let s = state(&[("Home", [600.0, 400.0]), ("School", [625.0, 400.0]), ("Work", [300.0, 30.0])]);
+        let pins = layout(&s);
+        assert_eq!(pins.iter().map(|p| p.label.is_some()).collect::<Vec<_>>(), [false, true, false], "Work's name is behind the top bar");
+        assert_eq!(place_at(&s, [625.0, 390.0]), Some(1));
+    }
+}

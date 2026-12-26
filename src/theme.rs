@@ -19,6 +19,7 @@ pub struct Paint {
     pub site: [f32; 3],
     pub current_site: [f32; 3],
     pub measure: [f32; 3],
+    pub rotation: [f32; 3],
 }
 
 impl Theme {
@@ -113,6 +114,7 @@ impl Theme {
                 site: [0.62, 0.68, 0.78],
                 current_site: [1.0, 1.0, 1.0],
                 measure: [0.36, 0.74, 1.0],
+                rotation: [0.95, 0.68, 1.0],
             },
             Paint {
                 land: [1.0, 1.0, 1.0],
@@ -122,6 +124,7 @@ impl Theme {
                 site: [0.36, 0.42, 0.52],
                 current_site: [0.06, 0.08, 0.12],
                 measure: [0.05, 0.36, 0.86],
+                rotation: [0.52, 0.08, 0.72],
             },
         )
     }

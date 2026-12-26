@@ -1,5 +1,6 @@
 //! Scans of one site, assembled radial by radial from Level II chunks.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -71,6 +72,31 @@ impl Sweep {
         }
     }
 
+    /// A made-up sweep, for scenes and tests: when each row was scanned, 0 for never, and the value
+    /// at each row and gate, wrapped and unfolded again as the radar's own would be.
+    pub fn made_up(moment: Moment, format: Format, scanned: impl Fn(usize) -> i64, value: impl Fn(usize, usize) -> Option<f32>) -> Self {
+        let mut sweep = Self::new(moment, format);
+        sweep.row_ms = (0..format.rows).map(scanned).collect();
+        sweep.newest_ms = sweep.row_ms.iter().copied().max().unwrap_or(0);
+        for (at, code) in sweep.codes.iter_mut().enumerate() {
+            let (row, gate) = (at / format.gates, at % format.gates);
+            let Some(value) = value(row, gate).filter(|_| sweep.row_ms[row] > 0) else { continue };
+            let from_zero = value * format.scale;
+            let wraps = if format.interval > 0.0 { (from_zero / format.interval).round() } else { 0.0 };
+            *code = (from_zero - wraps * format.interval + format.offset).round().clamp(2.0, 255.0) as u8;
+        }
+        if moment == Moment::Velocity {
+            sweep.unfold();
+        }
+        sweep
+    }
+
+    fn unfold(&mut self) {
+        let f = self.format;
+        self.folds = dealias::folds(&self.codes, f.gates, f.offset, f.interval);
+        self.wind = self.fit_wind();
+    }
+
     fn insert(&mut self, azimuth: f32, elevation: f32, ms: i64, codes: &[u8]) {
         let rows = self.format.rows;
         let row = (azimuth.rem_euclid(360.0) / 360.0 * rows as f32) as usize % rows;
@@ -138,6 +164,40 @@ impl Sweep {
         self.height_at_slant_m(self.slant_m(ground_m))
     }
 
+    /// Ground distance from the radar to the middle of a gate: [`Self::slant_m`] the other way.
+    pub fn gate_ground_m(&self, gate: usize) -> f64 {
+        let r = self.format.first_gate_m as f64 + gate as f64 * self.format.gate_m as f64;
+        let (s, c) = (self.elevation_deg as f64).to_radians().sin_cos();
+        BEAM_EARTH_M * (r * c).atan2(BEAM_EARTH_M + r * s)
+    }
+
+    /// The unfolded value of a gate that holds an echo.
+    pub fn gate(&self, row: usize, gate: usize) -> Option<f32> {
+        let at = row * self.format.gates + gate;
+        (gate < self.format.gates && self.codes[at] > 1).then(|| self.value(at, true))
+    }
+
+    /// Whether a gate's value was moved by whole intervals to unfold it.
+    pub fn was_unfolded(&self, row: usize, gate: usize) -> bool {
+        self.folds.get(row * self.format.gates + gate).is_some_and(|&folds| folds != 0)
+    }
+
+    pub fn row_at(&self, bearing: f64) -> usize {
+        (bearing / 360.0 * self.format.rows as f64) as usize % self.format.rows
+    }
+
+    /// When a row was scanned, in Unix milliseconds; 0 before its first radial. One that borrowed
+    /// the radial beside it reads a little early.
+    pub fn row_ms(&self, row: usize) -> i64 {
+        self.row_ms[row]
+    }
+
+    /// Whether a row belongs to a scan that began at `start_ms`, rather than being left from the
+    /// one before.
+    pub fn scanned_since(&self, row: usize, start_ms: i64) -> bool {
+        self.row_ms[row] >= start_ms - STALE_MS
+    }
+
     fn height_at_slant_m(&self, r: f64) -> f64 {
         let tilt = (self.elevation_deg as f64).to_radians();
         (r * r + BEAM_EARTH_M * BEAM_EARTH_M + 2.0 * r * BEAM_EARTH_M * tilt.sin()).sqrt() - BEAM_EARTH_M
@@ -150,8 +210,7 @@ impl Sweep {
         if gate < 0.0 || gate >= f.gates as f64 {
             return None;
         }
-        let row = (bearing / 360.0 * f.rows as f64) as usize % f.rows;
-        let at = row * f.gates + gate as usize;
+        let at = self.row_at(bearing) * f.gates + gate as usize;
         (self.codes[at] > 1).then(|| self.value(at, unfold))
     }
 }
@@ -192,6 +251,9 @@ fn passes(cuts: impl Iterator<Item = (f32, bool)>) -> Vec<Pass> {
 /// A volume's start time as the number `YYYYMMDDHHMMSS`, then the pass within it.
 pub type ScanId = (u64, u8);
 
+/// A pass's sweeps, by [`Moment`].
+pub type Sweeps = [Option<Arc<Sweep>>; Moment::COUNT];
+
 /// Every moment from one pass.
 #[derive(Clone, Debug)]
 pub struct Scan {
@@ -199,7 +261,7 @@ pub struct Scan {
     pub tilt: f32,
     /// When its first radial was scanned, in Unix milliseconds.
     pub start_ms: i64,
-    pub sweeps: [Option<Arc<Sweep>>; 3],
+    pub sweeps: Sweeps,
 }
 
 /// Collects one site's scans. A new scan starts as a copy of the one before it at that tilt, which
@@ -242,10 +304,7 @@ impl Builder {
         let mut out = Vec::new();
         for scan in self.scans.iter_mut().filter(|s| changed.contains(&s.id)) {
             if let Some(sweep) = scan.sweeps[Moment::Velocity as usize].as_mut().filter(|s| s.folds.is_empty()) {
-                let sweep = Arc::make_mut(sweep);
-                let f = sweep.format;
-                sweep.folds = dealias::folds(&sweep.codes, f.gates, f.offset, f.interval);
-                sweep.wind = sweep.fit_wind();
+                Arc::make_mut(sweep).unfold();
             }
             out.push(scan.clone());
         }
@@ -284,12 +343,15 @@ impl Builder {
             (Moment::Reflectivity, radial.reflectivity_data_block().filter(|_| first)),
             (Moment::Velocity, radial.velocity_data_block()),
             (Moment::Correlation, radial.correlation_coefficient_data_block().filter(|_| first)),
+            (Moment::SpectrumWidth, radial.spectrum_width_data_block()),
+            (Moment::DifferentialReflectivity, radial.differential_reflectivity_data_block().filter(|_| first)),
         ];
         for (moment, block) in blocks {
             let Some(block) = block.map(|b| b.inner()) else { continue };
             let Some(format) = format(block, header.azimuth_resolution_spacing_degrees(), moment, nyquist) else { continue };
             let sweep = self.sweep(index, ms, moment, format);
-            sweep.insert(header.azimuth_angle_degrees(), header.elevation_angle_degrees(), ms, &block.encoded_values()[..format.gates]);
+            let codes = codes(block, &format);
+            sweep.insert(header.azimuth_angle_degrees(), header.elevation_angle_degrees(), ms, &codes);
         }
     }
 
@@ -301,7 +363,7 @@ impl Builder {
         }
         let at = self.scans.iter().position(|s| s.id == id).unwrap_or_else(|| {
             let before = self.scans.iter().filter(|s| s.id < id && same_tilt(s.tilt, tilt)).max_by_key(|s| s.id);
-            let sweeps = before.map_or([None, None, None], |s| s.sweeps.clone());
+            let sweeps = before.map_or_else(Sweeps::default, |s| s.sweeps.clone());
             self.scans.push(Scan { id, tilt, start_ms: ms, sweeps });
             self.scans.len() - 1
         });
@@ -315,10 +377,35 @@ impl Builder {
     }
 }
 
+/// The scale and offset two-byte codes are given to fit in one: sixteenths of a decibel, to 8 either way.
+const NARROW: [f32; 2] = [16.0, 128.0];
+
+/// A radial's codes, one byte each.
+fn codes<'a>(block: &'a GenericDataBlock<'_>, format: &Format) -> Cow<'a, [u8]> {
+    let (header, bytes) = (block.header(), block.encoded_values());
+    if header.data_word_size_raw() == 8 {
+        return Cow::Borrowed(&bytes[..format.gates]);
+    }
+    bytes.as_chunks().0.iter().take(format.gates).map(|&wide| narrow(u16::from_be_bytes(wide), header.scale(), header.offset())).collect()
+}
+
+fn narrow(code: u16, scale: f32, offset: f32) -> u8 {
+    match code {
+        // Flags, not values.
+        0 | 1 => code as u8,
+        _ => ((code as f32 - offset) / scale * NARROW[0] + NARROW[1]).round().clamp(2.0, 255.0) as u8,
+    }
+}
+
 fn format(block: &GenericDataBlock<'_>, spacing: f32, moment: Moment, nyquist: f32) -> Option<Format> {
     let header = block.header();
     let gates = header.data_moment_gate_count() as usize;
-    if header.data_word_size_raw() != 8 || block.encoded_values().len() < gates || gates == 0 {
+    let wide = header.data_word_size_raw() == 16;
+    // Only differential reflectivity comes in two bytes that one can hold.
+    if !(wide && moment == Moment::DifferentialReflectivity || header.data_word_size_raw() == 8) {
+        return None;
+    }
+    if block.encoded_values().len() < gates * if wide { 2 } else { 1 } || gates == 0 {
         return None;
     }
     let interval = if moment == Moment::Velocity { 2.0 * nyquist * header.scale() } else { 0.0 };
@@ -327,8 +414,8 @@ fn format(block: &GenericDataBlock<'_>, spacing: f32, moment: Moment, nyquist: f
         gates,
         first_gate_m: header.data_moment_range_km() as f32 * 1000.0,
         gate_m: header.data_moment_range_sample_interval_km() as f32 * 1000.0,
-        scale: header.scale(),
-        offset: header.offset(),
+        scale: if wide { NARROW[0] } else { header.scale() },
+        offset: if wide { NARROW[1] } else { header.offset() },
         interval,
     })
     .filter(|f| moment != Moment::Velocity || f.interval > 0.0)
@@ -375,10 +462,33 @@ mod tests {
     }
 
     #[test]
+    fn two_byte_codes_keep_their_values_and_flags_in_one() {
+        // As radars send differential reflectivity.
+        let (scale, offset) = (32.0, 418.0);
+        for db in [-7.5_f32, -0.25, 0.0, 1.5, 7.5] {
+            let code = narrow((db * scale + offset) as u16, scale, offset);
+            assert_eq!((code as f32 - NARROW[1]) / NARROW[0], db);
+        }
+        assert_eq!([0, 1].map(|flag| narrow(flag, scale, offset)), [0, 1]);
+        // Past what one byte holds, the end of the scale, never a flag or a wrapped value.
+        assert_eq!([2, 1058].map(|code| narrow(code, scale, offset)), [2, 255]);
+    }
+
+    #[test]
     fn beam_height_follows_the_four_thirds_earth() {
         // 100 km out at 0.5 degrees: r sin(e) + r^2 / (2 * 4/3 R) = 873 + 589 m.
         let h = sweep().beam_height_m(100_000.0);
         assert!((h - 1462.0).abs() < 15.0, "{h}");
+    }
+
+    #[test]
+    fn a_gates_ground_distance_leads_back_to_the_gate() {
+        let mut s = sweep();
+        s.elevation_deg = 4.0;
+        for gate in [0, 3] {
+            let slant = s.slant_m(s.gate_ground_m(gate));
+            assert!((slant - 2125.0 - gate as f64 * 250.0).abs() < 0.01, "{slant}");
+        }
     }
 
     #[test]

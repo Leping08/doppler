@@ -1,0 +1,245 @@
+//! Everything the user can tell Doppler to do. Keys, the menu bar and the layers panel all read this.
+
+use rune::Tx;
+
+use crate::State;
+use crate::palette::Product;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Show(Product),
+    Play,
+    StepBack,
+    StepForward,
+    HigherTilt,
+    LowerTilt,
+    Dealias,
+    Smooth,
+    Compare,
+    Cells,
+    Satellite,
+    Stations,
+    Names,
+    Measure,
+    Rotation,
+    Section,
+    FindRadar,
+    NextRadar,
+    PreviousRadar,
+    Locate,
+    National,
+    Recentre,
+    ZoomIn,
+    ZoomOut,
+    Places,
+    Warnings,
+    Layers,
+    Theme,
+    Settings,
+}
+
+impl Command {
+    /// In the order the menus list them.
+    pub const ALL: &[Command] = &[
+        Command::Show(Product::Reflectivity),
+        Command::Show(Product::Velocity),
+        Command::Show(Product::StormRelative),
+        Command::Show(Product::Correlation),
+        Command::Show(Product::SpectrumWidth),
+        Command::Show(Product::DifferentialReflectivity),
+        Command::Play,
+        Command::StepBack,
+        Command::StepForward,
+        Command::HigherTilt,
+        Command::LowerTilt,
+        Command::Dealias,
+        Command::Smooth,
+        Command::Compare,
+        Command::Cells,
+        Command::Satellite,
+        Command::Stations,
+        Command::Names,
+        Command::Measure,
+        Command::Rotation,
+        Command::Section,
+        Command::FindRadar,
+        Command::NextRadar,
+        Command::PreviousRadar,
+        Command::Locate,
+        Command::National,
+        Command::Recentre,
+        Command::ZoomIn,
+        Command::ZoomOut,
+        Command::Places,
+        Command::Warnings,
+        Command::Layers,
+        Command::Theme,
+        Command::Settings,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Command::Show(product) => product.name(),
+            Command::Play => "Play the past hour",
+            Command::StepBack => "Step back",
+            Command::StepForward => "Step forward",
+            Command::HigherTilt => "Higher tilt",
+            Command::LowerTilt => "Lower tilt",
+            Command::Dealias => "Dealias velocities",
+            Command::Smooth => "Smooth radar bins",
+            Command::Compare => "Side by side",
+            Command::Cells => "Storm cells",
+            Command::Satellite => "Satellite clouds",
+            Command::Stations => "Weather stations",
+            Command::Names => "County and highway names",
+            Command::Measure => "Measure a distance",
+            Command::Rotation => "Measure rotation",
+            Command::Section => "Cross-section",
+            Command::FindRadar => "Find a radar",
+            Command::NextRadar => "Next radar here",
+            Command::PreviousRadar => "Previous radar here",
+            Command::Locate => "Go to my location",
+            Command::National => "The whole country",
+            Command::Recentre => "Recentre on the radar",
+            Command::ZoomIn => "Zoom in",
+            Command::ZoomOut => "Zoom out",
+            Command::Places => "Your places",
+            Command::Warnings => "Warnings",
+            Command::Layers => "Layers",
+            Command::Theme => "Light map",
+            Command::Settings => "Settings",
+        }
+    }
+
+    /// The key that runs it, as typed with nothing but Shift held.
+    pub fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Command::Show(Product::Reflectivity) => "1",
+            Command::Show(Product::Velocity) => "2",
+            Command::Show(Product::StormRelative) => "3",
+            Command::Show(Product::Correlation) => "4",
+            Command::Show(Product::SpectrumWidth) => "5",
+            Command::Show(Product::DifferentialReflectivity) => "6",
+            Command::Play => " ",
+            Command::Dealias => "d",
+            Command::Smooth => "s",
+            Command::Compare => "v",
+            Command::Cells => "c",
+            Command::Satellite => "i",
+            Command::Stations => "o",
+            Command::Names => "h",
+            Command::Measure => "m",
+            Command::Rotation => "r",
+            Command::Section => "x",
+            Command::NextRadar => "b",
+            Command::PreviousRadar => "B",
+            Command::Locate => "l",
+            Command::National => "n",
+            Command::Recentre => "0",
+            Command::ZoomIn => "=",
+            Command::ZoomOut => "-",
+            Command::Places => "p",
+            Command::Warnings => "w",
+            Command::Layers => "y",
+            Command::Theme => "t",
+            // Arrows and shortcuts with ⌘ have no text of their own.
+            Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
+        })
+    }
+
+    pub fn for_key(text: &str) -> Option<Self> {
+        let text = if text == "+" { "=" } else { text };
+        Self::ALL.iter().copied().find(|c| c.key() == Some(text))
+    }
+}
+
+impl State {
+    pub fn run(&mut self, command: Command, tx: &mut Tx) {
+        if !self.can(command) {
+            return;
+        }
+        match command {
+            Command::Show(product) => self.choose(product),
+            Command::Play => self.toggle_play(tx),
+            Command::StepBack => self.step(-1),
+            Command::StepForward => self.step(1),
+            Command::HigherTilt => self.step_tilt(1),
+            Command::LowerTilt => self.step_tilt(-1),
+            Command::Dealias => self.unfold = !self.unfold,
+            Command::Smooth => self.smooth = !self.smooth,
+            Command::Compare => self.toggle_compare(),
+            Command::Cells => self.toggle_cells(),
+            Command::Satellite => self.toggle_satellite(),
+            Command::Stations => self.toggle_stations(),
+            Command::Names => self.layers.names = !self.layers.names,
+            Command::Measure => self.toggle_measure(),
+            Command::Rotation => self.toggle_rotation(),
+            Command::Section => self.toggle_section(),
+            Command::FindRadar => self.open_picker(tx),
+            Command::NextRadar => self.step_radar(1),
+            Command::PreviousRadar => self.step_radar(-1),
+            Command::Locate => self.locate(),
+            Command::National => self.toggle_national(),
+            Command::Recentre => self.recentre(),
+            Command::ZoomIn => self.zoom_by(0.7),
+            Command::ZoomOut => self.zoom_by(-0.7),
+            Command::Places => self.toggle_places(),
+            Command::Warnings => self.list_open = !self.list_open,
+            Command::Layers => self.toggle_layers(),
+            Command::Theme => self.toggle_theme(tx),
+            Command::Settings => self.open_settings(tx),
+        }
+    }
+
+    /// Whether a command that turns something on has. `None` for one that only does something.
+    pub fn is_on(&self, command: Command) -> Option<bool> {
+        Some(match command {
+            Command::Show(product) => self.shown_product() == product,
+            Command::Play => self.is_playing(),
+            Command::Dealias => self.unfold,
+            Command::Smooth => self.smooth,
+            Command::Compare => self.compare.is_some(),
+            Command::Cells => self.layers.cells,
+            Command::Satellite => self.layers.satellite,
+            Command::Stations => self.layers.stations,
+            Command::Names => self.layers.names,
+            Command::Measure => self.measure.is_some(),
+            Command::Rotation => self.metering().is_some(),
+            Command::Section => self.section.is_some(),
+            Command::National => self.national,
+            Command::Places => self.places_open,
+            Command::Warnings => self.list_open,
+            Command::Layers => self.layers_open,
+            Command::Theme => self.theme == crate::Theme::Light,
+            _ => return None,
+        })
+    }
+
+    /// Whether a command would do anything now.
+    pub fn can(&self, command: Command) -> bool {
+        match command {
+            Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.tilts.len()),
+            Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
+            _ => true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_is_listed_once_and_no_two_share_a_key() {
+        for (i, command) in Command::ALL.iter().enumerate() {
+            assert!(!Command::ALL[..i].contains(command), "{command:?} is listed twice");
+            let Some(key) = command.key() else { continue };
+            assert_eq!(Command::for_key(key), Some(*command), "{key:?} runs another");
+        }
+        for product in Product::ALL {
+            assert!(Command::ALL.contains(&Command::Show(product)));
+        }
+        assert_eq!(Command::for_key("+"), Some(Command::ZoomIn));
+        assert_eq!(Command::for_key("q"), None);
+    }
+}

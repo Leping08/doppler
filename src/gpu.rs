@@ -20,8 +20,10 @@ use crate::alerts::Warning;
 use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
 use crate::mosaic::{self, Grid, Mosaic};
 use crate::palette::{Moment, Product};
+use crate::rotation::REACH_M;
 use crate::sweep::Sweep;
 use crate::theme::Theme;
+use crate::track::{Track, middle};
 
 /// The effect slot the map paints.
 pub const MAP: u32 = 1;
@@ -122,6 +124,8 @@ struct Engine {
     grids: Vec<GridTexture>,
     shapes: Option<Shapes>,
     ruler: Option<Ruler>,
+    path: Option<Path>,
+    couplet: Option<Couplet>,
 }
 
 impl Engine {
@@ -162,6 +166,8 @@ impl Engine {
             grids: Vec::new(),
             shapes: None,
             ruler: None,
+            path: None,
+            couplet: None,
         }
     }
 
@@ -273,6 +279,7 @@ impl Engine {
         pass.set_index_buffer(self.land_indices.slice(..), IndexFormat::Uint32);
         pass.draw_indexed(0..self.land_count, 0, 0..1);
 
+        // Satellite clouds go here, under every echo.
         if let Some(texture) = scene.grid.and_then(|grid| self.grids.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.national(pass, texture, pipelines, scene, base);
         }
@@ -312,6 +319,10 @@ impl Engine {
         if let Some(shapes) = &self.shapes {
             shapes.draw(pass, &pen, scene.selected);
         }
+        // Storm cells' tracks go here, over the warnings' shapes and under the selected storm's path.
+        if let Some(path) = &self.path {
+            path.draw(pass, &pen, ink, halo, &self.sites);
+        }
 
         pass.set_vertex_buffer(0, self.sites.slice(..));
         let current = SITES.iter().position(|s| std::ptr::eq(s, scene.site)).unwrap_or(0) as u32;
@@ -338,6 +349,9 @@ impl Engine {
         }
         if let Some(ruler) = &self.ruler {
             ruler.draw(pass, &pen, paint.measure, halo, &self.sites);
+        }
+        if let Some(couplet) = &self.couplet {
+            couplet.draw(pass, &pen, paint.rotation, halo, &self.sites);
         }
     }
 
@@ -374,7 +388,7 @@ impl Engine {
             a: [scene.opacity, scene.smooth as u32 as f32],
             b: [lat.sin() as f32, lat.cos() as f32, lat.tan().asinh().exp() as f32, sweep.elevation_deg.to_radians()],
             c: [f.rows as f32, f.gates as f32, f.first_gate_m, f.gate_m],
-            d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold { f.interval } else { 0.0 }, (sweep.moment == Moment::Velocity) as u32 as f32],
+            d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold { f.interval } else { 0.0 }, sweep.moment.range_folds() as u32 as f32],
             e: [per_code, -f.offset * per_code - lo * 255.0 / (hi - lo), east, north],
             ink: opaque(scene.theme.paint().ink),
             ..base
@@ -525,6 +539,103 @@ impl Ruler {
     }
 }
 
+/// The selected warning's storm: where it was seen, and a solid line to where it will be when the
+/// warning ends, crossed every quarter of an hour. A line of storms is crossed by its own shape.
+struct Path {
+    /// Where a single storm was seen; a line's shape shows that by itself.
+    seen: Option<[f32; 2]>,
+    lines: Buffer,
+    /// Segments in the crossings, then in the line as seen and the path.
+    marks: u32,
+    path: u32,
+}
+
+impl Path {
+    /// `scale` is in points per Mercator unit.
+    fn new(device: &Device, track: &Track, expires: jiff::Timestamp, scale: f64) -> Self {
+        const TICK: f64 = 7.0;
+        const HEAD: f64 = 10.0;
+        let [dx, dy] = track.direction();
+        // So many points ahead of `p`, and to the right of its way.
+        let beside = |p: Point, ahead: f64, right: f64| Point { x: p.x + (dx * ahead - dy * right) / scale, y: p.y + (dy * ahead + dx * right) / scale };
+        let join = |a: Point, b: Point| [a.local()[0], a.local()[1], b.local()[0], b.local()[1]];
+        let shape = |points: &[Point]| points.windows(2).map(|w| join(w[0], w[1])).collect::<Vec<_>>();
+        let single = track.points.len() == 1;
+        let mut lines: Vec<[f32; 4]> = Vec::new();
+        for time in track.marks(expires, scale) {
+            let points = track.at(time);
+            lines.extend(if single { vec![join(beside(points[0], 0.0, -TICK), beside(points[0], 0.0, TICK))] } else { shape(&points) });
+        }
+        let marks = lines.len() as u32;
+        lines.extend(shape(&track.points));
+        let (from, to) = (middle(&track.points), middle(&track.at(expires)));
+        if !track.is_still(expires) {
+            lines.extend([join(from, to), join(beside(to, -HEAD, -TICK), to), join(beside(to, -HEAD, TICK), to)]);
+        }
+        Self { seen: single.then(|| from.local()), marks, path: lines.len() as u32 - marks, lines: buffer(device, cast_slice(&lines), BufferUsages::VERTEX) }
+    }
+
+    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, color: [f32; 3], halo: [f32; 3], sites: &Buffer) {
+        pass.set_vertex_buffer(0, self.lines.slice(..));
+        let (marks, path) = (0..self.marks, self.marks..self.marks + self.path);
+        // Every halo goes under every line, so none cuts across another.
+        for (range, width, color) in [(marks.clone(), 4.2, halo), (path.clone(), 6.0, halo), (marks, 1.8, color), (path, 3.0, color)] {
+            pen.pick(pass, &Stroke { width, color: opaque(color), round: true });
+            pass.draw(0..4, range);
+        }
+        if let Some(seen) = self.seen {
+            pass.set_vertex_buffer(0, sites.slice(..));
+            let anchor = SITES[0].at.local();
+            for (width, color) in [(18.0, halo), (15.0, color), (9.0, halo)] {
+                pen.dot(pass, seen, anchor, width, opaque(color));
+            }
+        }
+    }
+}
+
+/// What the rotation meter found: a solid line between two ringed gates, in a circle around the
+/// ground it looked at.
+struct Couplet {
+    /// Inbound, then outbound.
+    peaks: Option<[[f32; 2]; 2]>,
+    /// The circle's segments, then the line's.
+    lines: Buffer,
+    circle: u32,
+}
+
+impl Couplet {
+    fn new(device: &Device, at: Point, peaks: Option<[Point; 2]>) -> Self {
+        const STEPS: u32 = 96;
+        let rim = |i: u32| destination(at, REACH_M, i as f64 * 360.0 / STEPS as f64).local();
+        let peaks = peaks.map(|p| p.map(Point::local));
+        let ends = (0..STEPS).map(|i| [rim(i), rim(i + 1)]).chain(peaks);
+        let lines: Vec<[f32; 4]> = ends.map(|[a, b]| [a[0], a[1], b[0], b[1]]).collect();
+        Self { peaks, lines: buffer(device, cast_slice(&lines), BufferUsages::VERTEX), circle: STEPS }
+    }
+
+    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, color: [f32; 3], halo: [f32; 3], sites: &Buffer) {
+        pass.set_vertex_buffer(0, self.lines.slice(..));
+        for (width, color) in [(3.0, halo), (1.2, color)] {
+            pen.pick(pass, &line(width, color, 0.75));
+            pass.draw(0..4, 0..self.circle);
+        }
+        let Some(peaks) = self.peaks else { return };
+        for (width, color) in [(5.5, halo), (2.6, color)] {
+            pen.pick(pass, &Stroke { width, color: opaque(color), round: true });
+            pass.draw(0..4, self.circle..self.circle + 1);
+        }
+        pass.set_vertex_buffer(0, sites.slice(..));
+        let anchor = SITES[0].at.local();
+        // Each centre has the colour the scale gives its direction.
+        for (peak, knots) in peaks.into_iter().zip([-50.0, 50.0]) {
+            let [r, g, b, _] = Product::Velocity.color(knots).map(|c| c as f32 / 255.0);
+            for (width, color) in [(13.0, halo), (10.5, color), (6.5, halo), (4.5, [r, g, b])] {
+                pen.dot(pass, peak, anchor, width, opaque(color));
+            }
+        }
+    }
+}
+
 /// A buffer holding `bytes`; an empty one still gets some room, since the GPU needs it.
 fn buffer(device: &Device, bytes: &[u8], usage: BufferUsages) -> Buffer {
     let contents = if bytes.is_empty() { &[0; SEGMENT as usize] } else { bytes };
@@ -578,6 +689,8 @@ impl Compositor<State> for Map {
         });
         engine.prepare(f.device, f.queue, state.sweep(), grid.as_ref(), &state.warnings);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
+        engine.path = state.selected_warning().and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
+        engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
         f.prepare_ui();
         let (device, clear, state) = (f.device, f.rt.clear_color(), &f.rt.state);
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {

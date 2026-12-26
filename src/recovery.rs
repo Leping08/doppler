@@ -1,0 +1,406 @@
+//! Getting back in step after the Mac sleeps, the network drops or a server stops answering.
+//!
+//! [`Instant`] stands still while a Mac sleeps, so a feed that trusts it alone wakes believing no
+//! time has passed. Setting it against the wall clock shows the gap, even if no wake event arrives.
+
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use rune::{NetworkKind, NetworkStatus, PowerEvent, Tx};
+
+use crate::feed::Want;
+use crate::mosaic::Show;
+use crate::palette::Moment;
+use crate::sweep::{Format, Scan, Sweep};
+use crate::{Link, State, alerts};
+
+/// The longest wait between tries: someone may be watching for a tornado.
+const SLOWEST_RETRY: Duration = Duration::from_secs(30);
+/// The clocks part by this much only when the Mac slept or its clock was set.
+const SLEPT_MS: i64 = 10_000;
+/// A request gives up after 20 seconds and the next follows 20 later, so slow answers can be 60 apart.
+pub const WARNINGS_OVERDUE_MS: i64 = 70_000;
+/// How long the window must be out of sight before the radar feeds rest.
+const REST_AFTER_MS: i64 = 5 * 60_000;
+
+pub fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
+}
+
+/// Whether the Mac slept while the wall clock and [`Instant`] moved on by these.
+fn slept(wall_ms: i64, awake: Duration) -> bool {
+    wall_ms - awake.as_millis() as i64 > SLEPT_MS
+}
+
+/// How long to wait after a number of failures in a row.
+pub fn retry_after(failures: u32) -> Duration {
+    Duration::from_secs(2 << failures.saturating_sub(1).min(4)).min(SLOWEST_RETRY)
+}
+
+/// Notices sleep by comparing the clocks each time it's asked.
+pub struct Watch {
+    wall_ms: i64,
+    awake: Instant,
+}
+
+impl Watch {
+    pub fn new() -> Self {
+        Self { wall_ms: now_ms(), awake: Instant::now() }
+    }
+
+    /// The Mac has slept since this was last called.
+    fn slept(&mut self) -> bool {
+        let before = std::mem::replace(self, Self::new());
+        slept(self.wall_ms - before.wall_ms, self.awake - before.awake)
+    }
+}
+
+/// Why a wait ended.
+#[derive(Debug, PartialEq)]
+pub enum Woke<T> {
+    Due,
+    Asked(T),
+    Slept,
+    Quit,
+}
+
+/// Waits, ending early for an ask or when the Mac turns out to have slept.
+pub fn wait<T>(asks: &Receiver<T>, watch: &mut Watch, time: Duration) -> Woke<T> {
+    const LOOK: Duration = Duration::from_secs(2);
+    let due = Instant::now() + time;
+    loop {
+        if watch.slept() {
+            return Woke::Slept;
+        }
+        let left = due.saturating_duration_since(Instant::now());
+        match asks.recv_timeout(left.min(LOOK)) {
+            Ok(ask) => return Woke::Asked(ask),
+            Err(RecvTimeoutError::Disconnected) => return Woke::Quit,
+            Err(RecvTimeoutError::Timeout) if left <= LOOK => return if watch.slept() { Woke::Slept } else { Woke::Due },
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// Whether a change of network is worth trying every feed again for. The system also reports small
+/// changes to a connection that works.
+fn reconnected(was: NetworkStatus, is: NetworkStatus, failing: bool) -> bool {
+    let moved = was.kind != is.kind && was.kind != NetworkKind::Unknown;
+    is.online && (!was.online || moved || failing)
+}
+
+/// What the app knows of the machine it's on.
+pub struct Machine {
+    watch: Watch,
+    network: NetworkStatus,
+    visible: bool,
+    /// When the window went out of sight.
+    hidden_ms: Option<i64>,
+    /// The radar feeds are resting because no one can see them.
+    resting: bool,
+}
+
+impl Machine {
+    pub fn new() -> Self {
+        Self { watch: Watch::new(), network: NetworkStatus::UNKNOWN, visible: true, hidden_ms: None, resting: false }
+    }
+}
+
+impl State {
+    /// The system says there is a network.
+    pub fn online(&self) -> bool {
+        self.machine.network.online
+    }
+
+    pub fn on_power(&mut self, event: PowerEvent, _: &mut Tx) {
+        if let PowerEvent::DidWake { .. } = event {
+            self.wake();
+        }
+    }
+
+    pub fn on_network(&mut self, status: NetworkStatus, _: &mut Tx) {
+        let failing = self.links().iter().any(|l| **l == Link::Offline);
+        let was = std::mem::replace(&mut self.machine.network, status);
+        if !status.online {
+            self.set_links(Link::Offline);
+        } else if reconnected(was, status, failing) {
+            self.links().into_iter().filter(|l| **l == Link::Offline).for_each(|l| *l = Link::Connecting);
+            self.reconnect();
+        }
+    }
+
+    /// Runs with every poll, so that nothing here depends on an event arriving.
+    pub fn keep_up(&mut self, visible: bool) {
+        if self.machine.watch.slept() {
+            self.wake();
+        }
+        self.doubt_warnings(now_ms());
+        self.machine.visible = visible;
+        self.rest(visible, now_ms());
+    }
+
+    /// A hidden window may not be polled again until it shows, so the warnings, which keep coming,
+    /// count its time out of sight too.
+    pub fn count_hidden(&mut self, now_ms: i64) {
+        self.rest(self.machine.visible, now_ms);
+    }
+
+    fn links(&mut self) -> [&mut Link; 3] {
+        [&mut self.link, &mut self.national_link, &mut self.warnings_link]
+    }
+
+    fn set_links(&mut self, to: Link) {
+        self.links().into_iter().for_each(|l| *l = to);
+    }
+
+    /// Nothing on show counts as live until its feed has answered again.
+    fn wake(&mut self) {
+        self.set_links(Link::Connecting);
+        self.doubt_here(now_ms());
+        self.reconnect();
+    }
+
+    /// Has every feed try now, whatever it was waiting for.
+    fn reconnect(&mut self) {
+        self.hold_frame();
+        if !self.machine.resting {
+            self.tell_radar(Want::Newest);
+            self.tell_national(Show::Again);
+        }
+        if let Some(feed) = &self.warnings_feed {
+            feed.send(()).ok();
+        }
+    }
+
+    /// Stops calling the warnings live once they are overdue, whatever has become of their feed.
+    fn doubt_warnings(&mut self, now_ms: i64) {
+        let overdue = self.warnings_ms.is_some_and(|at| (now_ms - at).abs() > WARNINGS_OVERDUE_MS);
+        if self.warnings_link == Link::Live && overdue {
+            self.warnings_link = Link::Offline;
+        }
+    }
+
+    /// Rests the radar feeds, never the warnings, while the window has been out of sight for a while.
+    fn rest(&mut self, visible: bool, now_ms: i64) {
+        if visible {
+            self.machine.hidden_ms = None;
+            if std::mem::take(&mut self.machine.resting) {
+                // A scan that landed as the feeds went to rest is not a sign they're back.
+                (self.link, self.national_link) = (Link::Connecting, Link::Connecting);
+                self.tell_radar(Want::Newest);
+                self.tell_national(Show::of(self.national_wanted));
+            }
+        } else if now_ms - *self.machine.hidden_ms.get_or_insert(now_ms) > REST_AFTER_MS && !self.machine.resting {
+            self.machine.resting = true;
+            self.hold_frame();
+            // So that the window doesn't come back claiming to be live.
+            (self.link, self.national_link) = (Link::Connecting, Link::Connecting);
+            self.tell_radar(Want::Nothing);
+            if self.national_wanted {
+                self.tell_national(Show::Paused);
+            }
+        }
+    }
+
+    fn tell_radar(&self, want: Want) {
+        if let Some(feed) = &self.feed {
+            feed.ask(self.asking(want));
+        }
+    }
+
+    fn tell_national(&self, show: Show) {
+        if let Some(feed) = &self.national_feed {
+            feed.send(show).ok();
+        }
+    }
+
+    /// Keeps a paused loop's frame through the scans that are about to arrive, however old it is.
+    pub fn hold_frame(&mut self) {
+        self.held = self.at.filter(|_| !self.is_playing());
+    }
+
+    /// The frame a paused loop rests on is being kept past its hour.
+    pub fn holding(&self) -> bool {
+        self.held.is_some() && self.held == self.at
+    }
+}
+
+/// A made-up outage, for a snapshot: the network went 47 minutes ago, with a warning in force.
+pub fn outage(s: &mut State) {
+    let last = now_ms() - 47 * 60_000;
+    let format = Format { rows: 720, gates: 1200, first_gate_m: 2125.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
+    let mut sweep = Sweep::new(Moment::Reflectivity, format);
+    for (at, code) in sweep.codes.iter_mut().enumerate() {
+        let (row, gate) = ((at / format.gates) as f32, (at % format.gates) as f32);
+        let away = ((row - 480.0) / 60.0).hypot((gate - 320.0) / 130.0);
+        *code = (190.0 - 110.0 * away).max(0.0) as u8;
+    }
+    sweep.newest_ms = last;
+    let sweep = std::sync::Arc::new(sweep);
+    let scan = |back: i64| Scan { id: ((9 - back) as u64, 0), tilt: s.tilt, start_ms: last - back * 5 * 60_000, sweeps: [Some(sweep.clone()), None, None, None, None] };
+    s.scans = (0..9).rev().map(scan).collect();
+    s.tilts = vec![s.tilt];
+    let (lat, lon, ends) = (s.site.at.lat(), s.site.at.lon(), jiff::Timestamp::from_millisecond(now_ms() + 9 * 60_000).unwrap_or_default());
+    let ring = [[-1.2, -0.5], [-0.5, -0.7], [-0.4, -0.2], [-1.1, 0.0], [-1.2, -0.5]].map(|[x, y]| [lon + x, lat + y]);
+    let warning = format!(
+        r#"{{"features":[{{"geometry":{{"type":"Polygon","coordinates":[{ring:?}]}},"properties":{{"id":"a","areaDesc":"Made up, for a snapshot","event":"Tornado Warning","expires":"{ends}"}}}}]}}"#
+    );
+    s.hear_warnings(alerts::parse(&warning).ok());
+    s.warnings_ms = Some(last);
+    s.list_open = true;
+    s.on_network(NetworkStatus::OFFLINE, &mut Tx::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed::Update;
+    use std::sync::mpsc;
+
+    const WIFI: NetworkStatus = NetworkStatus::online_with(NetworkKind::Wifi);
+    const NONE: NetworkStatus = NetworkStatus::OFFLINE;
+
+    #[test]
+    fn a_jump_in_wall_clock_time_is_sleep() {
+        let second = Duration::from_secs(1);
+        assert!(!slept(1_000, second));
+        assert!(!slept(60_000, 60 * second), "a slow request is not sleep");
+        assert!(slept(3 * 3_600_000, 2 * second));
+        assert!(!slept(-3_600_000, second), "a clock set back is not sleep");
+    }
+
+    #[test]
+    fn a_wait_ends_at_once_when_the_mac_turns_out_to_have_slept() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let mut watch = Watch::new();
+        watch.wall_ms -= 3_600_000;
+        assert_eq!(wait(&rx, &mut watch, Duration::from_secs(600)), Woke::Slept);
+        assert_eq!(wait(&rx, &mut watch, Duration::ZERO), Woke::Due, "one sleep is told of once");
+        tx.send(7).unwrap();
+        assert_eq!(wait(&rx, &mut watch, Duration::from_secs(600)), Woke::Asked(7));
+        drop(tx);
+        assert_eq!(wait(&rx, &mut watch, Duration::from_secs(600)), Woke::Quit);
+    }
+
+    #[test]
+    fn tries_space_out_but_never_by_more_than_half_a_minute() {
+        let waits: Vec<u64> = (1..=6).map(|n| retry_after(n).as_secs()).collect();
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
+        assert_eq!(retry_after(u32::MAX), SLOWEST_RETRY);
+    }
+
+    #[test]
+    fn only_a_real_change_of_network_restarts_the_feeds() {
+        assert!(reconnected(NONE, WIFI, false));
+        assert!(reconnected(WIFI, NetworkStatus::online_with(NetworkKind::Wired), false));
+        assert!(!reconnected(NetworkStatus::UNKNOWN, WIFI, false), "the first report comes at launch");
+        assert!(!reconnected(WIFI, NetworkStatus::new(true, true, false, NetworkKind::Wifi), false));
+        assert!(reconnected(WIFI, WIFI, true), "it may be what a failing feed was waiting for");
+        assert!(!reconnected(WIFI, NONE, true));
+    }
+
+    #[test]
+    fn nothing_counts_as_live_after_sleep_or_without_a_network() {
+        let mut s = State::new();
+        s.set_links(Link::Live);
+        s.machine.watch.wall_ms -= 3_600_000;
+        s.keep_up(true);
+        assert!(s.links().iter().all(|l| **l == Link::Connecting));
+
+        s.set_links(Link::Live);
+        s.on_network(NONE, &mut Tx::default());
+        assert!(!s.online() && s.links().iter().all(|l| **l == Link::Offline));
+        s.on_network(WIFI, &mut Tx::default());
+        assert!(s.online() && s.links().iter().all(|l| **l == Link::Connecting));
+    }
+
+    #[test]
+    fn warnings_that_stop_arriving_stop_looking_live() {
+        let mut s = State::new();
+        s.hear_warnings(Some(Vec::new()));
+        let heard = s.warnings_ms.unwrap();
+        s.doubt_warnings(heard + 45_000);
+        assert!(s.warnings_link == Link::Live, "one slow answer is not overdue");
+        s.doubt_warnings(heard + 71_000);
+        assert!(s.warnings_link == Link::Offline);
+    }
+
+    #[test]
+    fn the_radar_rests_only_after_minutes_out_of_sight() {
+        let mut s = State::new();
+        s.set_links(Link::Live);
+        s.rest(false, 0);
+        s.rest(false, 4 * 60_000);
+        s.rest(true, 5 * 60_000);
+        s.rest(false, 6 * 60_000);
+        s.rest(false, 10 * 60_000);
+        assert!(!s.machine.resting, "being seen starts the count again");
+        s.rest(false, 12 * 60_000);
+        assert!(s.machine.resting && s.link == Link::Connecting);
+        assert!(s.warnings_link == Link::Live, "warnings never rest");
+        s.rest(true, 12 * 60_000);
+        assert!(!s.machine.resting);
+    }
+
+    #[test]
+    fn a_hidden_window_that_is_never_polled_again_still_rests() {
+        let mut s = State::new();
+        s.keep_up(false);
+        let hidden = s.machine.hidden_ms.unwrap();
+        s.count_hidden(hidden + 4 * 60_000);
+        assert!(!s.machine.resting);
+        s.count_hidden(hidden + 6 * 60_000);
+        assert!(s.machine.resting);
+        s.keep_up(true);
+        s.count_hidden(hidden + 20 * 60_000);
+        assert!(!s.machine.resting, "it's in sight again");
+    }
+
+    fn scan(ms: i64) -> Update {
+        let format = Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
+        let mut sweep = Sweep::new(Moment::Reflectivity, format);
+        sweep.newest_ms = ms;
+        Update::Scans(vec![Scan { id: (ms as u64, 0), tilt: 0.5, start_ms: ms, sweeps: [Some(std::sync::Arc::new(sweep)), None, None, None, None] }])
+    }
+
+    #[test]
+    fn the_radar_is_not_called_offline_once_its_bucket_answers() {
+        for answer in [Update::Skipped(1), Update::Tilts(vec![0.5])] {
+            let mut s = State::new();
+            s.hear_radar(s.site, scan(now_ms() - 60_000));
+            s.hear_radar(s.site, Update::Offline);
+            s.hear_radar(s.site, answer);
+            assert!(s.link == Link::Connecting);
+        }
+    }
+
+    #[test]
+    fn past_scans_do_not_make_a_failing_feed_look_live() {
+        let mut s = State::new();
+        s.hear_radar(s.site, Update::Offline);
+        let Update::Scans(scans) = scan(now_ms() - 9 * 60_000) else { unreachable!() };
+        s.hear_radar(s.site, Update::Past(scans));
+        assert!(s.sweep().is_some() && !s.is_live());
+    }
+
+    #[test]
+    fn a_scan_that_lands_after_the_feeds_rest_is_not_live_when_the_window_returns() {
+        let mut s = State::new();
+        s.rest(false, 0);
+        s.rest(false, 6 * 60_000);
+        s.hear_radar(s.site, scan(now_ms() - 6 * 60_000));
+        s.rest(true, 12 * 60_000);
+        assert!(!s.is_live());
+    }
+
+    #[test]
+    fn a_list_of_warnings_from_before_a_sleep_is_dropped() {
+        let list = || alerts::read(r#"{"features":[]}"#).ok();
+        let mut s = State::new();
+        s.hear_alerts(now_ms() - 3_600_000, list());
+        assert!(s.warnings_link == Link::Connecting && s.warnings_ms.is_none());
+        let asked = now_ms() - 15_000;
+        s.hear_alerts(asked, list());
+        assert!(s.warnings_link == Link::Live && s.warnings_ms == Some(asked), "as old as the question, not the answer");
+    }
+}
