@@ -310,6 +310,7 @@ pub fn scene_crowded(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layers::Layer;
 
     #[test]
     fn heights_and_light_are_put_into_words() {
@@ -320,13 +321,13 @@ mod tests {
     #[test]
     fn the_card_shows_only_when_asked_for() {
         let mut s = State::new();
-        assert!(!s.layers.sun_card && !s.can(Command::SunCard));
+        assert!(!s.layers.sun_card && !s.can(Command::Layer(Layer::SunCard)));
         scene(&mut s);
         (s.window, s.lead) = (s.size, 90.0);
         assert!(card(&s).is_some() && right(&s).is_some());
         s.layers.sun_card = false;
         assert!(card(&s).is_none() && right(&s).is_none(), "nothing makes room for it");
-        assert!(s.sun().is_some() && s.can(Command::SunCard));
+        assert!(s.sun().is_some() && s.can(Command::Layer(Layer::SunCard)));
     }
 
     #[test]
@@ -339,11 +340,11 @@ mod tests {
             taken.len()
         };
         let plain = marked(&s);
-        assert!(!s.layers.sun_ring && s.can(Command::SunRing));
+        assert!(!s.layers.sun_ring && s.can(Command::Layer(Layer::SunRing)));
         s.layers.sun_ring = true;
         assert_eq!(marked(&s), plain + 1);
         s.layers.sun = false;
-        assert!(!s.can(Command::SunRing) && s.is_on(Command::SunRing) == Some(false));
+        assert!(!s.can(Command::Layer(Layer::SunRing)) && s.is_on(Command::Layer(Layer::SunRing)) == Some(false));
     }
 
     fn lines(set: fn(&mut State)) -> Vec<(&'static str, String)> {

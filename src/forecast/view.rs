@@ -727,6 +727,7 @@ pub fn along_steps(steps: &[Step], ms: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layers::Layer;
     use crate::command::Command;
     use crate::forecast::grid::Grid;
     use rune::{Key, KeyEvent, Tx};
@@ -964,7 +965,7 @@ mod tests {
         let field = s.forecast.field();
         press(&mut s, Key::Text("q".into()));
         assert_ne!(s.forecast.field(), field);
-        for live in [Command::Cells, Command::Satellite, Command::Stations, Command::HigherTilt, Command::NextRadar] {
+        for live in [Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::HigherTilt, Command::NextRadar] {
             assert!(!s.can(live), "{live:?} is of now");
         }
         s.run(Command::HigherTilt, &mut Tx::default());

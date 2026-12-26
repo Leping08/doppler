@@ -57,6 +57,7 @@ Window behaviour, cursors, location and frame rates need a real Mac: run `tools/
 - Use a small enum where a boolean would need explaining: `Link::Offline`, `Show::Paused`.
 - Each thing has one home. Feeds wait and retry through `recovery::Connection`, `files::replace` saves files,
   `ui/card.rs` makes the map's cards, and `units.rs` writes times and measurements.
+- A new layer starts as a variant of `Layer` in `layers.rs`. The compiler and the tests then ask for everything else it needs.
 - Share code once a second place needs it, not before, and without managers, macros or new crates.
 - A test is named as the sentence it proves: `tries_space_out_but_never_by_more_than_half_a_minute`.
 

@@ -163,13 +163,6 @@ impl Stations {
     }
 }
 
-impl State {
-    pub fn toggle_stations(&mut self) {
-        self.layers.stations = !self.layers.stations;
-        self.tend_stations();
-    }
-}
-
 enum Update {
     Readings(Vec<Reading>),
     /// The file hasn't changed.
@@ -453,6 +446,7 @@ fn in_words(code: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layers::Layer;
     use std::io::Write;
 
     /// Nine rows of the real file from 15:00 UTC on 26 December 2026.
@@ -678,14 +672,14 @@ mod tests {
         let (tx, asks) = mpsc::channel();
         s.stations.feed = Some(tx);
         s.layers.stations = false;
-        s.toggle_stations();
+        s.toggle_layer(Layer::Stations);
         assert_eq!(asks.try_recv(), Ok(Show::On));
         s.keep_up(false);
         s.count_hidden(now_ms() + 6 * MINUTE_MS);
         assert_eq!(asks.try_recv(), Ok(Show::Paused));
         s.keep_up(true);
         assert_eq!(asks.try_recv(), Ok(Show::On));
-        s.toggle_stations();
+        s.toggle_layer(Layer::Stations);
         assert_eq!(asks.try_recv(), Ok(Show::Off));
         assert!(asks.try_recv().is_err());
     }

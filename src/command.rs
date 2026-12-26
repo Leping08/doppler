@@ -4,6 +4,7 @@ use rune::Tx;
 
 use crate::State;
 use crate::forecast::MODELS;
+use crate::layers::Layer;
 use crate::palette::Product;
 use crate::rainfall::Period;
 use crate::recovery::now_ms;
@@ -16,7 +17,6 @@ pub enum Command {
     Forecast,
     NextModel,
     NextField,
-    Values,
     Play,
     StepBack,
     StepForward,
@@ -25,15 +25,9 @@ pub enum Command {
     Dealias,
     Smooth,
     Compare,
-    Cells,
-    Satellite,
+    Layer(Layer),
     Clouds(Kind),
     NextClouds,
-    Stations,
-    Sun,
-    SunCard,
-    SunRing,
-    Names,
     Measure,
     Rotation,
     Section,
@@ -68,7 +62,7 @@ impl Command {
         Command::Forecast,
         Command::NextModel,
         Command::NextField,
-        Command::Values,
+        Command::Layer(Layer::Values),
         Command::Play,
         Command::StepBack,
         Command::StepForward,
@@ -77,19 +71,19 @@ impl Command {
         Command::Dealias,
         Command::Smooth,
         Command::Compare,
-        Command::Cells,
-        Command::Satellite,
+        Command::Layer(Layer::Cells),
+        Command::Layer(Layer::Satellite),
         Command::Clouds(Kind::Infrared),
         Command::Clouds(Kind::WaterVapor),
         Command::Clouds(Kind::StormTops),
         Command::Clouds(Kind::TrueColor),
         Command::Clouds(Kind::Visible),
         Command::NextClouds,
-        Command::Stations,
-        Command::Sun,
-        Command::SunCard,
-        Command::SunRing,
-        Command::Names,
+        Command::Layer(Layer::Stations),
+        Command::Layer(Layer::Sun),
+        Command::Layer(Layer::SunCard),
+        Command::Layer(Layer::SunRing),
+        Command::Layer(Layer::Names),
         Command::Measure,
         Command::Rotation,
         Command::Section,
@@ -116,7 +110,6 @@ impl Command {
             Command::Forecast => "Forecast",
             Command::NextModel => "Next forecast model",
             Command::NextField => "Next forecast field",
-            Command::Values => "Values on the map",
             Command::Play => "Play",
             Command::StepBack => "Step back",
             Command::StepForward => "Step forward",
@@ -125,15 +118,9 @@ impl Command {
             Command::Dealias => "Dealias velocities",
             Command::Smooth => "Smooth radar bins",
             Command::Compare => "Side by side",
-            Command::Cells => "Storm cells",
-            Command::Satellite => "Satellite clouds",
+            Command::Layer(layer) => layer.name(),
             Command::Clouds(kind) => kind.name(),
             Command::NextClouds => "Next cloud picture",
-            Command::Stations => "Weather stations",
-            Command::Sun => "Sunrise and sunset",
-            Command::SunCard => "Sun times card",
-            Command::SunRing => "Sun direction ring",
-            Command::Names => "Road and county names",
             Command::Measure => "Measure a distance",
             Command::Rotation => "Measure rotation",
             Command::Section => "Cross-section",
@@ -169,17 +156,12 @@ impl Command {
             Command::Forecast => "f",
             Command::NextModel => "k",
             Command::NextField => "q",
-            Command::Values => "z",
             Command::Play => " ",
             Command::Dealias => "d",
             Command::Smooth => "s",
             Command::Compare => "v",
-            Command::Cells => "c",
-            Command::Satellite => "i",
+            Command::Layer(layer) => return layer.key(),
             Command::NextClouds => "e",
-            Command::Stations => "o",
-            Command::Sun => "u",
-            Command::Names => "h",
             Command::Measure => "m",
             Command::Rotation => "r",
             Command::Section => "x",
@@ -199,7 +181,6 @@ impl Command {
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
             // `NextClouds` goes through these.
             Command::Clouds(_) => return None,
-            Command::SunCard | Command::SunRing => return None,
         })
     }
 
@@ -220,7 +201,6 @@ impl State {
             Command::Forecast => self.toggle_forecast(),
             Command::NextModel => self.next_model(),
             Command::NextField => self.next_field(),
-            Command::Values => self.layers.values = !self.layers.values,
             Command::Play if self.forecast.on => self.play_forecast(),
             Command::StepBack if self.forecast.on => self.step_forecast(-1),
             Command::StepForward if self.forecast.on => self.step_forecast(1),
@@ -232,15 +212,9 @@ impl State {
             Command::Dealias => self.unfold = !self.unfold,
             Command::Smooth => self.smooth = !self.smooth,
             Command::Compare => self.toggle_compare(),
-            Command::Cells => self.toggle_cells(),
-            Command::Satellite => self.toggle_satellite(),
+            Command::Layer(layer) => self.toggle_layer(layer),
             Command::Clouds(kind) => self.show_clouds(kind),
             Command::NextClouds => self.next_clouds(),
-            Command::Stations => self.toggle_stations(),
-            Command::Sun => self.layers.sun = !self.layers.sun,
-            Command::SunCard => self.layers.sun_card = !self.layers.sun_card,
-            Command::SunRing => self.layers.sun_ring = !self.layers.sun_ring,
-            Command::Names => self.layers.names = !self.layers.names,
             Command::Measure => self.toggle_measure(),
             Command::Rotation => self.toggle_rotation(),
             Command::Section => {
@@ -270,19 +244,12 @@ impl State {
             Command::Show(product) => !self.radar_hidden() && self.shown_product() == product,
             Command::Rainfall(period) => self.rainfall.shown == Some(period),
             Command::Forecast => self.forecast.on,
-            Command::Values => self.layers.values,
             Command::Play => self.is_playing() || self.forecast.is_playing(),
             Command::Dealias => self.unfold,
             Command::Smooth => self.smooth,
             Command::Compare => self.is_split(),
-            Command::Cells => self.layers.cells,
-            Command::Satellite => self.layers.satellite,
+            Command::Layer(layer) => self.is_layer_on(layer),
             Command::Clouds(kind) => self.layers.satellite && self.layers.clouds == kind,
-            Command::Stations => self.layers.stations,
-            Command::Sun => self.layers.sun,
-            Command::SunCard => self.layers.sun && self.layers.sun_card,
-            Command::SunRing => self.layers.sun && self.layers.sun_ring,
-            Command::Names => self.layers.names,
             Command::Measure => self.measure.is_some(),
             Command::Rotation => self.metering().is_some(),
             Command::Section => self.sectioning().is_some(),
@@ -299,9 +266,9 @@ impl State {
     pub fn can(&self, command: Command) -> bool {
         match command {
             Command::NextModel => self.forecast.on && MODELS.len() > 1,
-            Command::NextField | Command::Values => self.forecast.on,
+            Command::NextField => self.forecast.on,
             // These are of now, or of the past.
-            Command::Cells | Command::Satellite | Command::Clouds(_) | Command::NextClouds | Command::Stations if self.forecast.on => false,
+            Command::Clouds(_) | Command::NextClouds if self.forecast.on => false,
             Command::Play | Command::StepBack | Command::StepForward if self.forecast.on => self.forecast.steps(now_ms()).len() > 1,
             // The radar and its loop are out of sight.
             Command::Play | Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::NextRadar | Command::PreviousRadar
@@ -311,10 +278,7 @@ impl State {
             Command::Play => self.is_playing() || self.times().len() > 1,
             Command::StepBack | Command::StepForward => self.times().len() > 1,
             Command::NextRadar | Command::PreviousRadar => !self.national,
-            // They're of one radar, but can be turned off anywhere.
-            Command::Cells => !self.national || self.layers.cells,
-            // They add to what the sun's layer shows.
-            Command::SunCard | Command::SunRing => self.layers.sun,
+            Command::Layer(layer) => self.can_toggle_layer(layer),
             // The national picture has no heights.
             Command::Section => !self.national,
             // From the national picture this goes to a radar that has it.
@@ -339,6 +303,9 @@ mod tests {
         }
         for product in Product::ALL {
             assert!(Command::ALL.contains(&Command::Show(product)));
+        }
+        for layer in Layer::ALL {
+            assert!(Command::ALL.contains(&Command::Layer(layer)));
         }
         assert_eq!(Command::for_key("+"), Some(Command::ZoomIn));
         assert_eq!(Command::for_key("j"), None);

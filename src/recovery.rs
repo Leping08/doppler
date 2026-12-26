@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use rune::{NetworkKind, NetworkStatus, PowerEvent, Tx};
 
 use crate::feed::Want;
+use crate::layers::Layer;
 use crate::mosaic::Show;
 use crate::net::Client;
 use crate::palette::Moment;
@@ -245,10 +246,8 @@ impl State {
         if !self.machine.resting {
             self.tell_radar(Want::Newest);
             self.tell_national(Show::Again);
-            self.retry_satellite();
+            Layer::ALL.into_iter().for_each(|layer| self.retry_layer(layer));
             self.tiles.again();
-            self.stations.tell(Show::Again);
-            self.retry_cells();
             self.rainfall.tell(rainfall::Ask::Again);
             if let Some(feed) = &self.forecast.feed {
                 feed.again();

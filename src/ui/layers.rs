@@ -1,10 +1,19 @@
 //! The panel that chooses the map and turns its layers and tools on and off.
 
 use super::*;
+use crate::layers::Layer;
 use crate::theme::Appearance;
 
-const LAYERS: [Command; 7] = [Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunCard, Command::SunRing, Command::Names];
-const FORECAST: [Command; 2] = [Command::Forecast, Command::Values];
+const LAYERS: [Command; 7] = [
+    Command::Layer(Layer::Cells),
+    Command::Layer(Layer::Satellite),
+    Command::Layer(Layer::Stations),
+    Command::Layer(Layer::Sun),
+    Command::Layer(Layer::SunCard),
+    Command::Layer(Layer::SunRing),
+    Command::Layer(Layer::Names),
+];
+const FORECAST: [Command; 2] = [Command::Forecast, Command::Layer(Layer::Values)];
 const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
 const VIEWS: [Command; 2] = [Command::Compare, Command::Section];
 
@@ -16,9 +25,9 @@ pub fn button(s: &State) -> El {
 
 pub fn panel(s: &State, cx: &Cx<State>) -> El {
     let t = s.theme;
+    // What adds to something else is only listed with that.
     let applies = |c: &&Command| match c {
-        Command::SunCard | Command::SunRing => s.layers.sun,
-        Command::Values => s.forecast.on,
+        Command::Layer(layer @ (Layer::SunCard | Layer::SunRing | Layer::Values)) => s.can_toggle_layer(*layer),
         _ => true,
     };
     let rows = |commands: &[Command]| commands.iter().filter(applies).fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
@@ -66,4 +75,17 @@ pub fn command_row(s: &State, command: Command) -> El {
         // Nothing here is ever off for another reason. A section would bring the radar back.
         .child(text(if can { key } else if s.forecast.on && command != Command::Section { "Live only".to_owned() } else { "Zoom in to use".to_owned() }).font(SMALL).color(t.soft()))
         .child(toggle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_layer_has_its_place_in_the_panel() {
+        for layer in Layer::ALL {
+            let places = LAYERS.iter().chain(&FORECAST).filter(|c| **c == Command::Layer(layer)).count();
+            assert_eq!(places, 1, "{layer:?}");
+        }
+    }
 }

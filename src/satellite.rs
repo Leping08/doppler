@@ -407,11 +407,6 @@ fn needed(scans: &[i64], listed: &[i64], most: usize) -> Vec<i64> {
 }
 
 impl State {
-    pub fn toggle_satellite(&mut self) {
-        self.layers.satellite = !self.layers.satellite;
-        self.steer_satellite();
-    }
-
     /// Shows a kind of picture, turning the clouds on.
     pub fn show_clouds(&mut self, kind: Kind) {
         (self.layers.satellite, self.layers.clouds) = (true, kind);
@@ -1093,7 +1088,7 @@ mod tests {
         s.show_example(scan, norman());
         s.product = crate::Product::Velocity;
         assert_eq!(s.shown_ms(), Some(100 * MINUTE));
-        s.toggle_satellite();
+        s.toggle_layer(crate::layers::Layer::Satellite);
         s
     }
 
@@ -1129,7 +1124,7 @@ mod tests {
     #[test]
     fn the_next_kind_comes_round_and_turns_the_layer_on() {
         let mut s = watching();
-        s.toggle_satellite();
+        s.toggle_layer(crate::layers::Layer::Satellite);
         s.next_clouds();
         assert_eq!((s.layers.satellite, s.layers.clouds), (true, Kind::Infrared), "the last one comes back first");
         for kind in [Kind::WaterVapor, Kind::StormTops, Kind::TrueColor, Kind::Visible, Kind::Infrared] {
@@ -1153,7 +1148,7 @@ mod tests {
         s.on_network(NetworkStatus::online_with(NetworkKind::Wifi), &mut Tx::default());
         s.steer_satellite();
         assert!(wanted(&s).is_some());
-        s.toggle_satellite();
+        s.toggle_layer(crate::layers::Layer::Satellite);
         assert_eq!((&s.satellite.asked, s.satellite_status()), (&Ask::Off, None));
         s.hear_satellite(Update::Pictures(vec![picture(100, &plan(norman()))], None));
         assert!(s.satellite.pictures.is_empty(), "one on its way when the layer went off");
@@ -1249,7 +1244,7 @@ mod tests {
         assert!(wanted(&s).unwrap().plan.is_of_a_storm());
         s.hear_satellite(Update::Boxes(Vec::new()));
         assert!(!wanted(&s).unwrap().plan.is_of_a_storm());
-        s.toggle_satellite();
+        s.toggle_layer(crate::layers::Layer::Satellite);
         assert_eq!(s.satellite.boxes, None, "they're looked for again next time");
     }
 

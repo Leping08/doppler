@@ -6,6 +6,7 @@ use rune::{AppHandle, MenuItem, Shortcut, Tx};
 
 use crate::State;
 use crate::command::Command;
+use crate::layers::Layer;
 use crate::palette::Product;
 use crate::rainfall::Period;
 use crate::satellite::kind::Kind;
@@ -14,7 +15,7 @@ use crate::satellite::kind::Kind;
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
-        &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunCard, Command::SunRing, Command::Names],
+        &[Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::Layer(Layer::Sun), Command::Layer(Layer::SunCard), Command::Layer(Layer::SunRing), Command::Layer(Layer::Names)],
         &[
             Command::Clouds(Kind::Infrared),
             Command::Clouds(Kind::WaterVapor),
@@ -24,7 +25,7 @@ const MENUS: &[(&str, &[&[Command]])] = &[
             Command::NextClouds,
         ],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
-        &[Command::Forecast, Command::NextModel, Command::NextField, Command::Values],
+        &[Command::Forecast, Command::NextModel, Command::NextField, Command::Layer(Layer::Values)],
         &[Command::Compare],
         &[Command::NextMap, Command::Theme],
         &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],
@@ -193,7 +194,7 @@ mod tests {
         for &command in Command::ALL {
             assert!(listed.contains(&command), "{command:?} is in no menu");
             // Kinds of cloud picture share one that goes through them, and the sun's extras are seldom wanted.
-            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::SunCard | Command::SunRing), "{command:?} shows no key");
+            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::Layer(Layer::SunCard | Layer::SunRing)), "{command:?} shows no key");
         }
         assert_eq!(shortcut(Command::PreviousRadar).unwrap().to_string(), "shift+b");
         assert_eq!(shortcut(Command::Play).unwrap().to_string(), "space");

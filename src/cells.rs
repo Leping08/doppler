@@ -140,12 +140,6 @@ pub enum Showing<'a> {
 }
 
 impl State {
-    pub fn toggle_cells(&mut self) {
-        self.layers.cells = !self.layers.cells;
-        self.cells.selected = None;
-        self.follow_cells(false);
-    }
-
     /// Has the feed follow the radar on show while the layer is on, unless it should rest.
     pub fn follow_cells(&mut self, resting: bool) {
         let wanted = (self.layers.cells && !self.national && !resting).then_some(self.site);
@@ -431,6 +425,7 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layers::Layer;
     use crate::{Camera, Motion, geo};
     use std::sync::Mutex;
 
@@ -541,7 +536,7 @@ mod tests {
         s.cells.selected = Some("R4".into());
         assert!(!matches!(s.storm_motion(), Some(Motion::Cell(_))));
         s.cells.selected = Some("J4".into());
-        s.toggle_cells();
+        s.toggle_layer(Layer::Cells);
         assert!(s.selected_cell().is_none() && !matches!(s.storm_motion(), Some(Motion::Cell(_))));
     }
 
@@ -574,7 +569,7 @@ mod tests {
         assert!(s.selected_cell().is_none());
         // Its note over the country can always be turned off.
         s.national = true;
-        assert!(s.can(crate::command::Command::Cells));
+        assert!(s.can(crate::command::Command::Layer(Layer::Cells)));
     }
 
     #[test]

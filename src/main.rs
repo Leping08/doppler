@@ -56,7 +56,7 @@ use alerts::Warning;
 use command::Command;
 use compare::Side;
 use geo::{Camera, Flight, Point, SITES, Site};
-use layers::Layers;
+use layers::{Layer, Layers};
 use location::Locator;
 use mosaic::Mosaic;
 use notify::{Notifier, Permission, Told};
@@ -1483,9 +1483,7 @@ fn start_feeds(app: AppHandle<State>) {
             s.hear_zones(&at, found);
         })
     });
-    cells::start(&app);
-    satellite::start(&app);
-    stations::start(&app);
+    Layer::ALL.into_iter().for_each(|layer| layer.start(&app));
     rainfall::start(&app);
     forecast::feed::start(&app);
     tiles::start(&app);
@@ -1534,9 +1532,7 @@ fn main() {
             !s.online()
                 || s.warnings_link == Link::Live
                     && (!s.national || !s.mosaics.is_empty())
-                    && s.satellite_settled()
-                    && (!s.layers.stations || s.stations.settled())
-                    && s.cells_settled()
+                    && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()
                     && s.forecast_settled()
                     && s.tiles_settled()

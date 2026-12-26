@@ -1,9 +1,64 @@
 //! What the map shows besides the radar and warnings.
 
+use rune::AppHandle;
 use serde::{Deserialize, Serialize};
 
-use crate::State;
+use crate::mosaic::Show;
 use crate::satellite::kind::Kind;
+use crate::{State, cells, satellite, stations};
+
+/// Something to turn on over the map. A new one starts here: every `match` in this file covers them all, so the compiler
+/// asks for the rest, and tests ask for its place in the menus and the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Cells,
+    Satellite,
+    Stations,
+    Sun,
+    SunCard,
+    SunRing,
+    Names,
+    Values,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 8] = [Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Cells => "Storm cells",
+            Layer::Satellite => "Satellite clouds",
+            Layer::Stations => "Weather stations",
+            Layer::Sun => "Sunrise and sunset",
+            Layer::SunCard => "Sun times card",
+            Layer::SunRing => "Sun direction ring",
+            Layer::Names => "Road and county names",
+            Layer::Values => "Values on the map",
+        }
+    }
+
+    pub fn key(self) -> Option<&'static str> {
+        match self {
+            Layer::Cells => Some("c"),
+            Layer::Satellite => Some("i"),
+            Layer::Stations => Some("o"),
+            Layer::Sun => Some("u"),
+            Layer::Names => Some("h"),
+            Layer::Values => Some("z"),
+            Layer::SunCard | Layer::SunRing => None,
+        }
+    }
+
+    /// Starts its feed, if it has one of its own.
+    pub fn start(self, app: &AppHandle<State>) {
+        match self {
+            Layer::Cells => cells::start(app),
+            Layer::Satellite => satellite::start(app),
+            Layer::Stations => stations::start(app),
+            Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,7 +86,79 @@ impl Default for Layers {
     }
 }
 
+impl Layers {
+    fn switch(&mut self, layer: Layer) -> &mut bool {
+        match layer {
+            Layer::Cells => &mut self.cells,
+            Layer::Satellite => &mut self.satellite,
+            Layer::Stations => &mut self.stations,
+            Layer::Sun => &mut self.sun,
+            Layer::SunCard => &mut self.sun_card,
+            Layer::SunRing => &mut self.sun_ring,
+            Layer::Names => &mut self.names,
+            Layer::Values => &mut self.values,
+        }
+    }
+
+    fn has(mut self, layer: Layer) -> bool {
+        *self.switch(layer)
+    }
+}
+
 impl State {
+    pub fn toggle_layer(&mut self, layer: Layer) {
+        let on = self.layers.switch(layer);
+        *on = !*on;
+        match layer {
+            Layer::Cells => {
+                self.cells.selected = None;
+                self.follow_cells(false);
+            }
+            Layer::Satellite => self.steer_satellite(),
+            Layer::Stations => self.tend_stations(),
+            Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
+        }
+    }
+
+    pub fn is_layer_on(&self, layer: Layer) -> bool {
+        match layer {
+            Layer::SunCard | Layer::SunRing => self.layers.sun && self.layers.has(layer),
+            Layer::Cells | Layer::Satellite | Layer::Stations | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
+        }
+    }
+
+    pub fn can_toggle_layer(&self, layer: Layer) -> bool {
+        match layer {
+            // These are of now, or of the past. Cells are of one radar too, but can be turned off anywhere.
+            Layer::Cells => !self.forecast.on && (!self.national || self.layers.cells),
+            Layer::Satellite | Layer::Stations => !self.forecast.on,
+            // They add to what the sun's layer shows.
+            Layer::SunCard | Layer::SunRing => self.layers.sun,
+            Layer::Values => self.forecast.on,
+            Layer::Sun | Layer::Names => true,
+        }
+    }
+
+    /// Has its feed try now, after time or the network was lost.
+    pub fn retry_layer(&mut self, layer: Layer) {
+        match layer {
+            Layer::Cells => self.retry_cells(),
+            Layer::Satellite => self.retry_satellite(),
+            Layer::Stations => self.stations.tell(Show::Again),
+            Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
+        }
+    }
+
+    /// There's nothing more of it to wait for, for a snapshot.
+    pub fn is_layer_settled(&self, layer: Layer) -> bool {
+        match layer {
+            Layer::Cells => self.cells_settled(),
+            Layer::Satellite => self.satellite_settled(),
+            Layer::Stations => !self.layers.stations || self.stations.settled(),
+            Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => true,
+        }
+    }
+
     pub fn toggle_layers(&mut self) {
         (self.picker, self.editing, self.places_open) = (None, None, false);
         self.layers_open = !self.layers_open;
