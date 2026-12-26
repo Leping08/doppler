@@ -1,5 +1,5 @@
-//! The sun at a place: a card with its times, names for the line on the map where it's rising or setting,
-//! and, if asked for, a dial around the place with its bearings.
+//! The sun on the map: names for the line where it's rising or setting and, if asked for, a card with its
+//! times at a place and a dial around that place with its bearings.
 
 use super::*;
 use crate::sun::{Clock, Day, HORIZON, Look, Spot, Sun};
@@ -83,7 +83,7 @@ fn card_h(told: &Told) -> f32 {
     HEAD_H + told.rows.len() as f32 * ROW_H + 2.0 * PAD - 4.0
 }
 
-/// The card's left and top, while there's room: it gives way to the radars' card, and to panels it
+/// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
 /// would otherwise lie over.
 fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
     let left = match (s.layers_open, s.places_open) {
@@ -94,7 +94,7 @@ fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
     let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
     let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
     let right = s.window[0] - MARGIN - if s.list_open { PANEL_W + 8.0 } else { 0.0 };
-    (left + W + beside <= right && s.nearby_card().is_none()).then(|| [left, above_dock(s, height + notes_h(s))])
+    (s.layers.sun_card && left + W + beside <= right && s.nearby_card().is_none()).then(|| [left, above_dock(s, height + notes_h(s))])
 }
 
 /// The card's right edge while it's up, for what goes beside it.
@@ -241,10 +241,10 @@ fn panels(s: &State, card: Option<[f32; 4]>) -> Vec<[f32; 4]> {
 
 // ---- states for headless snapshots
 
-/// The sun over a saved place at a set time, in a view so many metres from middle to edge.
+/// The sun and its card over a saved place at a set time, in a view so many metres from middle to edge.
 fn stage(s: &mut State, utc: &str, name: &str, (lat, lon): (f64, f64), zone: Option<&str>, radius_m: f64) {
     let at = geo::Point::from_lat_lon(lat, lon);
-    (s.layers.sun, s.size) = (true, [1280.0, 820.0]);
+    (s.layers.sun, s.layers.sun_card, s.size) = (true, true, [1280.0, 820.0]);
     s.sun.staged_ms = utc.parse().ok().map(jiff::Timestamp::as_millisecond);
     s.site = geo::nearest_site(at);
     s.camera = geo::Camera::around(at, radius_m, s.size);
@@ -259,6 +259,12 @@ const OKLAHOMA_CITY: (f64, f64) = (35.4676, -97.5164);
 /// Just before sunset on a winter's day.
 pub fn scene(s: &mut State) {
     stage(s, "2026-12-21T23:14:00Z", "Home", OKLAHOMA_CITY, Some("America/Chicago"), 190_000.0);
+}
+
+/// As the layer is when it's first turned on.
+pub fn scene_plain(s: &mut State) {
+    scene(s);
+    (s.layers.sun_card, s.layers_open) = (false, true);
 }
 
 /// With the ring, which is off until it's asked for.
@@ -313,6 +319,18 @@ mod tests {
     fn heights_and_light_are_put_into_words() {
         assert_eq!([24.4, 0.3, -0.4, -12.2].map(height), ["24\u{b0} high", "On the horizon", "On the horizon", "12\u{b0} below horizon"]);
         assert_eq!([24.4, -0.5, -0.9, -6.1].map(light), ["Day", "Day", "Twilight", "Night"]);
+    }
+
+    #[test]
+    fn the_card_shows_only_when_asked_for() {
+        let mut s = State::new();
+        assert!(!s.layers.sun_card && !s.can(Command::SunCard));
+        scene(&mut s);
+        (s.window, s.lead) = (s.size, 90.0);
+        assert!(card(&s).is_some() && right(&s).is_some());
+        s.layers.sun_card = false;
+        assert!(card(&s).is_none() && right(&s).is_none(), "nothing makes room for it");
+        assert!(s.sun().is_some() && s.can(Command::SunCard));
     }
 
     #[test]

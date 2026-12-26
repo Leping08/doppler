@@ -260,7 +260,8 @@ impl State {
         if rune::is_headless() || !still || !self.online() {
             return;
         }
-        let Some(spot) = self.sun_spot() else { return };
+        // The line and the night don't need it.
+        let Some(spot) = self.sun_spot().filter(|_| self.layers.sun_card || self.layers.sun_ring) else { return };
         let key = if spot.middle { rough(spot.at) } else { zones::coordinates(spot.at) };
         let known = |z: &(String, Point, _)| z.0 == key || spot.middle && geo::distance_bearing(z.1, spot.at).0 < NEAR_M;
         if self.sun.zones.iter().any(known) {

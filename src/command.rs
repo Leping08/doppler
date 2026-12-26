@@ -25,6 +25,7 @@ pub enum Command {
     NextClouds,
     Stations,
     Sun,
+    SunCard,
     SunRing,
     Names,
     Measure,
@@ -74,6 +75,7 @@ impl Command {
         Command::NextClouds,
         Command::Stations,
         Command::Sun,
+        Command::SunCard,
         Command::SunRing,
         Command::Names,
         Command::Measure,
@@ -113,6 +115,7 @@ impl Command {
             Command::NextClouds => "Next cloud picture",
             Command::Stations => "Weather stations",
             Command::Sun => "Sunrise and sunset",
+            Command::SunCard => "Sun times card",
             Command::SunRing => "Sun direction ring",
             Command::Names => "Road and county names",
             Command::Measure => "Measure a distance",
@@ -176,7 +179,7 @@ impl Command {
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
             // `NextClouds` goes through these.
             Command::Clouds(_) => return None,
-            Command::SunRing => return None,
+            Command::SunCard | Command::SunRing => return None,
         })
     }
 
@@ -208,6 +211,7 @@ impl State {
             Command::NextClouds => self.next_clouds(),
             Command::Stations => self.toggle_stations(),
             Command::Sun => self.layers.sun = !self.layers.sun,
+            Command::SunCard => self.layers.sun_card = !self.layers.sun_card,
             Command::SunRing => self.layers.sun_ring = !self.layers.sun_ring,
             Command::Names => self.layers.names = !self.layers.names,
             Command::Measure => self.toggle_measure(),
@@ -247,6 +251,7 @@ impl State {
             Command::Clouds(kind) => self.layers.satellite && self.layers.clouds == kind,
             Command::Stations => self.layers.stations,
             Command::Sun => self.layers.sun,
+            Command::SunCard => self.layers.sun && self.layers.sun_card,
             Command::SunRing => self.layers.sun && self.layers.sun_ring,
             Command::Names => self.layers.names,
             Command::Measure => self.measure.is_some(),
@@ -274,8 +279,8 @@ impl State {
             Command::NextRadar | Command::PreviousRadar => !self.national,
             // They're of one radar, but can be turned off anywhere.
             Command::Cells => !self.national || self.layers.cells,
-            // It goes with the sun's card.
-            Command::SunRing => self.layers.sun,
+            // They add to what the sun's layer shows.
+            Command::SunCard | Command::SunRing => self.layers.sun,
             // The national picture has no heights.
             Command::Section => !self.national,
             // From the national picture this goes to a radar that has it.

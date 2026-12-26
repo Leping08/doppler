@@ -1277,6 +1277,7 @@ pub const SCENES: &[Scene] = &[
         sun::scene(s);
         s.theme = Theme::Light;
     }),
+    ("sun-plain", sun::scene_plain),
     ("sun-ring", sun::scene_ring),
     ("sun-national", sun::scene_national),
     ("sun-national-light", |s| {
