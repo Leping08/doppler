@@ -417,8 +417,8 @@ mod tests {
     #[test]
     fn a_clicked_alert_still_opens_its_warning() {
         let mut s = State::opened(Kept { saved: changed(), changing: None, unreadable: false, failed: false });
-        s.warnings = std::sync::Arc::new(crate::alerts::examples());
-        let key = s.warnings.iter().find(|w| w.center().is_some()).unwrap().key.clone();
+        s.warnings.list = std::sync::Arc::new(crate::alerts::examples());
+        let key = s.warnings.list.iter().find(|w| w.center().is_some()).unwrap().key.clone();
         s.clicked = Some(key.clone());
         s.on_resize([0.0, 0.0, 1280.0, 820.0]);
         assert!(s.selected == Some(key) && s.moving.flight.is_some());

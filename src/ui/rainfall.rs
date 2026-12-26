@@ -160,7 +160,7 @@ pub fn scene(s: &mut State, source: Source, hours_ago: i64) {
     let end = (crate::recovery::now_ms() / HOUR - hours_ago) * HOUR;
     let camera = geo::Camera::around(s.site.at, 210_000.0, [1280.0, 820.0]);
     s.show_example_rainfall(example(Period::ThreeDays, source, s.site.at, end), camera);
-    (s.warnings, s.warnings_link) = (std::sync::Arc::new(crate::alerts::examples()), Link::Live);
+    (s.warnings.list, s.warnings.link) = (std::sync::Arc::new(crate::alerts::examples()), Link::Live);
     s.pointer = Some([640.0, 330.0]);
 }
 

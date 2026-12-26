@@ -2,7 +2,7 @@
 //! and hasn't been checked.
 
 use crate::Link;
-use crate::alerts::{Kind, Warning};
+use crate::alerts::{Kind, Warning, Warnings};
 use crate::places::Place;
 
 /// The list's parts. Each alert is in one of them, most urgent first.
@@ -40,17 +40,17 @@ pub fn counts<'a>(warnings: impl IntoIterator<Item = &'a Warning>) -> Vec<(Kind,
 }
 
 /// The button's counts, and the words after them. More than two counts leave no room for words in a
-/// narrow window, so a list that can't be trusted then gives a total instead. `fetched` says whether
-/// there has been a list yet, and `incomplete` that some alerts in it couldn't be read. `ahead` says that the map
+/// narrow window, so a list that can't be trusted then gives a total instead. `ahead` says that the map
 /// shows a time to come, which the alerts know nothing of.
-pub fn button(link: Link, fetched: bool, incomplete: bool, warnings: &[Warning], ahead: bool) -> (Vec<(Kind, usize)>, String) {
-    let counts = counts(warnings);
+pub fn button(warnings: &Warnings, ahead: bool) -> (Vec<(Kind, usize)>, String) {
+    let (list, incomplete) = (&*warnings.list, warnings.incomplete);
+    let counts = counts(list);
     let crowded = counts.len() > 2;
     let total = || counts.iter().map(|c| c.1).sum::<usize>();
-    let words = match (link, warnings.is_empty()) {
+    let words = match (warnings.link, list.is_empty()) {
         (Link::Live, true) if ahead && !incomplete => "No warnings now",
         (Link::Live, false) if ahead && !incomplete => "now",
-        (Link::Connecting, _) if !fetched => "Loading warnings",
+        (Link::Connecting, _) if warnings.heard_ms.is_none() => "Loading warnings",
         (Link::Connecting, false) if crowded => return (Vec::new(), format!("Updating {} alerts", total())),
         (Link::Connecting, _) => "Updating",
         (Link::Offline, true) => "Warnings unavailable",
@@ -61,18 +61,19 @@ pub fn button(link: Link, fetched: bool, incomplete: bool, warnings: &[Warning],
         (Link::Live, false) if incomplete => "Incomplete",
         (Link::Live, true) => "No warnings",
         (Link::Live, false) if crowded => "",
-        (Link::Live, false) if warnings.iter().all(|w| w.kind.is_watch()) => if total() == 1 { "Watch" } else { "Watches" },
+        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) => if total() == 1 { "Watch" } else { "Watches" },
         (Link::Live, false) if total() == 1 => "Warning",
         (Link::Live, false) => "Warnings",
     };
     (counts, words.to_owned())
 }
 
-pub fn button_spoken(link: Link, fetched: bool, incomplete: bool, warnings: &[Warning], ahead: bool) -> String {
-    let status = match (link, warnings.is_empty()) {
+pub fn button_spoken(warnings: &Warnings, ahead: bool) -> String {
+    let (list, incomplete) = (&*warnings.list, warnings.incomplete);
+    let status = match (warnings.link, list.is_empty()) {
         (Link::Live, true) if ahead && !incomplete => "No warnings or watches now",
         (Link::Live, false) if ahead && !incomplete => "Warnings and watches in effect now",
-        (Link::Connecting, _) if !fetched => "Loading warnings and watches",
+        (Link::Connecting, _) if warnings.heard_ms.is_none() => "Loading warnings and watches",
         (Link::Connecting, _) => "Updating warnings and watches",
         (Link::Offline, true) => "Warnings and watches unavailable",
         (Link::Offline, false) => "Warnings and watches not updating",
@@ -80,7 +81,7 @@ pub fn button_spoken(link: Link, fetched: bool, incomplete: bool, warnings: &[Wa
         (Link::Live, true) => "No warnings or watches",
         (Link::Live, false) => "Warnings and watches",
     };
-    let counts: Vec<String> = counts(warnings).into_iter().map(|(kind, n)| format!("{n} {}{}", kind.name(), if n == 1 { "" } else { "s" })).collect();
+    let counts: Vec<String> = counts(list).into_iter().map(|(kind, n)| format!("{n} {}{}", kind.name(), if n == 1 { "" } else { "s" })).collect();
     if counts.is_empty() { status.to_owned() } else { format!("{status}: {}", counts.join(", ")) }
 }
 
@@ -147,17 +148,18 @@ mod tests {
     #[test]
     fn the_button_says_what_is_in_force_and_when_that_is_not_known() {
         let all = examples();
-        let button_spoken = |link, fetched, warnings: &[Warning]| super::button_spoken(link, fetched, false, warnings, false);
+        let heard = |link, list: &[Warning]| Warnings { list: list.to_vec().into(), link, heard_ms: Some(0), ..Warnings::default() };
+        let button_spoken = |link, list: &[Warning]| super::button_spoken(&heard(link, list), false);
         let spoken = "1 tornado warning, 1 severe thunderstorm warning, 1 flash flood warning, 1 tornado watch, 1 severe thunderstorm watch";
-        assert_eq!(button_spoken(Link::Live, true, &all), format!("Warnings and watches: {spoken}"));
-        assert_eq!(button_spoken(Link::Offline, true, &all), format!("Warnings and watches not updating: {spoken}"));
-        assert_eq!(button_spoken(Link::Offline, true, &[]), "Warnings and watches unavailable");
-        assert_eq!(button_spoken(Link::Live, true, &[]), "No warnings or watches");
-        assert_eq!(super::button(Link::Live, true, true, &[], true).1, "List incomplete", "not an all-clear");
-        assert_eq!(super::button(Link::Live, true, true, &all, true).1, "5 alerts, incomplete");
+        assert_eq!(button_spoken(Link::Live, &all), format!("Warnings and watches: {spoken}"));
+        assert_eq!(button_spoken(Link::Offline, &all), format!("Warnings and watches not updating: {spoken}"));
+        assert_eq!(button_spoken(Link::Offline, &[]), "Warnings and watches unavailable");
+        assert_eq!(button_spoken(Link::Live, &[]), "No warnings or watches");
+        assert_eq!(button(&Warnings { incomplete: true, ..heard(Link::Live, &[]) }, true).1, "List incomplete", "not an all-clear");
+        assert_eq!(button(&Warnings { incomplete: true, ..heard(Link::Live, &all) }, true).1, "5 alerts, incomplete");
 
         let shown = |link, warnings: &[Warning]| {
-            let (counts, words) = button(link, true, false, warnings, false);
+            let (counts, words) = button(&heard(link, warnings), false);
             (counts.len(), words)
         };
         assert_eq!(shown(Link::Live, &all), (5, String::new()), "five counts leave no room for words");
@@ -170,7 +172,7 @@ mod tests {
         assert_eq!(shown(Link::Live, &all[3..]), (2, "Watches".into()));
 
         // Beside a forecast it must not seem to speak for the hours to come, nor hide that it can't be trusted.
-        let ahead = |link, warnings: &[Warning]| super::button(link, true, false, warnings, true).1;
+        let ahead = |link, warnings: &[Warning]| button(&heard(link, warnings), true).1;
         assert_eq!([ahead(Link::Live, &[]), ahead(Link::Live, &all[..2])], ["No warnings now", "now"]);
         for link in [Link::Offline, Link::Connecting] {
             assert_eq!([ahead(link, &[]), ahead(link, &all)], [shown(link, &[]).1, shown(link, &all).1]);

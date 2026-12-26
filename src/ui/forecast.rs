@@ -583,7 +583,7 @@ fn missing(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
 pub fn map_notes(s: &State) -> Vec<String> {
     let Some(ms) = s.forecast_ms().filter(|_| s.forecast.on) else { return Vec::new() };
     let then = when(ms, &Zoned::now());
-    let warned = s.warnings.iter().any(|w| in_sight(s, w)).then(|| match (s.warnings_link, s.warnings_ms) {
+    let warned = s.warnings.list.iter().any(|w| in_sight(s, w)).then(|| match (s.warnings.link, s.warnings.heard_ms) {
         (Link::Live, _) | (_, None) => format!("Outlined warnings are in effect now, not {then}"),
         (_, Some(checked)) => format!("Outlined warnings are from {}, not {then}", clock(checked)),
     });
@@ -658,16 +658,16 @@ fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
     s.camera = geo::Camera::around(geo::Point::from_lat_lon(39.5, -94.5), 900_000.0, s.size);
     s.put_radar_aside();
     s.show_example_forecast(model, run, leads, pictures);
-    (s.warnings_link, s.warnings_ms) = (Link::Live, Some(now_ms()));
+    (s.warnings.link, s.warnings.heard_ms) = (Link::Live, Some(now_ms()));
     s.pointer = Some([700.0, 390.0]);
 }
 
 pub fn scene_warned(s: &mut State) {
     scenes::stage_storm(s, &[(-28.0, -6.0)]);
     let camera = geo::Camera::around(s.site.at, 260_000.0, s.size);
-    let warnings = s.warnings.clone();
+    let warnings = s.warnings.list.clone();
     scene(s, Field::Radar);
-    (s.camera, s.warnings, s.list_open) = (camera, warnings, true);
+    (s.camera, s.warnings.list, s.list_open) = (camera, warnings, true);
 }
 
 pub fn scene_late(s: &mut State) {

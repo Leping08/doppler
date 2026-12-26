@@ -265,10 +265,10 @@ impl State {
     /// Posts what's new at the saved places. Nothing counts as told while alerts are off, so
     /// turning them on brings any warning still in force.
     pub fn alert_places(&mut self) {
-        if self.warnings_link != Link::Live || !self.permission.is_some_and(Permission::is_allowed) {
+        if self.warnings.link != Link::Live || !self.permission.is_some_and(Permission::is_allowed) {
             return;
         }
-        let (notices, told) = decide(&self.places, &self.warnings, &self.told, &Zoned::now(), self.units);
+        let (notices, told) = decide(&self.places, &self.warnings.list, &self.told, &Zoned::now(), self.units);
         self.told = told;
         if let Some(notifier) = &self.notifier {
             notices.iter().for_each(|n| notifier.post(n));
@@ -284,15 +284,15 @@ impl State {
         // The part of a watch it was about may have joined another, or taken another's key.
         let part = |w: &&Warning| w.whole() == alerts::whole(&key);
         let at_places = |w: &&Warning| self.places.iter().any(|p| w.covers(p));
-        let exact = self.warnings.iter().find(|w| w.key == key);
-        let found = exact.or_else(|| self.warnings.iter().filter(part).find(at_places)).or_else(|| self.warnings.iter().find(part));
+        let exact = self.warnings.list.iter().find(|w| w.key == key);
+        let found = exact.or_else(|| self.warnings.list.iter().filter(part).find(at_places)).or_else(|| self.warnings.list.iter().find(part));
         if let Some(key) = found.map(|w| w.key.clone()) {
             // It's about what's happening now, so nothing may be left hiding the newest radar.
             self.end_tools();
             self.show_radar();
             self.show_newest();
             self.select(&key);
-        } else if self.warnings_link == Link::Live {
+        } else if self.warnings.link == Link::Live {
             self.say("That alert isn\u{2019}t in the latest list. It may have ended");
         } else {
             self.clicked = Some(key);
@@ -463,15 +463,15 @@ mod tests {
     fn a_watch_is_told_quietly_once_a_place_has_its_zones() {
         let home = Point::from_lat_lon(31.45, -82.885);
         let mut s = State::new();
-        (s.places, s.warnings) = (vec![Place::new("Home", home)], Arc::new(crate::alerts::examples()));
-        (s.warnings_link, s.permission) = (Link::Live, Some(Permission::Allowed));
-        let told = |s: &State| s.told.iter().filter(|t| s.warnings.iter().any(|w| w.key == t.key && w.kind.is_watch())).count();
+        (s.places, s.warnings.list) = (vec![Place::new("Home", home)], Arc::new(crate::alerts::examples()));
+        (s.warnings.link, s.permission) = (Link::Live, Some(Permission::Allowed));
+        let told = |s: &State| s.told.iter().filter(|t| s.warnings.list.iter().any(|w| w.key == t.key && w.kind.is_watch())).count();
         s.alert_places();
         assert_eq!(told(&s), 0, "its zones aren't known");
         s.hear_zones("31.4500,-82.8850", Some(vec!["GAC069".into()]));
         assert!(told(&s) > 0);
-        let (notices, _) = decide(&s.places, &s.warnings, &[], &now());
-        for w in s.warnings.iter() {
+        let (notices, _) = decide(&s.places, &s.warnings.list, &[], &now());
+        for w in s.warnings.list.iter() {
             assert!(notices.iter().filter(|n| n.key == w.key).all(|n| n.quiet == w.kind.is_watch()));
         }
     }

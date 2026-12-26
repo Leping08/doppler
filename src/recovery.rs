@@ -20,8 +20,6 @@ use crate::{Link, State, alerts, rainfall};
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
 /// The clocks part by this much only when the Mac slept or its clock was set.
 const SLEPT_MS: i64 = 10_000;
-/// A request gives up after 20 seconds and the next follows 20 later, so slow answers can be 60 apart.
-pub const WARNINGS_OVERDUE_MS: i64 = 70_000;
 /// How long the window must be out of sight before the radar feeds rest.
 const REST_AFTER_MS: i64 = 5 * 60_000;
 
@@ -212,7 +210,7 @@ impl State {
         if self.machine.watch.slept() {
             self.wake();
         }
-        self.doubt_warnings(now_ms());
+        self.warnings.doubt(now_ms());
         self.machine.visible = visible;
         self.rest(visible, now_ms());
     }
@@ -226,7 +224,7 @@ impl State {
     }
 
     fn links(&mut self) -> impl Iterator<Item = &mut Link> {
-        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.warnings_link].into_iter().chain(&mut self.forecast.links)
+        [&mut self.link, &mut self.national_link, &mut self.rainfall.link, &mut self.warnings.link].into_iter().chain(&mut self.forecast.links)
     }
 
     fn set_links(&mut self, to: Link) {
@@ -253,17 +251,7 @@ impl State {
                 feed.again();
             }
         }
-        if let Some(feed) = &self.warnings_feed {
-            feed.send(()).ok();
-        }
-    }
-
-    /// Stops calling the warnings live once they are overdue, whatever has become of their feed.
-    fn doubt_warnings(&mut self, now_ms: i64) {
-        let overdue = self.warnings_ms.is_some_and(|at| (now_ms - at).abs() > WARNINGS_OVERDUE_MS);
-        if self.warnings_link == Link::Live && overdue {
-            self.warnings_link = Link::Offline;
-        }
+        self.warnings.ask_again();
     }
 
     /// Rests the radar feeds, never the warnings, while the window has been out of sight for a while.
@@ -345,7 +333,7 @@ pub fn outage(s: &mut State) {
         r#"{{"features":[{{"geometry":{{"type":"Polygon","coordinates":[{ring:?}]}},"properties":{{"id":"a","areaDesc":"Made up, for a snapshot","event":"Tornado Warning","expires":"{ends}"}}}}]}}"#
     );
     s.hear_warnings(alerts::parse(&warning).ok());
-    s.warnings_ms = Some(last);
+    s.warnings.heard_ms = Some(last);
     s.list_open = true;
     s.on_network(NetworkStatus::OFFLINE, &mut Tx::default());
 }
@@ -446,11 +434,11 @@ mod tests {
     fn warnings_that_stop_arriving_stop_looking_live() {
         let mut s = State::new();
         s.hear_warnings(Some(Vec::new()));
-        let heard = s.warnings_ms.unwrap();
-        s.doubt_warnings(heard + 45_000);
-        assert!(s.warnings_link == Link::Live, "one slow answer is not overdue");
-        s.doubt_warnings(heard + 71_000);
-        assert!(s.warnings_link == Link::Offline);
+        let heard = s.warnings.heard_ms.unwrap();
+        s.warnings.doubt(heard + 45_000);
+        assert!(s.warnings.link == Link::Live, "one slow answer is not overdue");
+        s.warnings.doubt(heard + 71_000);
+        assert!(s.warnings.link == Link::Offline);
     }
 
     #[test]
@@ -465,7 +453,7 @@ mod tests {
         assert!(!s.machine.resting, "being seen starts the count again");
         s.rest(false, 12 * 60_000);
         assert!(s.machine.resting && s.link == Link::Connecting);
-        assert!(s.warnings_link == Link::Live, "warnings never rest");
+        assert!(s.warnings.link == Link::Live, "warnings never rest");
         s.rest(true, 12 * 60_000);
         assert!(!s.machine.resting);
     }
@@ -526,9 +514,9 @@ mod tests {
         let list = || alerts::read(r#"{"features":[]}"#).ok();
         let mut s = State::new();
         s.hear_alerts(now_ms() - 3_600_000, list());
-        assert!(s.warnings_link == Link::Connecting && s.warnings_ms.is_none());
+        assert!(s.warnings.link == Link::Connecting && s.warnings.heard_ms.is_none());
         let asked = now_ms() - 15_000;
         s.hear_alerts(asked, list());
-        assert!(s.warnings_link == Link::Live && s.warnings_ms == Some(asked), "as old as the question, not the answer");
+        assert!(s.warnings.link == Link::Live && s.warnings.heard_ms == Some(asked), "as old as the question, not the answer");
     }
 }

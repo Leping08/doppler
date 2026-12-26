@@ -1,6 +1,7 @@
 //! Active National Weather Service tornado, severe thunderstorm and flash flood warnings, and tornado
 //! and severe thunderstorm watches.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use crate::Link;
 use crate::geo::Point;
 use crate::net::Result;
 use crate::places::Place;
@@ -16,6 +18,8 @@ use crate::recovery::{Connection, Woke, now_ms};
 use crate::track::Track;
 
 const POLL: Duration = Duration::from_secs(20);
+/// A request gives up after 20 seconds and the next follows 20 later, so slow answers can be 60 apart.
+const OVERDUE_MS: i64 = 70_000;
 
 /// Most urgent first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -264,6 +268,51 @@ pub struct List {
     pub warnings: Vec<Warning>,
     /// Some alerts couldn't be read, so finding none somewhere is not an all-clear.
     pub incomplete: bool,
+}
+
+/// The alerts as they were last heard, and how far they can be trusted.
+#[derive(Default)]
+pub struct Warnings {
+    pub list: Arc<Vec<Warning>>,
+    pub link: Link,
+    /// Some of the alerts in the last list couldn't be read.
+    pub incomplete: bool,
+    /// When the last list was asked for, in Unix milliseconds.
+    pub heard_ms: Option<i64>,
+    /// Has the feed ask again.
+    pub feed: Option<Sender<()>>,
+}
+
+impl Warnings {
+    /// Takes the answer to what was asked at `asked_ms`. The last list stays while a new one can't be had.
+    pub fn hear(&mut self, asked_ms: i64, answer: Option<List>) {
+        let Some(List { warnings, incomplete }) = answer else {
+            self.link = Link::Offline;
+            return;
+        };
+        (self.link, self.incomplete, self.heard_ms) = (Link::Live, incomplete, Some(asked_ms));
+        if warnings != *self.list {
+            self.list = Arc::new(warnings);
+        }
+    }
+
+    /// Stops calling them live once they're overdue, whatever has become of their feed.
+    pub fn doubt(&mut self, now_ms: i64) {
+        if self.link == Link::Live && self.heard_ms.is_some_and(|at| is_overdue(at, now_ms)) {
+            self.link = Link::Offline;
+        }
+    }
+
+    pub fn ask_again(&self) {
+        if let Some(feed) = &self.feed {
+            feed.send(()).ok();
+        }
+    }
+}
+
+/// Whether what was asked for then is too old to go by.
+pub fn is_overdue(asked_ms: i64, now_ms: i64) -> bool {
+    (now_ms - asked_ms).abs() > OVERDUE_MS
 }
 
 /// Reads the service's GeoJSON.

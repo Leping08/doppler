@@ -132,7 +132,7 @@ fn notes(s: &State) -> Vec<(&'static str, Color)> {
     } else if s.places.is_empty() {
         notes.push(("Save a place, such as home or a school, to be told when a warning covers it.", t.soft()));
     }
-    if s.warnings_link == Link::Offline && !s.places.is_empty() {
+    if s.warnings.link == Link::Offline && !s.places.is_empty() {
         notes.push(("Can\u{2019}t reach the National Weather Service, so new warnings won\u{2019}t show. Trying again.", t.amber()));
     }
     notes
@@ -142,7 +142,7 @@ fn place_row(s: &State, index: usize, place: &Place) -> El {
     let t = s.theme;
     let status = s.status(place);
     let (words, key) = match &status {
-        Status::Unknown if s.warnings_link == Link::Connecting => ("Checking for warnings".to_owned(), None),
+        Status::Unknown if s.warnings.link == Link::Connecting => ("Checking for warnings".to_owned(), None),
         Status::Unknown => ("Unknown".to_owned(), None),
         Status::Outside => ("Not covered by the Weather Service".to_owned(), None),
         Status::Incomplete => ("Some alerts couldn\u{2019}t be read".to_owned(), None),
@@ -282,7 +282,7 @@ pub fn scene(s: &mut State) {
     let places = [("Home", 48_000.0, 275.0), ("Lake house", 120_000.0, 140.0), ("Grandma and Grandpa\u{2019}s house", 95_000.0, 35.0)];
     s.places = places.map(|(name, metres, bearing)| Place { zones: vec!["OKC109".into()], ..Place::new(name, at(metres, bearing)) }).to_vec();
     s.location.at = Some(at(60_000.0, 200.0));
-    (s.warnings, s.warnings_link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
+    (s.warnings.list, s.warnings.link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
     (s.places_open, s.permission) = (true, Some(notify::Permission::Allowed));
     s.name_place(at(60_000.0, 200.0));
 }

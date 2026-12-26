@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn a_selected_cells_motion_comes_before_a_warnings() {
         let mut s = state(vec![volume(now_ms())]);
-        s.warnings = std::sync::Arc::new(crate::alerts::examples());
+        s.warnings.list = std::sync::Arc::new(crate::alerts::examples());
         let cell = s.shown_cells().iter().find(|c| c.id == "J4").unwrap().clone();
         let at = s.camera.project(cell.at, s.size);
         s.click(at, 1);

@@ -819,7 +819,7 @@ impl Compositor<State> for Map {
         let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| detail(m, (state.camera.scale() * DENSITY) as f32).clone());
         engine.clouds.prepare(f.device, f.queue, state.clouds(), state.theme);
         engine.forecasts.prepare(f.device, f.queue, Side::BOTH.map(|side| state.forecast_picture(side)));
-        engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings);
+        engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings.list);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
         engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
         // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.

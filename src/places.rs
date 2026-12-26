@@ -156,13 +156,13 @@ impl State {
     /// Whether a place is under a warning. The last list still counts while a new one can't be
     /// had, but only for what it warned of: it never makes a place clear.
     pub fn status(&self, place: &Place) -> Status<'_> {
-        let (live, now) = (self.warnings_link == Link::Live, jiff::Timestamp::now());
-        let mut covering = self.warnings.iter().filter(|w| w.covers(place) && (live || w.expires > now));
+        let (live, now) = (self.warnings.link == Link::Live, jiff::Timestamp::now());
+        let mut covering = self.warnings.list.iter().filter(|w| w.covers(place) && (live || w.expires > now));
         match covering.next() {
             Some(first) => Status::Warned(first, covering.count()),
             None if place.outside => Status::Outside,
-            None if live && self.warnings_incomplete => Status::Incomplete,
-            None if live && place.zones.is_empty() => Status::Unchecked { warnings: self.warnings.iter().any(|w| !w.kind.is_watch() && w.may_cover(place)) },
+            None if live && self.warnings.incomplete => Status::Incomplete,
+            None if live && place.zones.is_empty() => Status::Unchecked { warnings: self.warnings.list.iter().any(|w| !w.kind.is_watch() && w.may_cover(place)) },
             None if live => Status::Clear,
             None => Status::Unknown,
         }
@@ -316,11 +316,11 @@ mod tests {
         assert_eq!(s.status(&outside), Status::Clear);
         assert_eq!(s.status(&Place { zones: Vec::new(), ..outside.clone() }), Status::Unchecked { warnings: false }, "watches name zones");
         assert_eq!(s.status(&Place { zones: Vec::new(), outside: true, ..outside.clone() }), Status::Outside);
-        s.warnings_incomplete = true;
+        s.warnings.incomplete = true;
         assert_eq!(s.status(&outside), Status::Incomplete, "one that can't be read may be there");
-        s.warnings_incomplete = false;
+        s.warnings.incomplete = false;
         let shapeless = crate::alerts::Warning { rings: Vec::new(), ..list[0].clone() };
-        s.warnings = std::sync::Arc::new(vec![shapeless]);
+        s.warnings.list = std::sync::Arc::new(vec![shapeless]);
         assert_eq!(s.status(&Place { zones: Vec::new(), ..outside.clone() }), Status::Unchecked { warnings: true });
         s.hear_warnings(Some(list.clone()));
         assert!(matches!(s.status(&inside), Status::Warned(_, 0)));
@@ -329,7 +329,7 @@ mod tests {
         assert_eq!(s.status(&outside), Status::Unknown);
         assert!(matches!(s.status(&inside), Status::Warned(_, 0)), "a lost connection doesn't lift a warning");
         list[0].expires = "2020-01-01T00:00:00Z".parse().unwrap();
-        s.warnings = std::sync::Arc::new(list);
+        s.warnings.list = std::sync::Arc::new(list);
         assert_eq!(s.status(&inside), Status::Unknown, "it may have been extended, or not");
     }
 

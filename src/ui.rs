@@ -311,7 +311,7 @@ fn labels(s: &State, side: Side) -> El {
     // However many marks there are, towns get their share.
     let marks = pins..taken.len();
     let most = marks.end + MOST;
-    let alerts: Vec<&Warning> = s.warnings.iter().filter(|w| !w.kind.is_watch() && in_sight(s, w)).collect();
+    let alerts: Vec<&Warning> = s.warnings.list.iter().filter(|w| !w.kind.is_watch() && in_sight(s, w)).collect();
     // Smaller towns earn a name as the map gets closer.
     let least = (2.6e6 / ((s.camera.zoom - 12.6) * 1.9).exp2()) as u32;
     for (i, place) in PLACES.iter().enumerate().take_while(|(_, p)| p.population >= least) {
@@ -681,16 +681,15 @@ fn warning_button(s: &State) -> El {
         .press(t.tint(0.09))
         .focusable(true)
         .on_press(|s: &mut State| s.list_open = !s.list_open);
-    let fetched = s.warnings_ms.is_some();
-    let doubtful = s.warnings_link == Link::Offline || s.warnings_link == Link::Connecting && fetched || s.warnings_incomplete;
-    let (counts, words) = panel::button(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings, s.forecast.on);
+    let doubtful = s.warnings.link == Link::Offline || s.warnings.link == Link::Connecting && s.warnings.heard_ms.is_some() || s.warnings.incomplete;
+    let (counts, words) = panel::button(&s.warnings, s.forecast.on);
     for (kind, count) in counts {
         button = button.child(row().gap(5.0).items_center().child(mark(kind)).child(text(count.to_string()).font(STRONG).color(t.ink())));
     }
     if !words.is_empty() {
         button = button.child(text(words).font(BODY).color(if doubtful { t.amber() } else { t.soft() }));
     }
-    glass(t, button.label(panel::button_spoken(s.warnings_link, fetched, s.warnings_incomplete, &s.warnings, s.forecast.on))).radius(17.0)
+    glass(t, button.label(panel::button_spoken(&s.warnings, s.forecast.on))).radius(17.0)
 }
 
 /// A dot for a warning, and a ring for a watch.
@@ -705,20 +704,20 @@ fn warning_panel(s: &State) -> El {
     let t = s.theme;
     let mut list = col().key("list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
     // Never let a lost connection read as an all-clear.
-    let since = s.warnings_ms.map(|ms| match s.warnings.is_empty() {
+    let since = s.warnings.heard_ms.map(|ms| match s.warnings.list.is_empty() {
         true => format!(" Last checked at {}. There may be new alerts since.", clock(ms)),
         false => format!(" These are from {} and may be out of date.", clock(ms)),
     });
-    let note = match (s.warnings_link, since) {
+    let note = match (s.warnings.link, since) {
         (Link::Connecting, None) => Some(("Loading warnings and watches".to_owned(), t.soft())),
         (Link::Connecting, Some(since)) => Some((format!("Checking for new alerts.{since}"), t.amber())),
         (Link::Offline, since) => {
             Some((format!("Can\u{2019}t reach the National Weather Service. Trying again.{}", since.unwrap_or_default()), t.amber()))
         }
-        (Link::Live, _) if s.warnings_incomplete => {
+        (Link::Live, _) if s.warnings.incomplete => {
             Some(("Doppler couldn\u{2019}t read some of the alerts in force, so this list is incomplete. Check weather.gov.".to_owned(), t.amber()))
         }
-        (Link::Live, _) => panel::none_note(&s.warnings).map(|note| (note.to_owned(), t.soft())),
+        (Link::Live, _) => panel::none_note(&s.warnings.list).map(|note| (note.to_owned(), t.soft())),
     };
     let say = |note: String, color: Color| text(note).font(BODY).color(color).wrap().w_full().padding(11.0);
     if let Some((note, color)) = note {
@@ -728,9 +727,9 @@ fn warning_panel(s: &State) -> El {
         list = list.child(say("This list is for now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
     }
     let watched = s.watched();
-    let parts = panel::sections(&s.warnings, &watched);
+    let parts = panel::sections(&s.warnings.list, &watched);
     let is_open = |w: &Warning| Some(&w.key) == s.selected.as_ref();
-    let unchecked = panel::unchecked_note(&s.warnings, &watched);
+    let unchecked = panel::unchecked_note(&s.warnings.list, &watched);
     let personal = !parts.yours.is_empty() || unchecked.is_some();
     if personal {
         list = list.child(heading(t, "Your places"));

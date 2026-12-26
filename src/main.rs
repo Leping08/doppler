@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 
 use rune::{App, AppHandle, AppSpec, Cursor, Key, KeyEvent, Phase, PointerEvent, TextEdit, Titlebar, Tx};
 
-use alerts::Warning;
+use alerts::{Warning, Warnings};
 use command::Command;
 use compare::Side;
 use geo::{Camera, Point, SITES, Site};
@@ -79,9 +79,10 @@ const LOOP_REST_SECONDS: f64 = 1.1;
 const LOWEST_TILT: f32 = 0.5;
 const NOTICE_SECONDS: f64 = 7.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Link {
     /// Waiting for a first answer, or for one after sleep or a lost network.
+    #[default]
     Connecting,
     Live,
     /// The last try failed. The feed keeps trying.
@@ -186,14 +187,9 @@ pub struct State {
     /// When this site's first echoes landed, for their fade in.
     shown_at: Option<f64>,
 
-    pub warnings: Arc<Vec<Warning>>,
-    pub warnings_link: Link,
-    /// Some of the alerts in the last list couldn't be read.
-    pub warnings_incomplete: bool,
+    pub warnings: Warnings,
     /// A snapshot's made-up warnings stand in for the feed's.
     pub staged: bool,
-    /// When the warnings last arrived, in Unix milliseconds.
-    pub warnings_ms: Option<i64>,
     pub selected: Option<String>,
     pub list_open: bool,
     /// The list shows watches that cover none of the user's places.
@@ -253,7 +249,6 @@ pub struct State {
     app: Option<AppHandle<State>>,
     feed: Option<feed::Feed>,
     national_feed: Option<Sender<mosaic::Show>>,
-    warnings_feed: Option<Sender<()>>,
     machine: Machine,
     notifier: Option<Notifier>,
     zone_finder: Option<zones::Finder>,
@@ -310,11 +305,8 @@ impl State {
             held: None,
             next_frame: None,
             shown_at: None,
-            warnings: Arc::default(),
-            warnings_link: Link::Connecting,
-            warnings_incomplete: false,
+            warnings: Warnings::default(),
             staged: false,
-            warnings_ms: None,
             selected: None,
             list_open: false,
             elsewhere_open: false,
@@ -358,7 +350,6 @@ impl State {
             app: None,
             feed: None,
             national_feed: None,
-            warnings_feed: None,
             machine: Machine::new(),
             notifier: None,
             zone_finder: None,
@@ -622,7 +613,7 @@ impl State {
         }
         let away = |w: &Warning| w.center().map(|at| geo::distance_bearing(self.site.at, at).0);
         let near = || {
-            let moving = self.warnings.iter().filter_map(|w| Some((away(w)?, w.motion?)));
+            let moving = self.warnings.list.iter().filter_map(|w| Some((away(w)?, w.motion?)));
             moving.filter(|(m, _)| *m < NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, motion)| motion)
         };
         let wind = || {
@@ -752,7 +743,7 @@ impl State {
     }
 
     pub fn selected_warning(&self) -> Option<&Warning> {
-        self.warnings.iter().find(|w| Some(&w.key) == self.selected.as_ref())
+        self.warnings.list.iter().find(|w| Some(&w.key) == self.selected.as_ref())
     }
 
     /// Radars for the picker: matches for the query, else the ones nearest the view.
@@ -815,7 +806,7 @@ impl State {
     }
 
     pub fn select(&mut self, key: &str) {
-        let Some(warning) = self.warnings.iter().find(|w| w.key == key) else { return };
+        let Some(warning) = self.warnings.list.iter().find(|w| w.key == key) else { return };
         let shape = warning.bounds().zip(warning.center());
         (self.selected, self.cells.selected) = (Some(key.into()), None);
         self.list_open = true;
@@ -838,7 +829,7 @@ impl State {
     pub fn show_elsewhere(&mut self, open: bool) {
         self.elsewhere_open = open;
         let watched = self.watched();
-        if !open && panel::sections(&self.warnings, &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
+        if !open && panel::sections(&self.warnings.list, &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
             self.selected = None;
         }
     }
@@ -1030,7 +1021,7 @@ impl State {
             self.visit(index);
         } else if let Some(id) = ui::cell_at(self, at).map(|c| c.id.clone()) {
             self.cells.selected = Some(id);
-        } else if let Some(key) = self.warnings.iter().find(|w| w.contains(ground)).map(|w| w.key.clone()) {
+        } else if let Some(key) = self.warnings.list.iter().find(|w| w.contains(ground)).map(|w| w.key.clone()) {
             // Already in view: show its details without moving the map.
             (self.selected, self.cells.selected) = (Some(key), None);
             self.list_open = true;
@@ -1226,28 +1217,15 @@ impl State {
         }
     }
 
-    /// Takes a list of alerts asked for at `asked_ms`. One that sat through a sleep is dropped: it's
-    /// old, and the feed asks again on waking.
-    fn hear_alerts(&mut self, asked_ms: i64, list: Option<alerts::List>) {
-        if (recovery::now_ms() - asked_ms).abs() > recovery::WARNINGS_OVERDUE_MS {
+    /// Takes the alerts asked for at `asked_ms`, or that they couldn't be had. An answer that sat through a
+    /// sleep is dropped: it's old, and the feed asks again on waking.
+    fn hear_alerts(&mut self, asked_ms: i64, answer: Option<alerts::List>) {
+        if alerts::is_overdue(asked_ms, recovery::now_ms()) {
             return;
         }
-        let incomplete = list.as_ref().map(|l| l.incomplete);
-        self.warnings_incomplete = incomplete.unwrap_or(self.warnings_incomplete);
-        self.hear_warnings(list.map(|l| l.warnings));
-        if incomplete.is_some() {
-            self.warnings_ms = Some(asked_ms);
-        }
-    }
-
-    fn hear_warnings(&mut self, warnings: Option<Vec<Warning>>) {
-        self.warnings_link = if warnings.is_some() { Link::Live } else { Link::Offline };
-        self.warnings_ms = if warnings.is_some() { Some(recovery::now_ms()) } else { self.warnings_ms };
-        if let Some(warnings) = warnings.filter(|w| *w != *self.warnings) {
-            self.warnings = Arc::new(warnings);
-            if self.selected_warning().is_none() {
-                self.selected = None;
-            }
+        self.warnings.hear(asked_ms, answer);
+        if self.selected_warning().is_none() {
+            self.selected = None;
         }
         self.alert_places();
         self.open_clicked();
@@ -1256,6 +1234,11 @@ impl State {
         // The window's clock may stop while it's hidden, but these keep coming.
         self.find_zones();
         self.count_hidden(recovery::now_ms());
+    }
+
+    /// Takes a list that was asked for just now, with nothing missing.
+    fn hear_warnings(&mut self, warnings: Option<Vec<Warning>>) {
+        self.hear_alerts(recovery::now_ms(), warnings.map(|warnings| alerts::List { warnings, incomplete: false }));
     }
 }
 
@@ -1308,7 +1291,7 @@ fn start_feeds(app: AppHandle<State>) {
         s.zone_finder = Some(zone_finder);
         s.app = Some(own);
         s.feed = Some(feed);
-        s.warnings_feed = Some(warnings_feed);
+        s.warnings.feed = Some(warnings_feed);
         national_feed.send(mosaic::Show::of(s.national_wanted)).ok();
         s.national_feed = Some(national_feed);
         s.ask();
@@ -1340,7 +1323,7 @@ fn main() {
         .settle_ready(Duration::from_secs(20), |s: &State| {
             // Without a network there is nothing to wait for.
             !s.online()
-                || s.warnings_link == Link::Live
+                || s.warnings.link == Link::Live
                     && (!s.national || !s.mosaics.is_empty())
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()
@@ -1578,9 +1561,9 @@ mod tests {
     #[test]
     fn a_clicked_alert_shows_the_newest_radar_with_nothing_in_the_way() {
         let mut s = State::new();
-        (s.size, s.warnings_link) = ([1280.0, 820.0], Link::Live);
-        s.warnings = Arc::new(alerts::examples());
-        let key = s.warnings[0].key.clone();
+        (s.size, s.warnings.link) = ([1280.0, 820.0], Link::Live);
+        s.warnings.list = Arc::new(alerts::examples());
+        let key = s.warnings.list[0].key.clone();
         s.toggle_section();
         s.at = Some(5);
         s.show_rainfall(rainfall::Period::Day);
@@ -1616,11 +1599,11 @@ mod tests {
     fn an_alert_without_a_shape_opens_without_moving_the_map() {
         let mut s = State::new();
         s.size = [1280.0, 820.0];
-        s.warnings = Arc::new(alerts::examples());
+        s.warnings.list = Arc::new(alerts::examples());
         s.site = geo::site("KJAX").unwrap();
         s.camera = Camera::around(Point::from_lat_lon(30.0, -80.0), 60_000.0, s.size);
         let site = s.site;
-        let watch = s.warnings.iter().find(|w| w.kind.is_watch()).unwrap().key.clone();
+        let watch = s.warnings.list.iter().find(|w| w.kind.is_watch()).unwrap().key.clone();
         s.select(&watch);
         assert_eq!(s.selected, Some(watch));
         assert!(s.list_open && s.moving.flight.is_none() && std::ptr::eq(s.site, site));
@@ -1637,10 +1620,10 @@ mod tests {
             Motion::Cell(_) | Motion::Wind(_) => panic!("no radar data"),
         });
         let all = alerts::examples();
-        s.warnings = Arc::new(all.iter().filter(|w| w.motion.is_none()).cloned().collect());
-        assert_eq!(s.warnings.len(), 4);
+        s.warnings.list = Arc::new(all.iter().filter(|w| w.motion.is_none()).cloned().collect());
+        assert_eq!(s.warnings.list.len(), 4);
         assert_eq!(motion(&s), None);
-        s.warnings = Arc::new(all.clone());
+        s.warnings.list = Arc::new(all.clone());
         // The flash flood and the watch are nearby but still: the nearest storm's motion stands in.
         for still in all.iter().filter(|w| w.motion.is_none()) {
             s.selected = Some(still.key.clone());
@@ -1666,11 +1649,11 @@ mod tests {
     fn hiding_the_other_watches_closes_the_one_being_read() {
         let mut s = State::new();
         s.places.clear();
-        s.warnings = Arc::new(alerts::examples());
+        s.warnings.list = Arc::new(alerts::examples());
         s.selected = Some("KCHS.TO.A.0740".into());
         s.show_elsewhere(false);
         assert_eq!(s.selected, None);
-        s.selected = Some(s.warnings[0].key.clone());
+        s.selected = Some(s.warnings.list[0].key.clone());
         s.show_elsewhere(false);
         assert!(s.selected.is_some(), "a warning isn't among them");
     }
