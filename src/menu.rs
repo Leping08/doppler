@@ -14,7 +14,7 @@ use crate::satellite::kind::Kind;
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
-        &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::Names],
+        &[Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunRing, Command::Names],
         &[Command::Clouds(Kind::Infrared), Command::Clouds(Kind::WaterVapor), Command::Clouds(Kind::Visible), Command::NextClouds],
         &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
         &[Command::Compare],
@@ -184,8 +184,8 @@ mod tests {
         assert_eq!(listed.len(), Command::ALL.len());
         for &command in Command::ALL {
             assert!(listed.contains(&command), "{command:?} is in no menu");
-            // Kinds of cloud picture share one that goes through them.
-            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_)), "{command:?} shows no key");
+            // Kinds of cloud picture share one that goes through them, and the sun's ring is seldom wanted.
+            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::SunRing), "{command:?} shows no key");
         }
         assert_eq!(shortcut(Command::PreviousRadar).unwrap().to_string(), "shift+b");
         assert_eq!(shortcut(Command::Play).unwrap().to_string(), "space");

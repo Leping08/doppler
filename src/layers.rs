@@ -15,13 +15,15 @@ pub struct Layers {
     pub stations: bool,
     /// Day and night, and the sun at a place.
     pub sun: bool,
+    /// The ring around the place the sun's card is about, while the sun is on show.
+    pub sun_ring: bool,
     /// County names and highway shields, once the map is close enough for them.
     pub names: bool,
 }
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, sun: false, names: true }
+        Self { cells: false, satellite: false, clouds: Kind::Infrared, stations: false, sun: false, sun_ring: false, names: true }
     }
 }
 

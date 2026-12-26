@@ -1,5 +1,5 @@
-//! The sun at a place: a card with its times, a dial around the place with its bearings, and names for
-//! the line on the map where it's rising or setting.
+//! The sun at a place: a card with its times, names for the line on the map where it's rising or setting,
+//! and, if asked for, a dial around the place with its bearings.
 
 use super::*;
 use crate::sun::{Clock, Day, HORIZON, Look, Spot, Sun};
@@ -129,7 +129,7 @@ pub fn card(s: &State) -> Option<El> {
 pub fn marks(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let layer = el().key("sun").absolute(0.0, 0.0).w_full().h_full().inert();
     let (Some(sun), Some(told)) = (s.sun(), told(s)) else { return layer };
-    let layer = layer.child(dial(s, &told, taken));
+    let layer = layer.children(s.layers.sun_ring.then(|| dial(s, &told, taken)));
     let layer = layer.children(names(s, sun, card_at(s, card_h(&told)).map(|[x, y]| [x, y, x + W, y + card_h(&told)]), taken));
     let [x, y] = s.camera.project(sun.overhead(), s.size);
     let seen = (0.0..s.size[0]).contains(&x) && (0.0..s.size[1]).contains(&y);
@@ -261,6 +261,12 @@ pub fn scene(s: &mut State) {
     stage(s, "2026-12-21T23:14:00Z", "Home", OKLAHOMA_CITY, Some("America/Chicago"), 190_000.0);
 }
 
+/// With the ring, which is off until it's asked for.
+pub fn scene_ring(s: &mut State) {
+    scene(s);
+    (s.layers.sun_ring, s.layers_open) = (true, true);
+}
+
 /// Sunset across the whole country, told for the middle of it.
 pub fn scene_national(s: &mut State) {
     stage(s, "2026-12-21T23:20:00Z", "", (39.0, -98.0), Some("America/Chicago"), 190_000.0);
@@ -307,6 +313,23 @@ mod tests {
     fn heights_and_light_are_put_into_words() {
         assert_eq!([24.4, 0.3, -0.4, -12.2].map(height), ["24\u{b0} high", "On the horizon", "On the horizon", "12\u{b0} below horizon"]);
         assert_eq!([24.4, -0.5, -0.9, -6.1].map(light), ["Day", "Day", "Twilight", "Night"]);
+    }
+
+    #[test]
+    fn the_ring_shows_only_when_asked_for() {
+        let mut s = State::new();
+        scene(&mut s);
+        let marked = |s: &State| {
+            let mut taken = Vec::new();
+            marks(s, &mut taken);
+            taken.len()
+        };
+        let plain = marked(&s);
+        assert!(!s.layers.sun_ring && s.can(Command::SunRing));
+        s.layers.sun_ring = true;
+        assert_eq!(marked(&s), plain + 1);
+        s.layers.sun = false;
+        assert!(!s.can(Command::SunRing) && s.is_on(Command::SunRing) == Some(false));
     }
 
     fn lines(set: fn(&mut State)) -> Vec<(&'static str, String)> {

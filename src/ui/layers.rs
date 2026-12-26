@@ -3,7 +3,7 @@
 use super::*;
 use crate::theme::Appearance;
 
-const LAYERS: [Command; 5] = [Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::Names];
+const LAYERS: [Command; 6] = [Command::Cells, Command::Satellite, Command::Stations, Command::Sun, Command::SunRing, Command::Names];
 const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
 const VIEWS: [Command; 2] = [Command::Compare, Command::Section];
 
@@ -16,7 +16,7 @@ pub fn button(s: &State) -> El {
 pub fn panel(s: &State, cx: &Cx<State>) -> El {
     let t = s.theme;
     let line = || el().w_full().h(1.0).fill(t.tint(0.07));
-    let rows = |commands: &[Command]| commands.iter().fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
+    let rows = |commands: &[Command]| commands.iter().filter(|c| **c != Command::SunRing || s.layers.sun).fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
     let list = col().key("layers-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default());
     // Under the clouds' own row, which comes second.
     let layers = rows(&LAYERS[..2]).pb(0.0).child(satellite::kinds(s));

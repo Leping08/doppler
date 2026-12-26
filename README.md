@@ -45,7 +45,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | I | Satellite clouds under the radar: infrared, water vapor or visible |
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
-| U | Sunrise and sunset: day, twilight and night on the map, the line where the sun is rising or setting, and the sun's direction, height and times at a place |
+| U | Sunrise and sunset: day, twilight and night on the map, the line where the sun is rising or setting, and the sun's direction, height and times at a place. The layers panel can add a ring that shows the directions on the map |
 | H | Road and county names, which appear as you zoom in |
 | Y | Show every layer and view in one panel |
 | N, or zoom out | Show the whole country. Zoom in anywhere to return to live radar |
@@ -126,8 +126,8 @@ left.
 - `sun.rs` works out where the sun is on your Mac, with NOAA's solar equations. Rising and setting times are for
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
   minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
-  is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
-  is straight up. While a past scan is on show, the sun is where it was then. `ui/sun.rs` draws the card and the ring.
+  is nearest the middle, or else the middle of the view. The ring around it is off until you turn it on in the layers
+  panel: its rim is the horizon and its middle is straight up. While a past scan is on show, the sun is where it was then. `ui/sun.rs` draws the card and the ring.
 - `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches.
 - `track.rs` projects a warned storm in a straight line from where the Weather Service last located
