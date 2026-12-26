@@ -1185,7 +1185,7 @@ fn about(s: &State, product: Product) -> String {
                 Some(Motion::Wind(v)) => ("Wind".to_owned(), v),
                 None => return "Motion unknown".to_owned(),
             };
-            let toward = (east.atan2(north) as f64).to_degrees().rem_euclid(360.0);
+            let toward = geo::bearing(east as f64, north as f64);
             format!("{name} {} at {}", geo::compass(toward), s.units.wind(east.hypot(north) as f64))
         }
         Product::Correlation => "Low can mean debris".to_owned(),

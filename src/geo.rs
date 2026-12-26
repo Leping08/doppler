@@ -50,7 +50,7 @@ pub fn distance_bearing(a: Point, b: Point) -> (f64, f64) {
     let east = lb.cos() * dlon.sin();
     let north = la.cos() * lb.sin() - la.sin() * lb.cos() * dlon.cos();
     let up = la.sin() * lb.sin() + la.cos() * lb.cos() * dlon.cos();
-    (east.hypot(north).atan2(up) * EARTH_M, east.atan2(north).to_degrees().rem_euclid(360.0))
+    (east.hypot(north).atan2(up) * EARTH_M, bearing(east, north))
 }
 
 /// Where a great circle from `a` comes to after `metres`, setting out at `bearing` degrees.
@@ -59,6 +59,11 @@ pub fn destination(a: Point, metres: f64, bearing: f64) -> Point {
     let to = (lat.sin() * arc.cos() + lat.cos() * arc.sin() * bearing.cos()).asin();
     let east = (bearing.sin() * arc.sin() * lat.cos()).atan2(arc.cos() - lat.sin() * to.sin());
     Point::from_lat_lon(to.to_degrees(), a.lon() + east.to_degrees())
+}
+
+/// The way toward a point so far east and north, or of a motion, in degrees clockwise from north.
+pub fn bearing(east: f64, north: f64) -> f64 {
+    east.atan2(north).to_degrees().rem_euclid(360.0)
 }
 
 pub fn compass(bearing: f64) -> &'static str {

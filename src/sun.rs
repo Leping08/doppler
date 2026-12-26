@@ -79,7 +79,7 @@ impl Sun {
         let up = lat.sin() * sin + lat.cos() * cos * past_noon.cos();
         let east = -cos * past_noon.sin();
         let north = lat.cos() * sin - lat.sin() * cos * past_noon.cos();
-        Look { bearing: east.atan2(north).to_degrees().rem_euclid(360.0), height: up.atan2(east.hypot(north)).to_degrees() }
+        Look { bearing: geo::bearing(east, north), height: up.atan2(east.hypot(north)).to_degrees() }
     }
 
     /// The longitudes along a latitude where it's rising and where it's setting, if anywhere.

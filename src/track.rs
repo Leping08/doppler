@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::alerts::Warning;
-use crate::geo::{Point, destination, distance_bearing};
+use crate::geo::{Point, bearing, destination, distance_bearing};
 use crate::places::Place;
 use crate::units::Units;
 
@@ -56,8 +56,7 @@ impl Track {
         let (seen, rest) = text.split_once("...")?;
         let points: Vec<Point> = rest.rsplit("...").next()?.split_whitespace().map(point).collect::<Option<_>>()?;
         let (east, north) = (east as f64, north as f64);
-        let bearing = east.atan2(north).to_degrees().rem_euclid(360.0);
-        let track = Self { seen: seen.trim().parse().ok()?, points, metres_per_second: east.hypot(north), bearing };
+        let track = Self { seen: seen.trim().parse().ok()?, points, metres_per_second: east.hypot(north), bearing: bearing(east, north) };
         (!track.points.is_empty()).then_some(track)
     }
 
@@ -124,7 +123,7 @@ impl Track {
         let (seconds, [x, y]) = steps().map(|s| (s, nearest(s))).min_by(|a, b| away(a.1).total_cmp(&away(b.1)))?;
         let mut within = steps().filter(|&s| away(nearest(s)) <= REACH_M);
         let reach = within.next().and_then(|from| Some((time(from)?, time(within.last().unwrap_or(from))?)));
-        Some(Approach { metres: x.hypot(y), bearing: x.atan2(y).to_degrees().rem_euclid(360.0), at: time(seconds)?, reach })
+        Some(Approach { metres: x.hypot(y), bearing: bearing(x, y), at: time(seconds)?, reach })
     }
 }
 

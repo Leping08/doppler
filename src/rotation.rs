@@ -82,7 +82,7 @@ impl Spot {
     fn moved(self, [east, north]: [f32; 2], seconds: f64) -> Spot {
         let (s, c) = self.bearing.to_radians().sin_cos();
         let [x, y] = [self.ground_m * s + east as f64 * seconds, self.ground_m * c + north as f64 * seconds];
-        Spot { ground_m: x.hypot(y), bearing: x.atan2(y).to_degrees().rem_euclid(360.0) }
+        Spot { ground_m: x.hypot(y), bearing: geo::bearing(x, y) }
     }
 }
 

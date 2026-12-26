@@ -107,7 +107,7 @@ fn about(s: &State, cell: &Cell, checked: bool) -> Vec<(String, bool)> {
     let movement = match cell.motion {
         Some([east, north]) if east.hypot(north) < STILL_MPS => "Hardly moving".to_owned(),
         Some([east, north]) => {
-            let toward = (east.atan2(north) as f64).to_degrees().rem_euclid(360.0);
+            let toward = geo::bearing(east as f64, north as f64);
             let doubt = if cell.steady { "" } else { ", but uncertain" };
             format!("Moving {} at {}{doubt}", geo::compass(toward), s.units.wind(east.hypot(north) as f64))
         }
