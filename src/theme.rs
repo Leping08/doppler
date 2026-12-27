@@ -170,6 +170,21 @@ impl Theme {
         Color::srgb(self.pick(0x6b4fd8, 0x6544cf))
     }
 
+    /// The same for words and small marks, legible on the controls.
+    pub fn forecast_ink(self) -> Color {
+        Color::srgb(self.pick(0xbcabff, 0x5636c0))
+    }
+
+    /// Behind the chosen one of a forecast's choices.
+    pub fn forecast_wash(self) -> Color {
+        self.forecast().alpha(self.pick(0.42, 0.15))
+    }
+
+    /// Behind a button that may have bad news on it. Amber needs a paler grey on white.
+    pub fn news(self, open: bool) -> Color {
+        self.tint(if open { self.pick(0.14, 0.09) } else { self.pick(0.08, 0.05) })
+    }
+
     /// Temperatures at weather stations.
     pub fn warm(self) -> Color {
         Color::srgb(self.pick(0xffb09c, 0xb02a1a))
@@ -365,5 +380,22 @@ impl Theme {
                 sunset: [0.88, 0.36, 0.08],
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forecasts_words_are_legible_on_every_map_good_news_or_bad() {
+        let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b + 0.05;
+        for t in [Theme::Dark, Theme::Light, Theme::Satellite] {
+            for (what, words) in [("violet", t.forecast_ink()), ("amber", t.amber())] {
+                let (a, b) = (light(words), light(t.surface()));
+                let contrast = a.max(b) / a.min(b);
+                assert!(contrast >= 4.5, "{what} on {t:?}: {contrast:.1}");
+            }
+        }
     }
 }

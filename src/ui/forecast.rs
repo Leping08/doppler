@@ -25,9 +25,6 @@ use crate::recovery::now_ms;
 
 pub const H: f32 = 118.0;
 const WIDE: f32 = DOCK_W - 2.0 * DOCK_PAD;
-const WHITE: u32 = 0xffffff;
-/// For bad news on the violet.
-const WARNING: u32 = 0xffe08a;
 const HEAD: TextStyle = TextStyle::new(13.0, 620.0).features("\"tnum\"");
 
 /// The three rows of the bar.
@@ -48,7 +45,7 @@ pub fn dock(s: &State) -> El {
 
 /// A violet edge around the whole map.
 pub fn frame(s: &State) -> El {
-    el().key("forecast-frame").absolute(0.0, 0.0).w_full().h_full().border(3.0, s.theme.forecast()).inert().frame_motion(Anim::INSTANT)
+    el().key("forecast-frame").absolute(0.0, 0.0).w_full().h_full().border(2.0, s.theme.forecast()).inert().frame_motion(Anim::INSTANT)
 }
 
 // ---- words
@@ -96,27 +93,45 @@ pub fn trouble(s: &State) -> &'static str {
     if s.online() { "Can\u{2019}t connect. Trying again." } else { "Offline" }
 }
 
-/// What the strip says, and whether it's bad news. The models and the word "forecast" are always in it.
+/// All the strip says, and whether it's bad news.
+#[cfg(test)]
 fn headline(s: &State, now: &Zoned) -> (String, bool) {
+    let (words, bad) = time_or_trouble(s, now);
+    (format!("{} \u{b7} {words}", whose(s)), bad)
+}
+
+/// Which models' forecast it is. It says so whatever else there is to say.
+fn whose(s: &State) -> String {
+    if s.forecast.is_split() {
+        if s.forecast.models().any(|id| MODELS[id].members().is_some()) {
+            return Side::BOTH.map(|side| together::title(s, side)).join(" and ");
+        }
+        return format!("{} forecasts", Side::BOTH.map(|side| model_in(s, side).name()).join(" and "));
+    }
+    let name = s.forecast.model().name();
+    match together::what(s, Side::Left) {
+        None => format!("{name} forecast"),
+        // The time comes after it, and an older run leaves less room for both.
+        Some(_) if s.forecast.chosen_run().is_some() => together::counted(s, Side::Left).unwrap_or_default(),
+        Some(what) => format!("{name}: {}", lower_first(&what)),
+    }
+}
+
+/// The time on show, or why there's nothing for it, and whether that's bad news.
+fn time_or_trouble(s: &State, now: &Zoned) -> (String, bool) {
     let now_ms = now.timestamp().as_millisecond();
     let time = s.forecast_ms().map(|ms| (when(ms, now), ahead(ms, now_ms)));
     let statuses: Vec<Status> = s.forecast.sides().iter().map(|side| s.forecast.status_in(*side, now_ms)).collect();
     if s.forecast.is_split() {
-        let halves = if s.forecast.models().any(|id| MODELS[id].members().is_some()) {
-            Side::BOTH.map(|side| together::title(s, side)).join(" and ")
-        } else {
-            format!("{} forecasts", Side::BOTH.map(|side| model_in(s, side).name()).join(" and "))
-        };
         // The halves' headers say how each of them is doing.
-        let (words, bad) = match time {
+        return match time {
             Some((time, ahead)) => (format!("{time} \u{b7} {ahead}"), false),
             None if statuses.contains(&Status::Unmatched) => ("No totals that started together".to_owned(), true),
             None if statuses.contains(&Status::Loading) => ("Finding the newest runs".to_owned(), false),
             None => (trouble(s).to_owned(), true),
         };
-        return (format!("{halves} \u{b7} {words}"), bad);
     }
-    let (words, bad) = match (statuses[0], time) {
+    match (statuses[0], time) {
         (Status::Shown, Some((time, ahead))) => (format!("{time} \u{b7} {}", runs::instead_of_ahead(s).unwrap_or(ahead)), false),
         (Status::Cannot(_), Some((time, _))) => (format!("{time} \u{b7} Nothing from this run"), true),
         (Status::Cannot(_), None) => ("This run has no hours left".to_owned(), true),
@@ -125,15 +140,7 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
         (Status::NoRuns, _) => ("No recent run has been published".to_owned(), true),
         (_, Some((time, _))) => (format!("{time} \u{b7} Loading"), false),
         (_, None) => ("Finding the newest run".to_owned(), false),
-    };
-    let name = s.forecast.model().name();
-    let whose = match together::what(s, Side::Left) {
-        None => format!("{name} forecast"),
-        // The time comes after it, and an older run leaves less room for both.
-        Some(_) if s.forecast.chosen_run().is_some() => together::counted(s, Side::Left).unwrap_or_default(),
-        Some(what) => format!("{name}: {}", lower_first(&what)),
-    };
-    (format!("{whose} \u{b7} {words}"), bad)
+    }
 }
 
 fn lower_first(words: &str) -> String {
@@ -213,24 +220,33 @@ fn about_model(model: &dyn Model) -> String {
 
 // ---- the strip
 
+/// Whose forecast it is in violet, which the radar's bar never has, then the time, and the model at the end.
 fn strip(s: &State, now: &Zoned) -> El {
-    let white = Color::srgb(WHITE);
-    let (words, bad) = headline(s, now);
+    let t = s.theme;
+    let (words, bad) = time_or_trouble(s, now);
     // The halves can't say this for themselves.
     let words = if let Some(why) = instead(s).filter(|_| s.forecast.is_split()) { format!("{words} \u{b7} {why}") } else { words };
-    let color = |bad: bool| if bad { Color::srgb(WARNING) } else { white };
+    let color = |bad: bool| if bad { t.amber() } else { t.ink() };
     let run = runs::in_strip(s, now.timestamp().as_millisecond()).map(|(words, bad)| text(words).key("strip-run").role("status").font(HEAD).color(color(bad)));
+    let whose = whose(s);
+    let head = row()
+        .key("headline")
+        .role("status")
+        .label(format!("{whose} \u{b7} {words}"))
+        .shrink()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(text(whose).key("whose").font(HEAD).color(t.forecast_ink()))
+        .child(text(words).font(HEAD).color(color(bad)).truncate());
     row()
         .key("strip")
         .w_full()
         .h(30.0)
-        .pl(11.0)
-        .pr(4.0)
+        // In line with the words on the button at the bar's lower left.
+        .pl(10.0)
         .gap(10.0)
         .items_center()
-        .radius(8.0)
-        .fill(s.theme.forecast())
-        .child(row().role("status").shrink().min_w(0.0).child(text(words).font(HEAD).color(color(bad)).truncate()))
+        .child(head)
         .children(run)
         .children(runs::back_button(s))
         .child(spacer())
@@ -299,14 +315,14 @@ fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
     let runs = |step: &Step| step.from.map(|from| from.map(|from| from.run.ms));
     for pair in steps.windows(2).filter(|pair| runs(&pair[0]) != runs(&pair[1])) {
         let x = (place(pair[0].ms) + place(pair[1].ms)) / 2.0;
-        track = track.child(still(el().key(format!("run-{}", pair[1].ms)).absolute(x - 1.0, LINE - 7.0).w(2.0).h(14.0).radius(1.0).fill(t.forecast())));
+        track = track.child(still(el().key(format!("run-{}", pair[1].ms)).absolute(x - 1.0, LINE - 7.0).w(2.0).h(14.0).radius(1.0).fill(t.forecast_ink())));
     }
     for step in steps {
         let (thick, tall) = if is_on_hour(step) { (thick, 7.0) } else { (quarter, 3.0) };
         let mark = el().key(format!("mark-{}", step.ms)).absolute(place(step.ms) - thick / 2.0, LINE - tall / 2.0).w(thick).h(tall).radius(thick / 2.0);
         track = track.child(still(mark.fill(t.tint(if s.forecast.has(step) { 0.62 } else { 0.2 }))));
     }
-    let knob = el().key("knob").absolute(place(steps[index].ms) - 5.5, LINE - 5.5).size(11.0, 11.0).radius(5.5).fill(t.ink());
+    let knob = el().key("knob").absolute(place(steps[index].ms) - 5.5, LINE - 5.5).size(11.0, 11.0).radius(5.5).fill(t.forecast_ink());
     track.child(still(knob.outline(2.0, 0.0, t.surface())))
 }
 

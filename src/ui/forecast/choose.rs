@@ -35,9 +35,9 @@ pub fn field_button(s: &State) -> El {
         .child(chevron_up(t))
 }
 
-/// The model and the run on show, for the violet strip. In a split map, those of the half in focus.
+/// The model and the run on show, for the end of the strip. In a split map, those of the half in focus.
 pub fn model_button(s: &State, now: &Zoned) -> El {
-    let (white, side, open) = (Color::srgb(WHITE), s.forecast.focus(), s.is_open(Open::Models));
+    let (t, side, open) = (s.theme, s.forecast.focus(), s.is_open(Open::Models));
     let model = model_in(s, side).name();
     let whose = if s.forecast.is_split() { format!("{} half: ", side.pick("Left", "Right")) } else { String::new() };
     // Side by side, each half says which run it's from.
@@ -49,8 +49,7 @@ pub fn model_button(s: &State, now: &Zoned) -> El {
     let cut_off = !s.forecast.is_split() && s.forecast.link_in(side) == Link::Offline;
     let words = format!("{whose}{model}{run}{}", if cut_off { " \u{b7} not updating" } else { "" });
     let is_older = s.forecast.older_run(now.timestamp().as_millisecond()).is_some();
-    let color = if old || cut_off || is_older { Color::srgb(WARNING) } else { white };
-    let arrow = Shape::new().stroke(vec![[1.5, 6.0], [4.5, 3.0], [7.5, 6.0]], 1.4, white);
+    let color = if old || cut_off || is_older { t.amber() } else { t.ink() };
     row()
         .key("model")
         .role("button")
@@ -61,15 +60,15 @@ pub fn model_button(s: &State, now: &Zoned) -> El {
         .gap(7.0)
         .items_center()
         .radius(6.5)
-        .fill(white.alpha(if open { 0.28 } else { 0.17 }))
-        .hover(white.alpha(0.1))
+        .fill(t.news(open))
+        .hover(t.tint(0.05))
         .focusable(true)
         .on_press(|s: &mut State| {
             s.forecast.older.listing = false;
             s.toggle(Open::Models);
         })
         .child(text(words).font(CLOCK).color(color))
-        .child(canvas(arrow).size(9.0, 9.0))
+        .child(chevron_up(t))
 }
 
 /// The fields on offer, by what they're about.
@@ -116,14 +115,14 @@ fn fields(s: &State) -> El {
             .px(9.0)
             .items_center()
             .radius(7.0)
-            .fill(if on { t.forecast() } else { t.tint(0.0) })
+            .fill(if on { t.forecast_wash() } else { t.tint(0.0) })
             .hover(t.tint(if on { 0.0 } else { 0.06 }))
             .focusable(true)
             .on_press(move |s: &mut State| {
                 s.choose_field(field);
                 s.close_menu();
             })
-            .child(text(field.short_name()).font(CLOCK).color(if on { Color::srgb(WHITE) } else { t.ink() }))
+            .child(text(field.short_name()).font(CLOCK).color(t.ink()))
     };
     let column = |(group, fields): (Group, Vec<Field>)| col().grow(1.0).child(head(t, group.name())).children(fields.into_iter().map(item));
     row().role("radiogroup").label("What to show").w(FIELDS_W).padding(PAD).gap(6.0).children(groups(s).into_iter().map(column))
@@ -155,7 +154,7 @@ fn models(s: &State) -> El {
 }
 
 fn model_cell(s: &State, i: usize, model: &'static dyn Model) -> El {
-    let detail = if i == s.forecast.model { Color::srgb(WHITE).alpha(0.85) } else { s.theme.soft() };
+    let detail = if i == s.forecast.model { s.theme.prose() } else { s.theme.soft() };
     let (cells, reach) = (cells_of(model), reach_of(model));
     pick(s, i, model, format!("{}, {cells}, {reach} ahead", model.name()), true).h(CELL_H).child(text(format!("{cells}, {reach}")).font(TICK).color(detail))
 }
@@ -179,7 +178,7 @@ pub fn pick(s: &State, i: usize, model: &'static dyn Model, label: String, close
         .gap(1.0)
         .justify_center()
         .radius(8.0)
-        .fill(if on { t.forecast() } else { t.tint(0.05) })
+        .fill(if on { t.forecast_wash() } else { t.tint(0.05) })
         .hover(t.tint(if on { 0.0 } else { 0.05 }))
         .focusable(true)
         .on_press(move |s: &mut State| {
@@ -188,7 +187,7 @@ pub fn pick(s: &State, i: usize, model: &'static dyn Model, label: String, close
                 s.close_menu();
             }
         })
-        .child(text(model.name()).font(STRONG).color(if on { Color::srgb(WHITE) } else { t.ink() }));
+        .child(text(model.name()).font(STRONG).color(t.ink()));
     // The one in the half that isn't being chosen for.
     if across { cell.border(1.5, t.forecast()) } else { cell }
 }

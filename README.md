@@ -30,7 +30,7 @@ Everything can be done with the mouse:
   the two kinds of watch each have a colour of their own there, and the grey dot counts all the others. In the list your places come first, then
   the urgent ones, then the others on land and at sea. Where there are more than three of a kind, click the line that counts them to see them.
 - The bar at the bottom goes with what the map shows. Over a forecast, the button at its lower left chooses what to show, and the one
-  on the violet strip chooses the model and says which run it's from.
+  at its upper right chooses the model and says which run it's from.
 - The card that button opens also changes the run. Click the run's name for a list of those before it, or the arrows beside it to
   step to the run before or after. The time on show stays put. *Play the runs* goes through them from the oldest to the newest, to
   show how the forecast for that time changed. While an older one is on show the bar and the map say *Older run*, the timeline has
@@ -48,9 +48,9 @@ Keys do the same things, and the menu bar lists them:
 | Choose *Winter, wind and other warnings* in *Layers* | Take every warning but the tornado, severe thunderstorm and flash flood ones off the map, or put them back. They stay in the list, and still notify you |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
-| F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
+| F | Forecasts ahead of now, from weather models. A violet edge round the map, and violet words and a violet dot in the bar, mean it's a forecast, not radar. Same key or Esc for the radar |
 | K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead. Under *Upper air*, the jet stream, spin, temperature and moisture higher up |
-| Click the model's name in the violet bar, then GEFS, Euro ensemble or REFS | See many forecasts together: their average, how far they disagree, or the chance of something like an inch of rain. The three buttons under them choose which, and are dim where there's no such thing |
+| Click the model's name at the right of the bar, then GEFS, Euro ensemble or REFS | See many forecasts together: their average, how far they disagree, or the chance of something like an inch of rain. The three buttons under them choose which, and are dim where there's no such thing |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Press play under the map, or Space | Play or pause the past hour, or a forecast |

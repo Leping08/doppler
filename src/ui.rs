@@ -754,6 +754,23 @@ mod tests {
         assert!(out.is_empty(), "{out:#?}");
     }
 
+    /// That it's a forecast matters more than what follows, which gives way first.
+    #[test]
+    fn whose_forecast_it_is_never_gives_way_in_the_bar() {
+        let scenes: [fn(&mut State); 5] = [
+            |s| forecast::scene_older_of(s, "ifs_ens", Field::Temperature),
+            |s| forecast::scene_older_of(s, "refs", Field::Precipitation),
+            |s| forecast::scene_beside_average(s, Field::Temperature),
+            |s| forecast::scene_many(s, "ifs_ens", Field::Spread(crate::forecast::ensemble::Spread::Pressure)),
+            forecast::scene_offline,
+        ];
+        for (i, scene) in scenes.into_iter().enumerate() {
+            let (_, found) = placed([920.0, 560.0], scene);
+            let ([x, _, w, h], [left, _, room, _], [model, ..]) = (bounds(&found, "whose"), bounds(&found, "headline"), bounds(&found, "model"));
+            assert!(x + w <= left + room && left + room < model && h < 20.0, "{i}: {w:.0} wide and {h:.0} tall, in {room:.0}");
+        }
+    }
+
     #[test]
     fn a_cells_card_leaves_its_rotation_in_view() {
         let (rt, found) = placed([1280.0, 820.0], scenes::cells);

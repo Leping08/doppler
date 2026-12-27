@@ -250,7 +250,7 @@ fn run_row(s: &State, stand: &Stand, is_newest: bool, on: bool, at: i64, now: &Z
         None => ("Looking".to_owned(), format!("Finding out whether it has {}", when(at, now)), false),
     };
     let (ink, soft) = match () {
-        _ if on => (Color::srgb(WHITE), Color::srgb(WHITE).alpha(0.85)),
+        _ if on => (t.ink(), t.prose()),
         _ if ready => (t.ink(), t.soft()),
         _ => (t.soft().alpha(0.7), t.soft().alpha(0.7)),
     };
@@ -266,7 +266,7 @@ fn run_row(s: &State, stand: &Stand, is_newest: bool, on: bool, at: i64, now: &Z
         .px(8.0)
         .items_center()
         .radius(6.5)
-        .fill(if on { t.forecast() } else { t.tint(0.0) })
+        .fill(if on { t.forecast_wash() } else { t.tint(0.0) })
         .hover(t.tint(if on || !ready { 0.0 } else { 0.06 }))
         .focusable(true)
         .on_press(move |s: &mut State| if is_newest { s.show_newest_run() } else { s.choose_run(ms) })
@@ -314,7 +314,7 @@ pub fn instead_of_ahead(s: &State) -> Option<String> {
 }
 
 pub fn back_button(s: &State) -> Option<El> {
-    let white = Color::srgb(WHITE);
+    let t = s.theme;
     s.forecast.chosen_run()?;
     let button = row()
         .key("run-newest")
@@ -325,11 +325,11 @@ pub fn back_button(s: &State) -> Option<El> {
         .px(9.0)
         .items_center()
         .radius(6.5)
-        .fill(white.alpha(0.17))
-        .hover(white.alpha(0.1))
+        .fill(t.news(false))
+        .hover(t.tint(0.05))
         .focusable(true)
         .on_press(State::show_newest_run)
-        .child(text("Back to newest").font(CLOCK).color(white));
+        .child(text("Back to newest").font(CLOCK).color(t.ink()));
     Some(button)
 }
 
