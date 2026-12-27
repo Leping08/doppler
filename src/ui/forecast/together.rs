@@ -43,6 +43,20 @@ pub fn title(s: &State, side: Side) -> String {
     format!("{} {word}", model.name())
 }
 
+/// Both at once, where an older run has to be named beside it: "REFS average of 14". `None` for a single forecast.
+pub fn counted(s: &State, side: Side) -> Option<String> {
+    let model = model_in(s, side);
+    model.members()?;
+    let (what, word) = match s.forecast.field().view() {
+        View::Average => ("average", "of"),
+        // Shorter than disagreement, as the value at the pointer has it.
+        View::Disagreement => ("spread", "of"),
+        View::Chance => ("chance", "from"),
+    };
+    let of = members(s, side).map_or_else(String::new, |of| format!(" {word} {of}"));
+    Some(format!("{} {what}{of}", model.name()))
+}
+
 /// What the numbers mean, for the bar. With something else to say there too, it's shorter.
 pub fn meaning(s: &State, now: &Zoned, alone: bool) -> Option<String> {
     let many = how_many(s, Side::Left)?;

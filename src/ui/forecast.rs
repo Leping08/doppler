@@ -127,7 +127,12 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
         (_, None) => ("Finding the newest run".to_owned(), false),
     };
     let name = s.forecast.model().name();
-    let whose = together::what(s, Side::Left).map_or_else(|| format!("{name} forecast"), |what| format!("{name}: {}", lower_first(&what)));
+    let whose = match together::what(s, Side::Left) {
+        None => format!("{name} forecast"),
+        // The time comes after it, and an older run leaves less room for both.
+        Some(_) if s.forecast.chosen_run().is_some() => together::counted(s, Side::Left).unwrap_or_default(),
+        Some(what) => format!("{name}: {}", lower_first(&what)),
+    };
     (format!("{whose} \u{b7} {words}"), bad)
 }
 
@@ -976,14 +981,14 @@ mod tests {
     #[test]
     fn an_older_run_of_many_forecasts_still_says_what_it_is() {
         for (id, field, said) in [
-            ("refs", Field::Temperature, "REFS average, "),
-            ("gefs", Field::Spread(Spread::Temperature), "GEFS disagreement, "),
-            ("ifs_ens", Field::Chance(Chance::RainInch), "Euro ensemble chance, "),
+            ("refs", Field::Temperature, "REFS average"),
+            ("gefs", Field::Spread(Spread::Temperature), "GEFS spread"),
+            ("ifs_ens", Field::Chance(Chance::RainInch), "Euro ensemble chance"),
         ] {
             let mut s = State::new();
             scene_older_of(&mut s, id, field);
             assert!(runs::header_text(&s).starts_with(said), "{}", runs::header_text(&s));
-            assert!(headline(&s, &Zoned::now()).0.contains("forecasts"), "{id}");
+            assert!(headline(&s, &Zoned::now()).0.starts_with(said), "{id}");
         }
     }
 

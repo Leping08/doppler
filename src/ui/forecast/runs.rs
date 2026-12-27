@@ -14,6 +14,8 @@ const PLAY_H: f32 = 28.0;
 /// Two lines of small print.
 const WORDS_H: f32 = 32.0;
 const ROW_H: f32 = 24.0;
+/// What a run's name over the map takes, with what's under it.
+const ONE_LINE_H: f32 = 54.0;
 /// The warnings' list keeps at least this much of the window beside a long list of runs.
 const WARNINGS_H: f32 = 150.0;
 
@@ -41,7 +43,10 @@ pub fn height(s: &State) -> f32 {
 /// The list scrolls where it would leave no room for the warnings.
 fn list_h(s: &State, above: f32) -> f32 {
     let rows = moment(s).map_or(0, |at| s.forecast.stands(at, now_ms()).len()).max(1);
-    let room = s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN - BESIDE - 2.0 * choose::PAD - above;
+    // What says over the map that a run is an older one stays in sight. There's room for it before one is chosen too, or the list
+    // would move under the mouse.
+    let top = clear_top(s) + ONE_LINE_H;
+    let room = s.window[1] - top - dock_h(s) - 2.0 * MARGIN - BESIDE - 2.0 * choose::PAD - above;
     let room = if s.list_open { room - WARNINGS_H } else { room };
     (rows as f32 * ROW_H).min(room.max(2.0 * ROW_H))
 }
@@ -334,7 +339,7 @@ pub fn back_button(s: &State) -> Option<El> {
 pub fn header_h(s: &State) -> f32 {
     match header_words(s, &Zoned::now()) {
         Some((_, _, Some(_))) => 72.0,
-        Some(_) => 54.0,
+        Some(_) => ONE_LINE_H,
         None => 0.0,
     }
 }
@@ -346,8 +351,7 @@ fn header_words(s: &State, now: &Zoned) -> Option<(String, bool, Option<String>)
     }
     let (chosen, now_ms) = (s.forecast.chosen_run()?, now.timestamp().as_millisecond());
     let missing = missing(s, Side::Left, now).filter(|(_, bad)| *bad).map(|(words, _)| words);
-    let model = s.forecast.model();
-    let whose = if model.members().is_some() { format!("{},", together::title(s, Side::Left)) } else { model.name().to_owned() };
+    let whose = together::counted(s, Side::Left).map_or_else(|| s.forecast.model().name().to_owned(), |what| what + ",");
     let run = format!("{whose} {}, {}", run_words(chosen, now), ago((now_ms - chosen) / 1000));
     Some((run, s.forecast.older_run(now_ms).is_some(), missing))
 }
