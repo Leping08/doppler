@@ -87,6 +87,11 @@ impl Client {
         Self { patient: true, ..Self::new() }
     }
 
+    /// Both: it lets the radar go first, and doesn't say which app is asking.
+    pub fn patient_unnamed() -> Self {
+        Self { patient: true, ..Self::unnamed() }
+    }
+
     /// One just like it with no connections open yet.
     pub fn renewed(&self) -> Self {
         Self { patient: self.patient, ..Self::called(self.name) }

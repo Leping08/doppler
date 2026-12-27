@@ -361,7 +361,7 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
 
 fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update)) {
     const IDLE: Duration = Duration::from_secs(3600);
-    let mut connection = Connection::patient();
+    let mut connection = Connection::patient_unnamed();
     let mut following: Vec<usize> = Vec::new();
     let mut known: Vec<Vec<Listed>> = vec![Vec::new(); MODELS.len()];
     // The runs of the model beside it that each was last looked through for.
@@ -442,11 +442,11 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
 // ---- pictures
 
 fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
-    let (mut client, mut made) = (Client::patient(), 0);
+    let (mut client, mut made) = (Client::patient_unnamed(), 0);
     loop {
         let (frame, renewed) = shared.take();
         if renewed != made {
-            (client, made) = (Client::patient(), renewed);
+            (client, made) = (Client::patient_unnamed(), renewed);
         }
         match fetch(&client, shared, &frame) {
             // These stay under way until the map has heard, or it might ask for them again.
@@ -741,7 +741,7 @@ mod tests {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
         let (id, field) = (model(&var("MODEL")), serde_json::from_value::<Field>(var("FIELD").into()).unwrap());
         let wanted: Vec<Lead> = var("HOURS").split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
-        let (client, shared, model) = (Client::patient(), Shared::default(), MODELS[id]);
+        let (client, shared, model) = (Client::patient_unnamed(), Shared::default(), MODELS[id]);
         let out = |run: &Run| {
             let list = from_hosts(id, |host| pages(&address(host, &model.listing(*run)), |url| client.text(url))).unwrap();
             let out: Vec<Lead> = list.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, *run, key)).collect();

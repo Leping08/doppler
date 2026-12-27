@@ -104,6 +104,10 @@ impl Connection {
         Self::over(Client::unnamed())
     }
 
+    pub fn patient_unnamed() -> Self {
+        Self::over(Client::patient_unnamed())
+    }
+
     fn over(client: Client) -> Self {
         Self { client, watch: Watch::new(), failures: 0 }
     }
