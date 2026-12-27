@@ -67,14 +67,20 @@ pub fn centers(s: &State, side: Side, taken: &mut Vec<[f32; 4]>) -> El {
     layer
 }
 
-/// Each line's pressure, here and there along it, where nothing else is written.
+/// Each line's value, here and there along it, where nothing else is written.
 pub fn lines(s: &State, side: Side, taken: &mut Vec<[f32; 4]>) -> El {
     const APART: f64 = 270.0;
     let mut layer = layer("isobars");
     let Some(isobars) = s.forecast_picture(side).and_then(|picture| picture.isobars.as_ref()) else { return layer };
-    let [twos, ones] = isobars::finer(s.camera.zoom).map(|shown| shown > 0.6);
+    let [_, second, third] = isobars.steps;
+    // The finest lines there are now.
+    let step = match isobars::finer(s.camera.zoom).map(|shown| shown > 0.6) {
+        [_, true] => third,
+        [true, _] => second,
+        _ => isobars.steps[0],
+    };
     let corners = [[0.0, 0.0], s.size].map(|at| s.camera.unproject(at, s.size));
-    let labels = isobars.labels(s.camera.scale(), APART, corners).filter(|label| label.value % 4 == 0 || twos && label.value % 2 == 0 || ones);
+    let labels = isobars.labels(s.camera.scale(), APART, corners).filter(|label| label.value % step == 0);
     for label in labels {
         let [x, y] = s.camera.project(label.at, s.size);
         let room = [x - 17.0, y - 8.0, x + 17.0, y + 8.0];

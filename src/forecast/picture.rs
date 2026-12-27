@@ -3,7 +3,7 @@
 use super::field::{DRY_RATE, Field, Kind};
 use super::grib::Message;
 use super::grid::Grid;
-use super::isobars::Isobars;
+use super::isobars::{self, Isobars, MISSING};
 use super::{HOUR_MS, Lead, Part, Run};
 use crate::geo::Point;
 use crate::net::Result;
@@ -238,7 +238,10 @@ fn bearing(degrees: f64) -> u8 {
 impl Picture {
     /// Works out everything that's drawn from it, so call this off the main thread.
     pub(super) fn new(field: Field, run: Run, lead: Lead, grid: Grid, codes: Vec<u16>, bearings: Vec<u8>) -> Self {
-        let isobars = (field == Field::Pressure).then(|| Isobars::find(&grid, &codes));
+        let isobars = (field == Field::Pressure).then(|| {
+            let raw: Vec<f32> = codes.iter().map(|code| field.read(*code).map_or(MISSING, |v| v.0)).collect();
+            Isobars::find(&grid, &raw, isobars::PRESSURE)
+        });
         Self { field, run, lead, grid, codes, bearings, isobars }
     }
 

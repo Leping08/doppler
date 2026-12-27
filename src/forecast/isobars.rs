@@ -1,5 +1,6 @@
-//! What goes over a pressure map: the pressure its lines follow, where to write their values, and the highs and lows.
-//! The thread that fetched the picture works it all out once, so moving the map only looks it up.
+//! What goes over a pressure map: the pressure its lines follow, where to write their values, and the highs and lows. It does
+//! the same for anything else with lines over it. The thread that fetched the picture works it all out once, so moving the map
+//! only looks it up.
 //!
 //! Over mountains a model's guess at sea-level pressure is full of specks a few cells wide. The lines, highs and lows
 //! are found in a smoothed copy without them. Colours, and the value under the pointer, are still the model's own.
@@ -7,7 +8,6 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
-use super::field::Field;
 use super::grid::Grid;
 use crate::geo::{Point, distance_bearing};
 
@@ -30,8 +30,14 @@ const LEAST_DEPTH: f32 = 1.0;
 /// as a power of two, at the least and at the most.
 const LATTICE: [u32; 2] = [4, 9];
 
-/// Where there's no pressure, in the smoothed copy.
+/// Where there's nothing to follow, in the smoothed copy.
 pub const MISSING: f32 = -1.0;
+
+/// How far apart lines are: those always there, then those that come between them as the map comes closer. Each goes into the
+/// one before a whole number of times.
+pub type Steps = [i32; 3];
+/// In hPa.
+pub const PRESSURE: Steps = [4, 2, 1];
 
 #[derive(Debug)]
 pub struct Isobars {
@@ -39,8 +45,9 @@ pub struct Isobars {
     pub rows: usize,
     /// The smoothed copy has every so many of the picture's columns and rows, from the first.
     pub every: usize,
-    /// In hPa, or [`MISSING`].
+    /// In the lines' units, or [`MISSING`].
     pub smooth: Vec<f32>,
+    pub steps: Steps,
     /// By square.
     labels: Vec<Written>,
     pub centers: Vec<Center>,
@@ -62,7 +69,6 @@ struct Written {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Label {
     pub at: Point,
-    /// In whole hPa.
     pub value: i32,
 }
 
@@ -71,23 +77,22 @@ pub struct Label {
 pub struct Center {
     pub at: Point,
     pub is_high: bool,
-    /// The model's own value there, in hPa.
+    /// The model's own value there.
     pub value: f32,
-    /// How far it stands out from the way to a stronger one, in hPa.
+    /// How far it stands out from the way to a stronger one.
     pub depth: f32,
     /// How far off that one is, across the world as 1.
     pub reach: f64,
 }
 
-/// How strongly the lines for every 2 hPa and for every 1 hPa show. Those for every 4 always do.
+/// How strongly the lines at the second of their [`Steps`] and at the third show. Those at the first always do.
 pub fn finer(zoom: f64) -> [f32; 2] {
     [13.9, 15.7].map(|from| ((zoom - from) / 0.5).clamp(0.0, 1.0) as f32)
 }
 
 impl Isobars {
-    /// From a pressure picture's codes.
-    pub fn find(grid: &Grid, codes: &[u16]) -> Self {
-        let raw: Vec<f32> = codes.iter().map(|code| Field::Pressure.read(*code).map_or(MISSING, |v| v.0)).collect();
+    /// From a value for each cell, or [`MISSING`].
+    pub fn find(grid: &Grid, raw: &[f32], steps: Steps) -> Self {
         let middle = grid.rows / 2;
         let row_km = distance_bearing(grid.at(grid.cols as f64 / 2.0, middle as f64), grid.at(grid.cols as f64 / 2.0, middle as f64 + 1.0)).0 / 1000.0;
         let apart = if grid.wraps() { WORLD_APART_KM } else { APART_KM };
@@ -96,18 +101,18 @@ impl Isobars {
             every = 1;
         }
         let [cols, rows] = [grid.cols, grid.rows].map(|n| (n - 1) / every + 1);
-        let light = smoothed(grid, &raw, 1, LIGHT_KM, every);
-        let mut smooth = smoothed(grid, &raw, 1, REACH_KM, every);
+        let light = smoothed(grid, raw, 1, LIGHT_KM, every);
+        let mut smooth = smoothed(grid, raw, 1, REACH_KM, every);
         let rough: Vec<f32> = smooth.iter().zip(&light).map(|(a, b)| if *a >= 0.0 && *b >= 0.0 { (a - b).abs() } else { MISSING }).collect();
         let usual = smoothed(grid, &rough, every, AROUND_KM, 1);
         for ((smooth, light), usual) in smooth.iter_mut().zip(light).zip(usual).filter(|((a, b), _)| **a >= 0.0 && *b >= 0.0) {
             let lost = ((*smooth - light - UNUSUAL * usual - LOST[0]) / (LOST[1] - LOST[0])).clamp(0.0, 1.0);
             *smooth += (light - *smooth) * lost * lost * (3.0 - 2.0 * lost);
         }
-        let mut found = Self { cols, rows, every, smooth, labels: Vec::new(), centers: Vec::new() };
+        let mut found = Self { cols, rows, every, smooth, steps, labels: Vec::new(), centers: Vec::new() };
         (found.labels, found.centers) = std::thread::scope(|scope| {
             let centers = [false, true].map(|is_high| scope.spawn({
-                let (found, raw) = (&found, &raw);
+                let found = &found;
                 move || found.stand_outs(grid, raw, row_km, is_high)
             }));
             let labels = found.label(grid);
@@ -182,9 +187,9 @@ impl Isobars {
         let mut finer = 0..labels.len();
         for lattice in (LATTICE[0]..LATTICE[1]).rev() {
             let mut best = HashMap::default();
-            // From far out only every second or fourth line is there.
-            let each = if lattice < 6 { 4 } else if lattice < 8 { 2 } else { 1 };
-            for label in labels[finer.clone()].iter().filter(|label| label.value % each == 0) {
+            // From far out the lines between aren't there.
+            let step = self.steps[if lattice < 6 { 0 } else if lattice < 8 { 1 } else { 2 }];
+            for label in labels[finer.clone()].iter().filter(|label| label.value as i32 % step == 0) {
                 keep(&mut best, lattice, label.value, label.at);
             }
             let from = labels.len();
@@ -192,11 +197,12 @@ impl Isobars {
             finer = from..labels.len();
         }
         // The rounder values first, since they get the room.
-        labels.sort_unstable_by_key(|label| (label.square, std::cmp::Reverse(label.value.trailing_zeros().min(2)), label.value));
+        let first_step = |value: i16| self.steps.iter().position(|step| value as i32 % step == 0);
+        labels.sort_unstable_by_key(|label| (label.square, first_step(label.value), label.value));
         labels
     }
 
-    /// The tops of the smoothed pressure, or the bottoms. Every cell belongs to the top its steepest way up leads to. Then,
+    /// The tops of the smoothed copy, or the bottoms. Every cell belongs to the top its steepest way up leads to. Then,
     /// from the highest pass between two tops down, the lower one joins the higher: how far down that pass is says how much
     /// it stands out.
     fn stand_outs(&self, grid: &Grid, raw: &[f32], row_km: f64, is_high: bool) -> Vec<Center> {
@@ -403,9 +409,16 @@ impl Exp2 for u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::field::Field;
 
     fn hrrr() -> Grid {
         Grid::lambert(1799, 1059, [21.138123, 237.280472], [3000.0; 2], 262.5, [38.5; 2], 6_371_229.0).unwrap()
+    }
+
+    /// As a pressure picture has them.
+    fn find(grid: &Grid, codes: &[u16]) -> Isobars {
+        let raw: Vec<f32> = codes.iter().map(|code| Field::Pressure.read(*code).map_or(MISSING, |v| v.0)).collect();
+        Isobars::find(grid, &raw, PRESSURE)
     }
 
     /// A slope from west to east with a deep, tight low on it, and specks over the west.
@@ -423,7 +436,7 @@ mod tests {
     fn specks_go_and_a_storm_keeps_its_depth() {
         let (grid, low) = (hrrr(), Point::from_lat_lon(30.0, -90.0));
         let codes = weather(&grid, low);
-        let found = Isobars::find(&grid, &codes);
+        let found = find(&grid, &codes);
         let lows: Vec<_> = found.centers.iter().filter(|c| !c.is_high).collect();
         assert_eq!(lows.len(), 1, "{:?}", found.centers);
         let (off, _) = distance_bearing(lows[0].at, low);
@@ -453,7 +466,7 @@ mod tests {
             1016.0 + (at.lat() as f32 - 40.0) * 0.1 - 45.0 * (-(km / 80.0).powi(2)).exp() as f32 + speck
         };
         let codes: Vec<u16> = (0..grid.len()).map(|i| Field::Pressure.code(value(i), None)).collect();
-        let found = Isobars::find(&grid, &codes);
+        let found = find(&grid, &codes);
         let marked: Vec<_> = found.centers.iter().filter(|c| c.depth >= 4.0).collect();
         assert!(marked.iter().all(|c| !c.is_high && distance_bearing(c.at, storm).0 < 40_000.0), "{marked:?}");
         assert!(marked.len() == 1 && marked[0].depth > 30.0 && marked[0].value < 975.0, "{marked:?}");
@@ -462,7 +475,7 @@ mod tests {
     #[test]
     fn values_are_written_on_their_own_lines_and_stay_put() {
         let grid = hrrr();
-        let found = Isobars::find(&grid, &weather(&grid, Point::from_lat_lon(30.0, -90.0)));
+        let found = find(&grid, &weather(&grid, Point::from_lat_lon(30.0, -90.0)));
         let corners = [Point::from_lat_lon(48.0, -120.0), Point::from_lat_lon(26.0, -75.0)];
         let seen: Vec<Label> = found.labels(12.6f64.exp2(), 240.0, corners).collect();
         assert!(seen.len() > 5, "{seen:?}");
@@ -491,7 +504,7 @@ mod tests {
             if lat < -80.0 { f32::NAN } else { 1000.0 + 30.0 * (-(away / 12.0).powi(2)).exp() }
         };
         let codes: Vec<u16> = (0..grid.len()).map(|i| Field::Pressure.code(value(i), None)).collect();
-        let found = Isobars::find(&grid, &codes);
+        let found = find(&grid, &codes);
         assert_eq!(found.every, 1);
         assert!(found.centers.iter().any(|c| c.is_high && c.at.lon().abs() < 0.1 && (c.value - 1030.0).abs() < 0.1), "{:?}", found.centers);
         assert_eq!(found.smooth[180 * 360 + 7], MISSING);
