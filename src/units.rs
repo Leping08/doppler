@@ -243,6 +243,19 @@ pub fn lasts(starts: Option<Timestamp>, ends: Timestamp, open_ended: bool, now: 
     }
 }
 
+/// How far off a time to come is, in the unit that suits it. `None` when it's now.
+pub fn time_until(ms: i64, now_ms: i64) -> Option<(i64, &'static str)> {
+    let minutes = (ms - now_ms).max(0) / 60_000;
+    let hours = (minutes + 30) / 60;
+    Some(match minutes {
+        0 => return None,
+        ..60 => (minutes, "min"),
+        60..90 => (1, "hour"),
+        _ if hours < 72 => (hours, "hours"),
+        _ => ((hours + 12) / 24, "days"),
+    })
+}
+
 /// A time of day on the clock that `now` is from, with the day unless it's today.
 pub fn clock(time: Timestamp, now: &Zoned) -> String {
     let time = time.to_zoned(now.time_zone().clone());

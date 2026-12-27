@@ -230,6 +230,15 @@ pub fn time(s: &State, width: f32) -> El {
         .child(words)
 }
 
+/// "in 13 min", "in 7 hr", with little room for more.
+fn ahead(ms: i64, now_ms: i64) -> String {
+    match units::time_until(ms, now_ms) {
+        None => "now".to_owned(),
+        Some((n, "hour" | "hours")) => format!("in {n} hr"),
+        Some((n, unit)) => format!("in {n} {unit}"),
+    }
+}
+
 pub fn time_words(s: &State) -> (String, String, Color) {
     let t = s.theme;
     let clock = |ms: i64| jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
@@ -237,9 +246,7 @@ pub fn time_words(s: &State) -> (String, String, Color) {
         let now = jiff::Zoned::now();
         return match s.forecast_ms() {
             Some(ms) => {
-                let hours = ((ms - now_ms()).max(0) / 60_000 + 30) / 60;
-                let ahead = if hours < 72 { format!("in {hours} hr") } else { format!("in {} days", (hours + 12) / 24) };
-                (forecast::when(ms, &now), ahead, t.forecast_ink())
+                (forecast::when(ms, &now), ahead(ms, now_ms()), t.forecast_ink())
             }
             None => ("\u{2013}".into(), "Loading".into(), t.soft()),
         };
@@ -472,4 +479,15 @@ pub fn notes(s: &State) -> El {
 fn note(t: Theme, words: String, trouble: bool) -> El {
     let words = text(words).font(bar_font(12.5, 500.0)).color(if trouble { t.amber() } else { t.ink() }).wrap();
     glass(t, row().role("status").px(12.0).py(6.0).child(words)).radius(13.0).inert()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_forecast_under_an_hour_off_is_told_in_minutes() {
+        let said = [0, 13, 59, 60, 100, 72 * 60].map(|minutes| ahead(minutes * 60_000, 0));
+        assert_eq!(said, ["now", "in 13 min", "in 59 min", "in 1 hr", "in 2 hr", "in 3 days"]);
+    }
 }

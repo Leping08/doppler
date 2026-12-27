@@ -113,9 +113,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.window[0] == 0.0 {
         return root;
     }
-    if s.forecast.on {
-        root = root.child(forecast::frame(s));
-    }
     root = root.child(parts::credits(s)).child(parts::notes(s)).children(parts::under_the_finger(s));
     root = root.children(tabs::controls(s));
     if let Some(card) = forecast::credit_card(s) {

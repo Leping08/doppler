@@ -43,11 +43,6 @@ pub fn dock(s: &State) -> El {
     col().key("dock").role("group").label("Forecast").w(DOCK_W).h(H).px(DOCK_PAD).pt(6.0).gap(4.0).child(strip(s, &now)).child(timeline(s, &now)).child(bottom)
 }
 
-/// A violet edge around the whole map.
-pub fn frame(s: &State) -> El {
-    el().key("forecast-frame").absolute(0.0, 0.0).w_full().h_full().border(2.0, s.theme.forecast()).inert().frame_motion(Anim::INSTANT)
-}
-
 // ---- words
 
 /// A time to come, always with its day: "Sat 8 PM". A week on, that day could be either of two, so it has its date.
@@ -68,14 +63,7 @@ fn hour_of(time: &Zoned) -> String {
 }
 
 fn ahead(ms: i64, now_ms: i64) -> String {
-    let minutes = (ms - now_ms).max(0) / 60_000;
-    let hours = (minutes + 30) / 60;
-    match minutes {
-        ..60 => format!("{} min ahead", minutes.max(1)),
-        60..90 => "1 hour ahead".to_owned(),
-        _ if hours < 72 => format!("{hours} hours ahead"),
-        _ => format!("{} days ahead", (hours + 12) / 24),
-    }
+    units::time_until(ms, now_ms).map_or_else(|| "now".to_owned(), |(n, unit)| format!("{n} {unit} ahead"))
 }
 
 /// When a run began, with the day unless it's today: "11 AM run", "Fri 7 PM run".
@@ -885,7 +873,7 @@ mod tests {
     #[test]
     fn how_far_ahead_is_in_minutes_then_hours_then_days() {
         let said = [0, 20, 60, 89, 100, 7 * 60 + 10, 71 * 60, 72 * 60, 15 * 24 * 60].map(|minutes| ahead(minutes * 60_000, 0));
-        assert_eq!(said, ["1 min ahead", "20 min ahead", "1 hour ahead", "1 hour ahead", "2 hours ahead", "7 hours ahead", "71 hours ahead", "3 days ahead", "15 days ahead"]);
+        assert_eq!(said, ["now", "20 min ahead", "1 hour ahead", "1 hour ahead", "2 hours ahead", "7 hours ahead", "71 hours ahead", "3 days ahead", "15 days ahead"]);
     }
 
     #[test]

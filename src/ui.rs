@@ -172,9 +172,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
     root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
-    if s.forecast.on {
-        root = root.child(forecast::frame(s));
-    }
     root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
     if let Some(header) = forecast::run_header(s) {
         root = root.child(header);

@@ -88,7 +88,7 @@ On a computer keys do the same things, and on a Mac the menu bar lists them. On 
 | Click *Satellite* | See clouds without the radar. Warnings still show and notify you. Choosing a radar, a product, rotation, a cross-section or side by side goes to the radar's view, and so does clicking a notification. Storm cells need the radar, and measuring gives no beam height here |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar or the satellite, whichever you came from |
-| F | Forecasts ahead of now, from weather models. A violet edge round the map, and violet words and a violet dot in the bar, mean it's a forecast, not radar. Same key or Esc for the radar or the satellite, whichever you came from |
+| F | Forecasts ahead of now, from weather models. Violet words and a violet dot in the bar mean it's a forecast, not radar. Same key or Esc for the radar or the satellite, whichever you came from |
 | K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead. Under *Upper air*, the jet stream, spin, temperature and moisture higher up |
 | Click the model's name at the right of the bar, then GEFS, Euro ensemble or REFS | See many forecasts together: their average, how far they disagree, or the chance of something like an inch of rain. The three buttons under them choose which, and are dim where there's no such thing |
 | Z | Write a forecast's values across the map. Off until you ask for it |
