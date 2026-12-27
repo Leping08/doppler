@@ -106,7 +106,7 @@ fn content(s: &State, [w, most]: [f32; 2]) -> El {
         .pb(PAD)
         .scroll(ScrollSpec::default())
         .child(diagram(s, shown, [inner, diagram_h]))
-        .child(legend(s, shown, inner))
+        .child(legend(s, shown, [inner, diagram_h]))
         .children(lines.into_iter().map(|line| line_row(t, line)).collect::<Vec<_>>())
         .child(winds(s, &shown.column.profile, inner))
         .child(text("Click elsewhere on the map to move it").key("sounding-hint").font(TICK).color(t.soft()).pt(6.0));
@@ -157,8 +157,8 @@ fn reasons(s: &State, shown: &Shown, now: &Zoned) -> Vec<String> {
     let mut reasons = Vec::new();
     match choice.other {
         Other::No => {}
-        Other::Parent if map == "HRRR" => reasons.push("The HRRR on the map isn\u{2019}t read by height, so this is from the RAP, the coarser model it starts from".to_owned()),
-        Other::Parent => reasons.push(format!("The {map} on the map isn\u{2019}t read by height, so this is from the coarser RAP")),
+        Other::Parent if map == "HRRR" => reasons.push("The HRRR on the map is read at only a few heights, so this is from the RAP, the coarser model it starts from".to_owned()),
+        Other::Parent => reasons.push(format!("The {map} on the map is read at only a few heights, so this is from the coarser RAP")),
         Other::FewHeights => reasons.push(format!("The {map} on the map has too few heights for this, so it\u{2019}s from the {maker}")),
         Other::OffRap => reasons.push(format!("This spot is outside the RAP\u{2019}s area, so it\u{2019}s from the {maker}")),
         Other::PastRap => reasons.push(format!("The RAP doesn\u{2019}t go this far ahead, so it\u{2019}s from the {maker}")),
@@ -213,11 +213,21 @@ fn heights(units: Units) -> [f64; 5] {
     }
 }
 
+/// The room for the lines themselves in a diagram of this size, and where things go in it.
+fn chart(shown: &Shown, [w, h]: [f32; 2]) -> ([f32; 2], Chart) {
+    let plot = [w - HEIGHTS_W - BARBS_W, h - 16.0];
+    (plot, Chart::fit(&shown.column.profile, shown.lift.as_ref(), plot))
+}
+
+/// The rising air has its line on a diagram of this size.
+fn shows_rising(shown: &Shown, size: [f32; 2]) -> bool {
+    shown.lift.as_ref().is_some_and(|lift| chart(shown, size).1.rising(lift).is_some())
+}
+
 fn diagram(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> El {
     let t = s.theme;
     let (profile, lift) = (&shown.column.profile, shown.lift.as_ref());
-    let plot = [w - HEIGHTS_W - BARBS_W, h - 16.0];
-    let chart = Chart::fit(profile, lift, plot);
+    let (plot, chart) = chart(shown, [w, h]);
     let mut shape = Shape::new();
     let faint = |strength: f32| t.tint(strength);
     for hpa in PRESSURES {
@@ -252,8 +262,8 @@ fn diagram(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> El {
         shape = shape.stroke(line, 2.4, t.damp());
     }
     shape = shape.stroke(chart.temperature(profile), 2.4, t.warm());
-    if let Some(lift) = lift {
-        shape = dashes(shape, &chart.rising(lift), t.ink());
+    if let Some(rising) = lift.and_then(|lift| chart.rising(lift)) {
+        shape = dashes(shape, &rising, t.ink());
     }
     let ground_y = chart.y(profile.ground().hpa);
     shape = shape.rect([0.0, ground_y, plot[0], plot[1] - ground_y], faint(0.12)).line([0.0, ground_y], [plot[0], ground_y], 1.2, LineCap::Butt, t.soft());
@@ -364,7 +374,7 @@ fn barbs(s: &State, profile: &Profile, chart: &Chart, h: f32) -> El {
 }
 
 /// What the lines are, or while the pointer is over them, what they say there.
-fn legend(s: &State, shown: &Shown, inner: f32) -> El {
+fn legend(s: &State, shown: &Shown, [inner, diagram_h]: [f32; 2]) -> El {
     let t = s.theme;
     let line = row().key("sounding-legend").w(inner).h(LEGEND_H).gap(12.0).items_center();
     if let Some(down) = s.soundings.on.as_ref().and_then(|on| on.hover) {
@@ -375,8 +385,8 @@ fn legend(s: &State, shown: &Shown, inner: f32) -> El {
         let stroke = if dashed { dashes(stroke, &[[0.0, 3.0], [14.0, 3.0]], color) } else { stroke.line([0.0, 3.0], [14.0, 3.0], 2.4, LineCap::Butt, color) };
         row().gap(5.0).items_center().child(canvas(stroke).size(14.0, 6.0)).child(text(name).font(SMALL).color(t.soft()))
     };
-    let rising = key("Rising air", t.ink(), true).help("How air lifted from near the ground would cool. It rises by itself where it's warmer than the air around it, shaded in orange, and has to be pushed where it's colder, shaded in blue");
-    line.child(key("Temperature", t.warm(), false)).child(key("Dew point", t.damp(), false)).child(rising)
+    let rising = shows_rising(shown, [inner, diagram_h]).then(|| key("Rising air", t.ink(), true).key("sounding-rising").help("How air lifted from near the ground would cool. It rises by itself where it's warmer than the air around it, shaded in orange, and has to be pushed where it's colder, shaded in blue"));
+    line.child(key("Temperature", t.warm(), false)).child(key("Dew point", t.damp(), false)).children(rising)
 }
 
 fn pointed(units: Units, profile: &Profile, hpa: f64) -> String {
@@ -619,7 +629,7 @@ mod tests {
 
     #[test]
     fn it_says_why_it_is_not_from_the_model_on_the_map() {
-        assert_eq!(why(|_| {}), ["The HRRR on the map isn\u{2019}t read by height, so this is from the RAP, the coarser model it starts from"]);
+        assert_eq!(why(|_| {}), ["The HRRR on the map is read at only a few heights, so this is from the RAP, the coarser model it starts from"]);
         assert!(why(|choice| choice.other = Other::No).is_empty());
         let gfs = |other: Other| {
             let mut words = why(|choice| (choice.ask.maker, choice.other) = (Maker::Gfs, other));

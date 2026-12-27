@@ -93,10 +93,15 @@ impl Chart {
         profile.levels().iter().filter(|level| level.hpa >= TOP)
     }
 
-    /// The way of the rising air, as far as it goes by itself. Air that never does is followed until its moisture condenses.
-    pub fn rising(&self, lift: &Lift) -> Line {
+    /// The way of the rising air, as far as it goes by itself. Air that never does is followed until its moisture condenses, and
+    /// may have gone too short a way by then to see.
+    pub fn rising(&self, lift: &Lift) -> Option<Line> {
+        /// Two dashes, in points.
+        const SEEN: f32 = 14.0;
         let end = lift.free.map_or(lift.cloud, |[_, stop]| stop).hpa;
-        lift.path.iter().filter(|[hpa, _]| *hpa >= end - 1.0).map(|[hpa, temp_c]| self.at(*temp_c, *hpa)).collect()
+        let line: Line = lift.path.iter().filter(|[hpa, _]| *hpa >= end - 1.0).map(|[hpa, temp_c]| self.at(*temp_c, *hpa)).collect();
+        let long: f32 = line.windows(2).map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1])).sum();
+        (long >= SEEN).then_some(line)
     }
 
     /// Between the rising air and the air around it: where it's pushed up, and where it's held down. Each has its two sides.
@@ -146,8 +151,19 @@ mod tests {
             let chart = Chart::fit(&profile, lift.as_ref(), [200.0, 300.0]);
             let on_page = |line: &Line| line.iter().all(|[x, y]| (0.0..=200.0).contains(x) && (0.0..=300.0).contains(y));
             assert!(on_page(&chart.temperature(&profile)));
-            assert!(lift.is_none_or(|lift| on_page(&chart.rising(&lift))));
+            assert!(lift.and_then(|lift| chart.rising(&lift)).is_none_or(|line| on_page(&line)));
         }
+    }
+
+    #[test]
+    fn a_rise_too_short_to_see_has_no_line() {
+        let drawn = |example: Example| {
+            let profile = example.profile();
+            let lift = profile.most_unstable().unwrap();
+            Chart::fit(&profile, Some(&lift), [230.0, 330.0]).rising(&lift).is_some()
+        };
+        assert!(drawn(Example::Stormy) && drawn(Example::Capped));
+        assert!(!drawn(Example::Icy), "its moisture condenses as soon as it's lifted");
     }
 
     #[test]

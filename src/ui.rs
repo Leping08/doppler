@@ -760,4 +760,15 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_soundings_legend_names_only_the_lines_on_the_diagram() {
+        use crate::sounding::example::Example;
+        for size in [[920.0, 560.0], [1280.0, 820.0]] {
+            for (example, rises) in [(Example::Stormy, true), (Example::Capped, true), (Example::Icy, false)] {
+                let (_, found) = placed(size, move |s| sounding::scene(s, example));
+                assert_eq!(found.iter().any(|(key, _)| key == "sounding-rising"), rises, "{size:?}");
+            }
+        }
+    }
 }

@@ -158,8 +158,8 @@ left.
   them, and `ui/streets.rs` writes the names and credits. Without them the embedded map still works.
 - `radar.rs` holds what has come from the radar on show, and changes to another one or another tilt.
 - `sounding.rs` is the air above one spot in a forecast. It follows the timeline once that rests, never fetches while it
-  plays, and keeps the last few files in memory. `sounding/source.rs` chooses the model and run: the GFS for itself, the RAP
-  under the HRRR and RRFS, which aren't read by height, and the GFS wherever neither will do. The panel says which, and why.
+  plays, and keeps the last few files in memory. `sounding/source.rs` starts from the run on the map and chooses the model: the GFS for itself, the RAP
+  under the HRRR and RRFS, which are read at only a few heights, and the GFS wherever neither will do. The panel says which, and why.
   NOAA's [NOMADS](https://nomads.ncep.noaa.gov) cuts out the piece of the file, two degrees across, so it's never told the
   exact spot. `sounding/feed.rs` asks for one at a time, ten seconds apart as NOAA wishes, and waits longer if it's turned
   away. `sounding/block.rs` finds the cell nearest the spot in a file and drops the levels below its ground.

@@ -178,7 +178,12 @@ pub fn choices(map: &str, run: Option<Run>, ms: i64, at: Point, now_ms: i64) -> 
         let same = run.map(|run| Run::new(run.ms)).filter(|run| run.ms % step == 0);
         let newest = now_ms.div_euclid(step) * step;
         let runs = same.into_iter().chain((0..(60 / maker.every())).map(|n| Run::new(newest - n * step)).filter(|other| Some(*other) != same));
-        let reaching: Vec<(Run, i64)> = runs.filter_map(|run| Some((run, maker.hour(run, ms - run.ms)?))).collect();
+        let mut runs: Vec<Run> = runs.collect();
+        if same.is_none() {
+            // The last one before the map's is the nearest to it, however old that is.
+            runs.sort_by_key(|other| run.is_some_and(|run| other.ms > run.ms));
+        }
+        let reaching: Vec<(Run, i64)> = runs.into_iter().filter_map(|run| Some((run, maker.hour(run, ms - run.ms)?))).collect();
         rap_reaches |= maker == Maker::Rap && !reaching.is_empty();
         let older = match reaching.first() {
             // The map's started at an hour that this one never does.
@@ -234,6 +239,17 @@ mod tests {
         assert_eq!(told(&at_quarter), (Maker::Rap, 0, 7, Other::Parent, Older::No));
         assert_eq!(first("gfs", 0, 121, norman(), later).2, 120);
         assert_eq!(first("gfs", 0, 125, norman(), later).2, 126);
+    }
+
+    #[test]
+    fn an_older_run_on_the_map_is_the_one_asked_for() {
+        // Eleven hours on, with newer runs of both out.
+        let later = SIX + 11 * HOUR_MS;
+        assert_eq!(first("hrrr", 0, 14, norman(), later), (Maker::Rap, 0, 14, Other::Parent, Older::No));
+        assert_eq!(first("gfs", -24, 20, norman(), later), (Maker::Gfs, -24, 44, Other::No, Older::No));
+        assert_eq!(first("ifs", -30, 20, norman(), later), (Maker::Gfs, -30, 50, Other::FewHeights, Older::No));
+        // The GFS never starts at 07 UTC, so it's the one just before and not the newest.
+        assert_eq!(first("rrfs", 1, 80, norman(), later), (Maker::Gfs, 0, 80, Other::PastRap, Older::No));
     }
 
     #[test]
