@@ -19,10 +19,10 @@ struct View {
     // How much of a photo's colour, light and opacity to keep.
     tone: vec4<f32>,
 }
-var<immediate> view: View;
+@group(0) @binding(0) var<uniform> view: View;
 
-@group(0) @binding(0) var picture: texture_2d<f32>;
-@group(0) @binding(1) var smoothly: sampler;
+@group(1) @binding(0) var picture: texture_2d<f32>;
+@group(1) @binding(1) var smoothly: sampler;
 
 fn clip_space(px: vec2<f32>) -> vec4<f32> {
     let at = px / view.target_size * 2.0 - 1.0;

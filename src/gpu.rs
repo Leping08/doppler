@@ -8,9 +8,11 @@ mod ground;
 mod hurricanes;
 mod others;
 mod sun;
+mod views;
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable, cast_slice};
@@ -18,7 +20,7 @@ use rune::compose::{Compositor, DeviceKey, Frame};
 use rune_gpu::util::DeviceExt;
 use rune_gpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendState, Buffer, BufferBindingType, BufferUsages, ColorTargetState, ColorWrites, Device, Extent3d, Features, FragmentState, IndexFormat,
+    BindingType, BlendState, Buffer, BufferBindingType, BufferUsages, ColorTargetState, ColorWrites, Device, Extent3d, FragmentState, IndexFormat,
     PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule,
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
     TextureView, TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
@@ -37,6 +39,7 @@ use crate::section::STEEPEST;
 use crate::sweep::Sweep;
 use crate::theme::Theme;
 use crate::track::{Track, middle};
+use views::Views;
 
 /// The effect slot the map paints, or its left half, and the one for its right half.
 pub const MAP: u32 = 1;
@@ -127,6 +130,7 @@ struct Shapes {
 
 struct Engine {
     module: ShaderModule,
+    views: Rc<Views>,
     radar_layout: BindGroupLayout,
     pipelines: HashMap<TextureFormat, Pipelines>,
     land: Buffer,
@@ -186,6 +190,7 @@ impl Engine {
         let (indices, rest) = rest.split_at(count(1) * 4);
         let (cells, segments) = rest.split_at(count(2) * size_of::<Cell>());
         let sites: Vec<[f32; 4]> = SITES.iter().map(|s| s.at.local()).map(|[x, y]| [x, y, x, y]).collect();
+        let views = Views::new(device);
         Self {
             module,
             radar_layout,
@@ -198,8 +203,8 @@ impl Engine {
             sites: buffer(device, cast_slice(&sites), BufferUsages::VERTEX),
             sweeps: Vec::new(),
             grids: Vec::new(),
-            clouds: clouds::Clouds::new(device),
-            forecasts: forecast::Forecasts::new(device),
+            clouds: clouds::Clouds::new(device, &views),
+            forecasts: forecast::Forecasts::new(device, &views),
             totals: Vec::new(),
             shapes: None,
             ruler: None,
@@ -209,7 +214,8 @@ impl Engine {
             others: None,
             path: None,
             couplet: None,
-            ground: ground::Ground::new(device),
+            ground: ground::Ground::new(device, &views),
+            views,
         }
     }
 
@@ -288,11 +294,11 @@ impl Engine {
         if self.pipelines.contains_key(&format) {
             return;
         }
-        let build = |name: &str, group: &[Option<&BindGroupLayout>], topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
+        let build = |name: &str, groups: &[Option<&BindGroupLayout>], topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(name),
-                bind_group_layouts: group,
-                immediate_size: size_of::<View>() as u32,
+                bind_group_layouts: groups,
+                immediate_size: 0,
             });
             let (vs, fs) = (format!("{name}_vs"), format!("{name}_fs"));
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -316,26 +322,28 @@ impl Engine {
         let segment = [VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 0 }];
         let points = VertexBufferLayout { array_stride: 8, step_mode: VertexStepMode::Vertex, attributes: &point };
         let segments = VertexBufferLayout { array_stride: SEGMENT, step_mode: VertexStepMode::Instance, attributes: &segment };
+        let plain = [Some(&self.views.layout)];
+        let pictured = [Some(&self.views.layout), Some(&self.radar_layout)];
         let pipelines = timed("the map", || Pipelines {
-            fill: build("fill", &[], PrimitiveTopology::TriangleList, &[Some(points)]),
-            line: build("line", &[], PrimitiveTopology::TriangleStrip, &[Some(segments)]),
-            radar: build("radar", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
-            national: build("national", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
-            rainfall: build("rainfall", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
-            sun: build("sun", &[], PrimitiveTopology::TriangleStrip, &[]),
+            fill: build("fill", &plain, PrimitiveTopology::TriangleList, &[Some(points)]),
+            line: build("line", &plain, PrimitiveTopology::TriangleStrip, &[Some(segments)]),
+            radar: build("radar", &pictured, PrimitiveTopology::TriangleStrip, &[]),
+            national: build("national", &pictured, PrimitiveTopology::TriangleStrip, &[]),
+            rainfall: build("rainfall", &pictured, PrimitiveTopology::TriangleStrip, &[]),
+            sun: build("sun", &plain, PrimitiveTopology::TriangleStrip, &[]),
         });
         self.pipelines.insert(format, pipelines);
     }
 
     fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>, base: View) {
         let pipelines = &self.pipelines[&format];
-        let pen = Pen { pipelines, base, density: scene.density };
+        let pen = Pen { pipelines, views: &self.views, base, density: scene.density };
         let zoom = scene.camera.zoom;
         let paint = scene.theme.paint();
         let (ink, halo) = (paint.ink, paint.halo);
 
         pass.set_pipeline(&pipelines.fill);
-        pass.set_immediates(0, bytemuck::bytes_of(&View { b: opaque(paint.land), ..base }));
+        self.views.tell(pass, &View { b: opaque(paint.land), ..base });
         pass.set_vertex_buffer(0, self.land.slice(..));
         pass.set_index_buffer(self.land_indices.slice(..), IndexFormat::Uint32);
         pass.draw_indexed(0..self.land_count, 0, 0..1);
@@ -350,7 +358,7 @@ impl Engine {
         self.clouds.draw(pass, format, scene, &base);
         // Under every echo, so that none changes colour.
         if let Some(sun) = scene.sun {
-            sun::draw(pass, &pipelines.sun, sun, scene, base);
+            sun::draw(pass, &pipelines.sun, &self.views, sun, scene, base);
         }
         // Only an outline over a forecast, which may cover some of it.
         if let Some(hurricanes) = self.hurricanes.as_ref().filter(|_| !scene.ahead) {
@@ -482,8 +490,8 @@ impl Engine {
             ..over_grid(grid, base)
         };
         pass.set_pipeline(&pipelines.national);
-        pass.set_bind_group(0, &texture.group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        pass.set_bind_group(1, &texture.group, &[]);
+        self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
     }
 
@@ -501,8 +509,8 @@ impl Engine {
             ..view
         };
         pass.set_pipeline(&pipelines.rainfall);
-        pass.set_bind_group(0, &texture.group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        pass.set_bind_group(1, &texture.group, &[]);
+        self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
     }
 
@@ -526,8 +534,8 @@ impl Engine {
             ..base
         };
         pass.set_pipeline(&pipelines.radar);
-        pass.set_bind_group(0, &texture.group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        pass.set_bind_group(1, &texture.group, &[]);
+        self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
     }
 }
@@ -570,6 +578,7 @@ fn detail(mosaic: &Mosaic, scale: f32) -> &Arc<Grid> {
 /// Sets up strokes for the line pipeline.
 struct Pen<'a> {
     pipelines: &'a Pipelines,
+    views: &'a Views,
     base: View,
     density: f32,
 }
@@ -578,13 +587,13 @@ impl Pen<'_> {
     fn pick(&self, pass: &mut RenderPass<'_>, stroke: &Stroke) {
         pass.set_pipeline(&self.pipelines.line);
         let view = View { a: [stroke.width * self.density, stroke.round as u32 as f32], b: stroke.color, ..self.base };
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        self.views.tell(pass, &view);
     }
 
     /// Sets up a flame this wide and tall for each instance, whose ends are in one place.
     fn flame(&self, pass: &mut RenderPass<'_>, width: f32, color: [f32; 4]) {
         pass.set_pipeline(&self.pipelines.line);
-        pass.set_immediates(0, bytemuck::bytes_of(&View { a: [width * self.density, 2.0], b: color, ..self.base }));
+        self.views.tell(pass, &View { a: [width * self.density, 2.0], b: color, ..self.base });
     }
 
     /// A dot at `at`, drawn by shifting the camera so that `anchor`, the first instance in the
@@ -593,13 +602,13 @@ impl Pen<'_> {
         // What the shift comes to goes in the small part of the centre, which keeps it exact close up.
         let [x, y, z, w] = self.base.e;
         let small = [self.base.center[0] - at[0] + x, self.base.center[1] - at[1] + y, z, w];
-        Pen { pipelines: self.pipelines, base: View { center: anchor, e: small, ..self.base }, density: self.density }.pick(pass, &Stroke { width, color, round: true });
+        Pen { pipelines: self.pipelines, views: self.views, base: View { center: anchor, e: small, ..self.base }, density: self.density }.pick(pass, &Stroke { width, color, round: true });
         pass.draw(0..4, 0..1);
     }
 
     fn fill(&self, pass: &mut RenderPass<'_>, color: [f32; 4]) {
         pass.set_pipeline(&self.pipelines.fill);
-        pass.set_immediates(0, bytemuck::bytes_of(&View { b: color, ..self.base }));
+        self.views.tell(pass, &View { b: color, ..self.base });
     }
 }
 
@@ -860,10 +869,6 @@ pub struct Map {
 }
 
 impl Compositor<State> for Map {
-    fn features(&self) -> Features {
-        Features::IMMEDIATES
-    }
-
     fn render(&mut self, f: &mut Frame<'_, State>) {
         let key = f.device_key();
         if self.engine.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -896,7 +901,7 @@ impl Compositor<State> for Map {
             let state = &f.rt.state;
             engine.ground.draw_roads(f.device, f.encoder, state.camera, size, density, state.theme);
         }
-        let (device, clear, state) = (f.device, f.rt.clear_color(), &f.rt.state);
+        let (device, queue, clear, state) = (f.device, f.queue, f.rt.clear_color(), &f.rt.state);
         let others: Vec<bool> = state.warnings.drawn.iter().map(|d| state.are_others_on_map(&d.event)).collect();
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             let side = match site.mark {
@@ -958,6 +963,7 @@ impl Compositor<State> for Map {
             };
             engine.draw(pass, site.format, &scene, base);
         });
+        engine.views.send(queue);
     }
 
     fn release_gpu(&mut self) {

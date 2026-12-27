@@ -60,6 +60,7 @@ struct Uploaded {
 
 pub struct Clouds {
     module: ShaderModule,
+    views: Rc<Views>,
     layout: BindGroupLayout,
     moved_layout: BindGroupLayout,
     /// For one picture, and for one on its way to the next, which takes Windows longer to get ready.
@@ -70,7 +71,7 @@ pub struct Clouds {
 }
 
 impl Clouds {
-    pub fn new(device: &Device) -> Self {
+    pub fn new(device: &Device, views: &Rc<Views>) -> Self {
         let source = ShaderSource::Wgsl(include_str!("clouds.wgsl").into());
         let texture = |binding, sample_type| BindGroupLayoutEntry {
             binding,
@@ -90,6 +91,7 @@ impl Clouds {
         let moved = [0, 1].map(|i| texture(i, TextureSampleType::Float { filterable: false }));
         Self {
             module: device.create_shader_module(ShaderModuleDescriptor { label: Some("clouds"), source }),
+            views: views.clone(),
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("clouds"), entries: &entries }),
             moved_layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("cloud movement"), entries: &[moved[0], moved[1], uniform(2)] }),
             pipelines: HashMap::new(),
@@ -137,7 +139,7 @@ impl Clouds {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("clouds"),
                 bind_group_layouts: layouts,
-                immediate_size: size_of::<CloudView>() as u32,
+                immediate_size: 0,
             });
             device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("clouds"),
@@ -156,10 +158,10 @@ impl Clouds {
                 cache: None,
             })
         };
-        let (one, moved) = (Some(&self.layout), Some(&self.moved_layout));
-        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build("clouds_fs", &[one])));
+        let (view, one, moved) = (Some(&self.views.layout), Some(&self.layout), Some(&self.moved_layout));
+        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build("clouds_fs", &[view, one])));
         if shown.onward.is_some() {
-            self.pipelines.entry((format, true)).or_insert_with(|| timed("moving clouds", || build("between_fs", &[one, one, moved])));
+            self.pipelines.entry((format, true)).or_insert_with(|| timed("moving clouds", || build("between_fs", &[view, one, one, moved])));
         }
     }
 
@@ -184,13 +186,13 @@ impl Clouds {
         // The stripes stay with the ground as the map moves.
         view.stripes = [apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32];
         pass.set_pipeline(&self.pipelines[&(format, next.is_some())]);
-        pass.set_bind_group(0, first, &[]);
+        pass.set_bind_group(1, first, &[]);
         if let Some((second, moved, share)) = next {
             view.share = share;
-            pass.set_bind_group(1, second, &[]);
-            pass.set_bind_group(2, moved, &[]);
+            pass.set_bind_group(2, second, &[]);
+            pass.set_bind_group(3, moved, &[]);
         }
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
     }
 }

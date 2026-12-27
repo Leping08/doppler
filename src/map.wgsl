@@ -18,7 +18,7 @@ struct View {
     // The range ring's colour.
     ink: vec4<f32>,
 }
-var<immediate> view: View;
+@group(0) @binding(0) var<uniform> view: View;
 
 const TAU = 6.283185307;
 const EARTH = 6371000.0;
@@ -108,9 +108,9 @@ fn line_fs(in: Line) -> @location(0) vec4<f32> {
 // d.z: codes per velocity fold, 0 to leave them wrapped. d.w: 1 where code 1 means range folded.
 // e: colour steps per code, the step at code 0, then the storm motion in steps, east and north.
 
-@group(0) @binding(0) var codes: texture_2d<u32>;
-@group(0) @binding(1) var colors: texture_2d<f32>;
-@group(0) @binding(2) var folds: texture_2d<i32>;
+@group(1) @binding(0) var codes: texture_2d<u32>;
+@group(1) @binding(1) var colors: texture_2d<f32>;
+@group(1) @binding(2) var folds: texture_2d<i32>;
 
 const RANGE_FOLDED = vec4<f32>(0.184, 0.132, 0.28, 0.51);
 

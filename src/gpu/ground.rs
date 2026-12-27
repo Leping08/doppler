@@ -64,6 +64,7 @@ struct Roads {
 
 pub struct Ground {
     module: ShaderModule,
+    views: Rc<Views>,
     layout: BindGroupLayout,
     sampler: Sampler,
     pipes: HashMap<TextureFormat, Pipes>,
@@ -120,7 +121,7 @@ impl Place {
 }
 
 impl Ground {
-    pub fn new(device: &Device) -> Self {
+    pub fn new(device: &Device, views: &Rc<Views>) -> Self {
         let module = device.create_shader_module(ShaderModuleDescriptor { label: Some("ground"), source: ShaderSource::Wgsl(include_str!("../ground.wgsl").into()) });
         let entry = |binding, ty| BindGroupLayoutEntry { binding, visibility: ShaderStages::FRAGMENT, ty, count: None };
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -138,7 +139,7 @@ impl Ground {
             min_filter: FilterMode::Linear,
             ..Default::default()
         });
-        Self { module, layout, sampler, pipes: HashMap::new(), loaded: HashMap::new(), roads: None, shown: Default::default() }
+        Self { module, views: views.clone(), layout, sampler, pipes: HashMap::new(), loaded: HashMap::new(), roads: None, shown: Default::default() }
     }
 
     fn pipes(&mut self, device: &Device, format: TextureFormat) {
@@ -146,11 +147,11 @@ impl Ground {
             return;
         }
         let build = |name: &str, textured: bool, topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
-            let groups = [Some(&self.layout)];
+            let groups = [Some(&self.views.layout), Some(&self.layout)];
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(name),
-                bind_group_layouts: if textured { &groups } else { &[] },
-                immediate_size: size_of::<View>() as u32,
+                bind_group_layouts: if textured { &groups } else { &groups[..1] },
+                immediate_size: 0,
             });
             let (vs, fs) = (format!("{name}_vs"), format!("{name}_fs"));
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -307,7 +308,7 @@ impl Ground {
                 // Thinner than a pixel can only be fainter.
                 (width, alpha) = (width.max(1.0), alpha * width.min(1.0));
                 let [r, g, b] = color;
-                pass.set_immediates(0, bytemuck::bytes_of(&View { line: [width, (width > 2.5) as u32 as f32], color: [r, g, b, alpha], ..over }));
+                self.views.tell(pass, &View { line: [width, (width > 2.5) as u32 as f32], color: [r, g, b, alpha], ..over });
                 pass.draw(0..4, range.clone());
             }
         }
@@ -334,9 +335,9 @@ impl Ground {
             let ([x0, y0, x1, y1], whole) = (place.rect(piece.within), place.rect(piece.tile.key.1));
             let side = whole[2] - whole[0];
             let part = [(x0 - whole[0]) / side, (y0 - whole[1]) / side, (x1 - whole[0]) / side, (y1 - whole[1]) / side];
-            pass.set_bind_group(0, group, &[]);
+            pass.set_bind_group(1, group, &[]);
             let view = View { within: [x0, y0, x1, y1].map(|v| v as f32), part: part.map(|v| v as f32), tone: [PHOTOS.color, PHOTOS.light, piece.opacity, 0.0], ..place.view() };
-            pass.set_immediates(0, bytemuck::bytes_of(&view));
+            self.views.tell(pass, &view);
             pass.draw(0..4, 0..1);
         }
         let water = water(place.camera.zoom);
@@ -350,7 +351,7 @@ impl Ground {
             pass.set_scissor_rect(x, y, w, h);
             pass.set_vertex_buffer(0, points.slice(..));
             pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-            pass.set_immediates(0, bytemuck::bytes_of(&View { color: [r, g, b, water], ..place.over(piece.tile.key.1) }));
+            self.views.tell(pass, &View { color: [r, g, b, water], ..place.over(piece.tile.key.1) });
             for (_, range) in piece.tile.streets.fills.iter().filter(|f| f.0 == Fill::Water) {
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
@@ -364,7 +365,7 @@ impl Ground {
         let over = place.over(piece.tile.key.1);
         pass.set_scissor_rect(x, y, w, h);
         pass.set_pipeline(&pipes.flat);
-        pass.set_immediates(0, bytemuck::bytes_of(&View { color: opaque(land), within: [x as f32, y as f32, (x + w) as f32, (y + h) as f32], ..over }));
+        self.views.tell(pass, &View { color: opaque(land), within: [x as f32, y as f32, (x + w) as f32, (y + h) as f32], ..over });
         pass.draw(0..4, 0..1);
         let zoom = place.camera.zoom;
         let streets = &piece.tile.streets;
@@ -379,13 +380,13 @@ impl Ground {
                 Fill::Building => (paint.building, paint.building_edge),
             };
             pass.set_pipeline(&pipes.shape);
-            pass.set_immediates(0, bytemuck::bytes_of(&View { color: opaque(color), ..over }));
+            self.views.tell(pass, &View { color: opaque(color), ..over });
             pass.set_vertex_buffer(0, points.slice(..));
             pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
             pass.draw_indexed(range.clone(), 0, 0..1);
             // Smooths the shape's edge, which is jagged by itself.
             pass.set_pipeline(&pipes.line);
-            pass.set_immediates(0, bytemuck::bytes_of(&View { line: [1.0, 0.0], color: opaque(rim), ..over }));
+            self.views.tell(pass, &View { line: [1.0, 0.0], color: opaque(rim), ..over });
             pass.set_vertex_buffer(0, segments.slice(..));
             pass.draw(0..4, edge.clone());
             if *fill == Fill::Water {
@@ -402,7 +403,7 @@ impl Ground {
     /// Rivers and canals too thin to have a shape. The line pipeline and its segments are already set.
     fn stream(&self, pass: &mut RenderPass<'_>, over: &View, stream: Option<(Range<u32>, (f32, f32))>, density: f32, [r, g, b]: [f32; 3]) {
         let Some((range, (width, alpha))) = stream else { return };
-        pass.set_immediates(0, bytemuck::bytes_of(&View { line: [width * density, 1.0], color: [r, g, b, alpha], ..*over }));
+        self.views.tell(pass, &View { line: [width * density, 1.0], color: [r, g, b, alpha], ..*over });
         pass.draw(0..4, range);
     }
 
@@ -411,8 +412,8 @@ impl Ground {
         let Some(roads) = self.roads.as_ref().filter(|_| opacity > 0.0) else { return };
         let [x, y, w, h] = place.slot;
         pass.set_pipeline(&self.pipes[&format].roads);
-        pass.set_bind_group(0, &roads.group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(&View { within: [x, y, x + w, y + h], tone: [0.0, 0.0, opacity, 0.0], ..place.view() }));
+        pass.set_bind_group(1, &roads.group, &[]);
+        self.views.tell(pass, &View { within: [x, y, x + w, y + h], tone: [0.0, 0.0, opacity, 0.0], ..place.view() });
         pass.draw(0..4, 0..1);
     }
 

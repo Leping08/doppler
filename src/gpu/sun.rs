@@ -4,7 +4,7 @@
 use super::*;
 use crate::sun::Sun;
 
-pub fn draw(pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, sun: Sun, scene: &Scene<'_>, base: View) {
+pub fn draw(pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, views: &Views, sun: Sun, scene: &Scene<'_>, base: View) {
     let paint = scene.theme.paint();
     let (sin, cos) = sun.declination.sin_cos();
     let [red, green, blue] = paint.sunrise;
@@ -18,6 +18,6 @@ pub fn draw(pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, sun: Sun, scen
         ..base
     };
     pass.set_pipeline(pipeline);
-    pass.set_immediates(0, bytemuck::bytes_of(&view));
+    views.tell(pass, &view);
     pass.draw(0..4, 0..1);
 }

@@ -28,16 +28,16 @@ struct View {
     arrows: vec4<f32>,
     ink: vec4<f32>,
 }
-var<immediate> view: View;
+@group(0) @binding(0) var<uniform> view: View;
 
 // 0 for no data, else 1 and up along the field's scale, with what falls in the top two bits.
-@group(0) @binding(0) var codes: texture_2d<u32>;
+@group(1) @binding(0) var codes: texture_2d<u32>;
 // Colours along the scale: a row for no kind, then one for each.
-@group(0) @binding(1) var colors: texture_2d<f32>;
+@group(1) @binding(1) var colors: texture_2d<f32>;
 // Where the wind blows from, in 256ths of a turn.
-@group(0) @binding(2) var bearings: texture_2d<u32>;
+@group(1) @binding(2) var bearings: texture_2d<u32>;
 // What lines follow, smoothed: pressure in hPa or height in decametres, and below 0 where there's none.
-@group(0) @binding(3) var smoothed: texture_2d<f32>;
+@group(1) @binding(3) var smoothed: texture_2d<f32>;
 
 const TAU = 6.283185307;
 const LAMBERT = 1u;

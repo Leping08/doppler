@@ -42,6 +42,7 @@ struct Uploaded {
 
 pub struct Forecasts {
     module: ShaderModule,
+    views: Rc<Views>,
     layout: BindGroupLayout,
     pipelines: HashMap<TextureFormat, RenderPipeline>,
     /// The last few on show, newest last.
@@ -49,7 +50,7 @@ pub struct Forecasts {
 }
 
 impl Forecasts {
-    pub fn new(device: &Device) -> Self {
+    pub fn new(device: &Device, views: &Rc<Views>) -> Self {
         let source = ShaderSource::Wgsl(include_str!("forecast.wgsl").into());
         let texture = |binding, sample_type| BindGroupLayoutEntry {
             binding,
@@ -60,6 +61,7 @@ impl Forecasts {
         let entries = [texture(0, TextureSampleType::Uint), texture(1, TextureSampleType::Float { filterable: false }), texture(2, TextureSampleType::Uint), texture(3, TextureSampleType::Float { filterable: false })];
         Self {
             module: device.create_shader_module(ShaderModuleDescriptor { label: Some("forecast"), source }),
+            views: views.clone(),
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("forecast"), entries: &entries }),
             pipelines: HashMap::new(),
             uploaded: Vec::new(),
@@ -109,8 +111,8 @@ impl Forecasts {
         self.pipelines.entry(format).or_insert_with(|| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("forecast"),
-                bind_group_layouts: &[Some(&self.layout)],
-                immediate_size: size_of::<GridView>() as u32,
+                bind_group_layouts: &[Some(&self.views.layout), Some(&self.layout)],
+                immediate_size: 0,
             });
             timed("forecasts", || device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("forecast"),
@@ -192,8 +194,8 @@ impl Forecasts {
         }
         view.flags = flags;
         pass.set_pipeline(&self.pipelines[&format]);
-        pass.set_bind_group(0, &there.group, &[]);
-        pass.set_immediates(0, bytemuck::bytes_of(&view));
+        pass.set_bind_group(1, &there.group, &[]);
+        self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
     }
 }

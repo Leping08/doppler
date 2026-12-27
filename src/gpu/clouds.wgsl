@@ -20,7 +20,7 @@ struct View {
     // The stripes' colour.
     ink: vec4<f32>,
 }
-var<immediate> view: View;
+@group(0) @binding(0) var<uniform> view: View;
 
 // Three sheets from each of two satellites: what the kind measures, infrared, and tints.
 struct Placed {
@@ -36,33 +36,33 @@ struct Placed {
 }
 
 // A code for each pixel: 0 for no data, 1 for too dark, and measurements from 2 up.
-@group(0) @binding(0) var first_main: texture_2d<u32>;
-@group(0) @binding(1) var first_tops: texture_2d<u32>;
-@group(0) @binding(2) var first_tint: texture_2d<u32>;
-@group(0) @binding(3) var second_main: texture_2d<u32>;
-@group(0) @binding(4) var second_tops: texture_2d<u32>;
-@group(0) @binding(5) var second_tint: texture_2d<u32>;
+@group(1) @binding(0) var first_main: texture_2d<u32>;
+@group(1) @binding(1) var first_tops: texture_2d<u32>;
+@group(1) @binding(2) var first_tint: texture_2d<u32>;
+@group(1) @binding(3) var second_main: texture_2d<u32>;
+@group(1) @binding(4) var second_tops: texture_2d<u32>;
+@group(1) @binding(5) var second_tint: texture_2d<u32>;
 // A row for what the kind measures, one for infrared, and one that tints storm tops.
-@group(0) @binding(6) var colors: texture_2d<f32>;
-@group(0) @binding(7) var<uniform> placed: Placed;
+@group(1) @binding(6) var colors: texture_2d<f32>;
+@group(1) @binding(7) var<uniform> placed: Placed;
 
 // The next picture, in the same order, where the clouds are on their way to it.
-@group(1) @binding(0) var next_first_main: texture_2d<u32>;
-@group(1) @binding(1) var next_first_tops: texture_2d<u32>;
-@group(1) @binding(2) var next_first_tint: texture_2d<u32>;
-@group(1) @binding(3) var next_second_main: texture_2d<u32>;
-@group(1) @binding(4) var next_second_tops: texture_2d<u32>;
-@group(1) @binding(5) var next_second_tint: texture_2d<u32>;
-@group(1) @binding(7) var<uniform> next_placed: Placed;
+@group(2) @binding(0) var next_first_main: texture_2d<u32>;
+@group(2) @binding(1) var next_first_tops: texture_2d<u32>;
+@group(2) @binding(2) var next_first_tint: texture_2d<u32>;
+@group(2) @binding(3) var next_second_main: texture_2d<u32>;
+@group(2) @binding(4) var next_second_tops: texture_2d<u32>;
+@group(2) @binding(5) var next_second_tint: texture_2d<u32>;
+@group(2) @binding(7) var<uniform> next_placed: Placed;
 
 // How far each satellite's clouds went by then, on the axes its places have, and where that was measured.
 struct Flowing {
     places: array<vec4<f32>, 2>,
     sizes: array<vec4<f32>, 2>,
 }
-@group(2) @binding(0) var first_moved: texture_2d<f32>;
-@group(2) @binding(1) var second_moved: texture_2d<f32>;
-@group(2) @binding(2) var<uniform> flowing: Flowing;
+@group(3) @binding(0) var first_moved: texture_2d<f32>;
+@group(3) @binding(1) var second_moved: texture_2d<f32>;
+@group(3) @binding(2) var<uniform> flowing: Flowing;
 
 const TAU = 6.283185307;
 // The Earth's radius at the equator and the poles, and the satellites' distance from its centre, in

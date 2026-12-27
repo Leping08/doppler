@@ -196,7 +196,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
   two. No value is rounded.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
-  panning, zooming and smoothing never touch the data again.
+  panning, zooming and smoothing never touch the data again. `gpu/views.rs` tells each drawing where the camera is and what
+  to use, in small buffers that the weakest phones can read too.
 - `tiles.rs` works out which map tiles the view needs and what stands in until they come. `tiles/fetch.rs`
   fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
   `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
