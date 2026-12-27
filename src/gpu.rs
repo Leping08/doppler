@@ -166,6 +166,12 @@ fn timed<T>(what: &str, make: impl FnOnce() -> T) -> T {
     made
 }
 
+/// Tells the map check what is on the map, since a picture that's missing is no error to the driver.
+fn drew(_what: &'static str) {
+    #[cfg(feature = "check")]
+    crate::check::drew(_what);
+}
+
 impl Engine {
     fn new(device: &Device) -> Self {
         rune::gpu::register_wgsl_compiler();
@@ -490,6 +496,7 @@ impl Engine {
             ..over_grid(grid, base)
         };
         pass.set_pipeline(&pipelines.national);
+        drew("the country's rain");
         pass.set_bind_group(1, &texture.group, &[]);
         self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
@@ -509,6 +516,7 @@ impl Engine {
             ..view
         };
         pass.set_pipeline(&pipelines.rainfall);
+        drew("rainfall");
         pass.set_bind_group(1, &texture.group, &[]);
         self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
@@ -534,6 +542,7 @@ impl Engine {
             ..base
         };
         pass.set_pipeline(&pipelines.radar);
+        drew("radar");
         pass.set_bind_group(1, &texture.group, &[]);
         self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
@@ -637,6 +646,9 @@ impl Shapes {
     /// Least urgent first, so a tornado warning is never under a thunderstorm's; the selected one on top. Over a forecast
     /// they're only outlines, since they say what's in effect now rather than then.
     fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, scene: &Scene<'_>) {
+        if self.ranges.iter().any(|(_, outline)| !outline.is_empty()) {
+            drew("warnings");
+        }
         let (selected, ahead) = (scene.selected, scene.ahead);
         let (rest, top): (Vec<_>, Vec<_>) = self.of.iter().zip(&self.ranges).rev().partition(|(w, _)| Some(w.key.as_str()) != selected);
         for (chosen, (warning, (fill, outline))) in rest.into_iter().map(|w| (false, w)).chain(top.into_iter().map(|w| (true, w))) {

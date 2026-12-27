@@ -324,6 +324,7 @@ impl Ground {
         if !(theme.has_photos() && self.shown.photos_cover) {
             let paint = theme.streets();
             for piece in &self.shown.streets {
+                drew("streets");
                 self.shapes_of(pass, pipes, place, piece, &paint, theme.paint().land);
             }
             let [x, y, w, h] = place.scissor;
@@ -336,6 +337,7 @@ impl Ground {
             let side = whole[2] - whole[0];
             let part = [(x0 - whole[0]) / side, (y0 - whole[1]) / side, (x1 - whole[0]) / side, (y1 - whole[1]) / side];
             pass.set_bind_group(1, group, &[]);
+            drew("photos");
             let view = View { within: [x0, y0, x1, y1].map(|v| v as f32), part: part.map(|v| v as f32), tone: [PHOTOS.color, PHOTOS.light, piece.opacity, 0.0], ..place.view() };
             self.views.tell(pass, &view);
             pass.draw(0..4, 0..1);

@@ -186,6 +186,7 @@ impl Clouds {
         // The stripes stay with the ground as the map moves.
         view.stripes = [apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32];
         pass.set_pipeline(&self.pipelines[&(format, next.is_some())]);
+        drew("clouds");
         pass.set_bind_group(1, first, &[]);
         if let Some((second, moved, share)) = next {
             view.share = share;

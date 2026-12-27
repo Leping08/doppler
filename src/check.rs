@@ -16,26 +16,26 @@ use rune_gpu::{Device, ErrorFilter, Instance, InstanceDescriptor, RequestAdapter
 use crate::geo::Camera;
 use crate::{State, gpu, ui};
 
-/// A scene, what it tries, and whether it waits for something to be fetched.
-struct Step(&'static str, &'static str, bool);
+/// A scene, what it tries, whether it waits for something to be fetched, and what must be on the map by its end.
+struct Step(&'static str, &'static str, bool, &'static [&'static str]);
 
 const STEPS: &[Step] = &[
-    Step("streets", "Streets, borders and one radar's rain", true),
-    Step("satellite-map", "Photos of the ground", true),
-    Step("national", "The whole country's rain", true),
-    Step("rotation", "Winds seen by radar, and an outline round them", false),
-    Step("satellite-view", "Clouds as a satellite sees them", false),
-    Step("clouds-color", "Clouds in true colour", false),
-    Step("rainfall", "Rainfall, with stripes where there's none measured", false),
-    Step("forecast", "A forecast's radar", false),
-    Step("forecast-pressure", "A forecast's pressure, with lines", false),
-    Step("forecast-wind", "A forecast's wind, with arrows", false),
-    Step("compare", "Two maps side by side", false),
-    Step("warnings-many-closed", "Many warnings at once", false),
-    Step("hurricanes", "A hurricane's path", false),
-    Step("sun-national", "Day and night", false),
+    Step("streets", "Streets, borders and one radar's rain", true, &["streets", "radar"]),
+    Step("satellite-map", "Photos of the ground", true, &["photos", "radar"]),
+    Step("national", "The whole country's rain", true, &["the country's rain"]),
+    Step("rotation", "Winds seen by radar, and an outline round them", false, &["radar"]),
+    Step("satellite-view", "Clouds as a satellite sees them", false, &["clouds"]),
+    Step("clouds-color", "Clouds in true colour", false, &["clouds"]),
+    Step("rainfall", "Rainfall, with stripes where there's none measured", false, &["rainfall"]),
+    Step("forecast", "A forecast's radar", false, &["a forecast"]),
+    Step("forecast-pressure", "A forecast's pressure, with lines", false, &["a forecast"]),
+    Step("forecast-wind", "A forecast's wind, with arrows", false, &["a forecast"]),
+    Step("compare", "Two maps side by side", false, &["radar"]),
+    Step("warnings-many-closed", "Many warnings at once", false, &["warnings"]),
+    Step("hurricanes", "A hurricane's path", false, &["hurricanes"]),
+    Step("sun-national", "Day and night", false, &["night"]),
     // Frosted glass draws the map in two goes, and a Pixel 10's driver has been seen to lose the first.
-    Step(FROSTED, "The map under frosted glass", false),
+    Step(FROSTED, "The map under frosted glass", false, &["hurricanes"]),
 ];
 const FROSTED: &str = "hurricanes-national";
 
@@ -56,6 +56,8 @@ struct Check {
     drawing: Vec<f64>,
     last: Option<Instant>,
     errors: Vec<String>,
+    /// Every layer that has been on the map in this step.
+    drawn: Vec<&'static str>,
     report: String,
     about_graphics: String,
     is_done: bool,
@@ -97,7 +99,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::ZERO);
         return true;
     };
-    let Step(_, _, fetches) = STEPS[with(|c| c.step)];
+    let Step(_, _, fetches, _) = STEPS[with(|c| c.step)];
     let settle = if fetches { FETCH } else { SETTLE };
     let moving = now - began - settle;
     if moving >= 0.0 {
@@ -127,7 +129,7 @@ fn sway(home: Camera, seconds: f64) -> Camera {
 
 /// Sets a scene, as a picture's is set. What needs fetching comes first, while the feeds are there to do it.
 fn begin(s: &mut State, now: f64) {
-    let Step(name, _, fetches) = STEPS[with(|c| c.step)];
+    let Step(name, _, fetches, _) = STEPS[with(|c| c.step)];
     let window = s.window;
     if !fetches {
         *s = State::new();
@@ -140,7 +142,7 @@ fn begin(s: &mut State, now: f64) {
     s.pointer = None;
     with(|c| {
         (c.began, c.home, c.last) = (Some(now), None, None);
-        (c.frames, c.drawing) = Default::default();
+        (c.frames, c.drawing, c.drawn) = Default::default();
         // Whatever stops the app, the report says how far it came.
         c.report += &format!("\n{:>2}. {}: ", c.step + 1, STEPS[c.step].1);
         save(&whole(c));
@@ -154,6 +156,10 @@ fn finish_step(s: &State) {
         c.report += &format!("{}, drawing takes {}", timing(&mut c.frames), timing_of(drawing));
         if !loaded {
             c.report += ". Not everything had loaded";
+        }
+        c.report += &format!("\n    On the map: {}", if c.drawn.is_empty() { "only what's built in".to_owned() } else { c.drawn.join(", ") });
+        for missing in STEPS[c.step].3.iter().filter(|layer| !c.drawn.contains(layer)) {
+            c.report += &format!("\n    MISSING: {missing}, which this step is for");
         }
         for error in std::mem::take(&mut c.errors) {
             c.report += &format!("\n    ERROR: {error}");
@@ -258,6 +264,15 @@ const FORMATS: &[TextureFormat] = &[
     TextureFormat::R32Float,
     TextureFormat::Rg32Float,
 ];
+
+/// Hears from the map each time it draws one of its layers.
+pub fn drew(what: &'static str) {
+    with(|c| {
+        if !c.drawn.contains(&what) {
+            c.drawn.push(what);
+        }
+    });
+}
 
 /// The map as the app draws it, with an ear out for what the driver objects to.
 #[derive(Default)]

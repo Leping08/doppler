@@ -74,6 +74,7 @@ impl Hurricanes {
     }
 
     pub fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, paint: &crate::theme::Paint, selected: Option<&str>) {
+        drew("hurricanes");
         let (ink, halo) = (paint.ink, paint.halo);
         let mut stroke = |range: &Range<u32>, width: f32, [r, g, b]: [f32; 3], alpha: f32| {
             if !range.is_empty() {

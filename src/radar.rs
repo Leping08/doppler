@@ -250,6 +250,7 @@ impl State {
     pub fn show_example(&mut self, scan: Scan, camera: Camera) {
         // A view with a size keeps its camera when it's first laid out.
         (self.size, self.camera) = ([1280.0, 820.0], camera);
+        self.radar.shown_at.get_or_insert(self.now);
         self.radar.scans.push(scan);
     }
 }
@@ -271,6 +272,18 @@ mod tests {
 
     fn minutes(s: &State) -> Vec<u64> {
         s.frames().map(|s| s.id.0).collect()
+    }
+
+    #[test]
+    fn an_example_comes_into_view_as_a_radar_does() {
+        let mut heard = State::new();
+        hear(&mut heard, vec![scan(100, 0.5)]);
+        let mut example = State::new();
+        example.show_example(scan(100, 0.5), example.camera);
+        for mut s in [heard, example] {
+            s.now += 5.0;
+            assert_eq!(s.radar_opacity(), 1.0);
+        }
     }
 
     #[test]

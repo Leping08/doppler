@@ -194,6 +194,7 @@ impl Forecasts {
         }
         view.flags = flags;
         pass.set_pipeline(&self.pipelines[&format]);
+        drew("a forecast");
         pass.set_bind_group(1, &there.group, &[]);
         self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);

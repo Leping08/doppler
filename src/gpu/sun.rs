@@ -18,6 +18,7 @@ pub fn draw(pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, views: &Views,
         ..base
     };
     pass.set_pipeline(pipeline);
+    drew("night");
     views.tell(pass, &view);
     pass.draw(0..4, 0..1);
 }
