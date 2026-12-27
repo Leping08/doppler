@@ -368,9 +368,9 @@ impl Forecast {
     pub(super) fn forget_run(&mut self, now_ms: i64) {
         (self.older.chosen, self.older.through) = (None, Through::Hours);
         (self.older.starting, self.older.paused, self.older.steps) = (false, false, 0);
-        // The first hour goes on with the clock, as it does before any is chosen.
+        // The first hour goes on with the clock, as it does before any is chosen. Until it's known which that is, the time stays.
         let steps = self.steps(now_ms);
-        self.at = self.at.filter(|_| self.index(&steps) > 0);
+        self.at = self.at.filter(|_| steps.is_empty() || self.index(&steps) > 0);
     }
 
     /// Leaves off playing the runs, on the one that's on show.
@@ -703,6 +703,18 @@ mod tests {
         let at = hours(144);
         let others: Vec<_> = f.stands(at, NOW).into_iter().map(|stand| ((stand.ms - NOON) / HOUR_MS, stand.has.map(|has| has.err()))).collect();
         assert_eq!(others[..2], [(0, Some(None)), (-12, Some(Some(Why::OtherHours)))], "{others:?}");
+    }
+
+    #[test]
+    fn another_model_keeps_the_time_even_before_its_hours_are_known() {
+        let mut s = State::new();
+        s.show_forecast();
+        let at = now_ms() + 24 * HOUR_MS;
+        s.show_forecast_at(at);
+        s.choose_model(model("gfs"));
+        s.toggle_beside();
+        s.choose_model(model("refs"));
+        assert_eq!(s.forecast.at, Some(at));
     }
 
     #[test]
