@@ -4,6 +4,8 @@ use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::platform;
+
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The server was reached, and won't give what was asked for: asking again soon won't help.
@@ -49,7 +51,7 @@ pub struct Client {
     name: &'static str,
 }
 
-const NAME: &str = concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)");
+const NAME: &str = if platform::IS_PHONE { concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (phone radar viewer)") } else { concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)") };
 
 /// Held while a request that others wait for is under way.
 struct Turn(bool);
@@ -67,7 +69,7 @@ impl Client {
 
     /// For a service that has no need to know which app is asking.
     pub fn unnamed() -> Self {
-        Self::called("desktop weather map")
+        Self::called(if platform::IS_PHONE { "phone weather map" } else { "desktop weather map" })
     }
 
     fn called(name: &'static str) -> Self {

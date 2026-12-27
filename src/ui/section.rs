@@ -8,7 +8,7 @@ const MOST_W: f32 = 640.0;
 /// Its width where a wider one would hide the middle of the line.
 const NARROW_W: f32 = 440.0;
 const PAD: f32 = 12.0;
-/// Room for the heights left of the picture.
+/// The same before it grows.
 const HEIGHTS_W: f32 = 58.0;
 const TITLE_H: f32 = 22.0;
 const DISTANCES_H: f32 = 22.0;
@@ -16,6 +16,11 @@ const NOTE_H: f32 = 16.0;
 const BADGE: f32 = 18.0;
 /// Points along the line, from A to B, that it's drawn and kept clear by.
 const STEPS: usize = 48;
+
+/// Room for the heights left of the picture.
+pub fn heights_w() -> f32 {
+    HEIGHTS_W * grown()
+}
 
 fn blue(t: Theme) -> Color {
     rgb(t.paint().measure.map(|c| (c * 255.0) as u8))
@@ -160,7 +165,7 @@ pub fn panel(s: &State) -> Option<El> {
 
     let mut words = col().w_full().pt(4.0);
     for (note, color) in notes {
-        words = words.child(text(note).font(SMALL).color(color).h(NOTE_H).w_full().truncate());
+        words = words.child(text(note).font(sized(SMALL)).color(color).h(NOTE_H).w_full().truncate());
     }
     let body = col().w(w).h(h).padding(PAD).child(title(s, &slice, w)).child(picture(s, &slice, plot)).child(words);
     let surface = solid(glass(t, body)).key("section-panel").on_wheel(|_: &mut State, _, _| true);
@@ -193,14 +198,14 @@ fn title(s: &State, slice: &Slice, w: f32) -> El {
         .h(TITLE_H)
         .gap(10.0)
         .items_center()
-        .child(text(if w > NARROW_W { s.product.name() } else { s.product.short_name() }).font(TITLE).color(t.ink()))
+        .child(text(if w > NARROW_W { s.product.name() } else { s.product.short_name() }).font(sized(TITLE)).color(t.ink()))
         .child(spacer())
         .child(text(detail).role("status").font(font).color(color))
         .child(close)
 }
 
 /// The value, height and distance at a point on the picture.
-fn pointed(s: &State, slice: &Slice, [along, down]: [f32; 2]) -> String {
+pub fn pointed(s: &State, slice: &Slice, [along, down]: [f32; 2]) -> String {
     let up_m = slice.top_m * (1.0 - down as f64);
     let value = match slice.at(along as f64, up_m) {
         None => "Not scanned".to_owned(),
@@ -214,14 +219,14 @@ fn pointed(s: &State, slice: &Slice, [along, down]: [f32; 2]) -> String {
 }
 
 /// The slice with its heights to the left and distances below.
-fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
+pub fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
     let t = s.theme;
-    let mut area = el().w_full().h(h + DISTANCES_H + 6.0);
+    let mut area = el().w_full().h(h + DISTANCES_H * grown() + 6.0);
     let mut image = el()
         .key("section-picture")
         .role("img")
         .label(format!("{} from A to B, by height above sea level", s.product.name()))
-        .absolute(HEIGHTS_W, 6.0)
+        .absolute(heights_w(), 6.0)
         .size(w, h)
         .radius(4.0)
         .fill(t.surface())
@@ -238,10 +243,18 @@ fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
                 section.hover = None;
             }
         });
+    if phone::is_on() {
+        image = image.on_drag(|s: &mut State, d, tx| {
+            tx.instant();
+            if let Some(section) = &mut s.section {
+                section.hover = Some([(d.x / d.w).clamp(0.0, 1.0), (d.y / d.h).clamp(0.0, 1.0)]);
+            }
+        });
+    }
     if let Some(section) = s.sectioning() {
         image = image.pixels(&section.picture);
     }
-    let label = |words: String| text(words).font(TICK).color(t.soft());
+    let label = |words: String| text(words).font(sized(TICK)).color(t.soft());
     let mut rules = Shape::new();
     for up_m in std::iter::once(0.0).chain(ticks(slice.top_m, 5.0, |m| s.units.height(m))) {
         let y = h * (1.0 - (up_m / slice.top_m) as f32);
@@ -249,26 +262,26 @@ fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
             rules = rules.line([0.0, y], [w, y], 1.0, LineCap::Butt, t.tint(0.13));
         }
         let name = if up_m > 0.0 { s.units.height(up_m) } else { "Sea level".to_owned() };
-        area = area.child(row().absolute(0.0, y - 1.0).w(HEIGHTS_W - 6.0).h(14.0).items_center().justify_end().child(label(name)));
+        area = area.child(row().absolute(0.0, y + 6.0 - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown()).items_center().justify_end().child(label(name)));
     }
     for metres in ticks(slice.length_m, 6.0, |m| s.units.distance(m)) {
         let x = w * (metres / slice.length_m) as f32;
         rules = rules.line([x, h - 5.0], [x, h], 1.0, LineCap::Butt, t.tint(0.5));
         // The letters have the ends.
         if (36.0..w - 36.0).contains(&x) {
-            area = area.child(row().absolute(HEIGHTS_W + x - 30.0, h + 10.0).w(60.0).justify_center().child(label(s.units.distance(metres))));
+            area = area.child(row().absolute(heights_w() + x - 35.0, h + 10.0).w(70.0).justify_center().child(label(s.units.distance(metres))));
         }
     }
     if let Some([x, y]) = s.sectioning().and_then(|c| c.hover).map(|[x, y]| [x * w, y * h]) {
         let color = t.ink().alpha(0.7);
         rules = rules.line([x, 0.0], [x, h], 1.0, LineCap::Butt, color).line([0.0, y], [w, y], 1.0, LineCap::Butt, color);
     }
-    let end = |x: f32, letter| badge(t, letter).absolute(HEIGHTS_W + x, h + 9.0);
+    let end = |x: f32, letter| badge(t, letter).absolute(heights_w() + x, h + 9.0);
     area.child(image.child(canvas(rules).absolute(0.0, 0.0).size(w, h).inert())).child(end(0.0, "A")).child(end(w - BADGE, "B"))
 }
 
 /// What the slice was made from, and what it lacks.
-fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
+pub fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
     let t = s.theme;
     let mut notes = Vec::new();
     let Some([first, last]) = slice.scanned else {

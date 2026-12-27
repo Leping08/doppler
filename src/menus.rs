@@ -12,6 +12,8 @@ pub enum Open {
     Places,
     /// How fast a timeline plays, and what happens at its end.
     Pace,
+    /// How much the clouds' past hour takes of someone's mobile data, before it plays.
+    Hour,
     /// What a forecast shows.
     Fields,
     /// Which model a forecast comes from.

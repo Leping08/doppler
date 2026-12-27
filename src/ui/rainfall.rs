@@ -45,7 +45,7 @@ fn span(period: Period, end_ms: i64, now: &jiff::Zoned) -> String {
 }
 
 /// The time the total covers, or why there is none.
-fn covering(s: &State, period: Period, total: Option<&Total>) -> (String, Color) {
+pub fn covering(s: &State, period: Period, total: Option<&Total>) -> (String, Color) {
     let t = s.theme;
     match (total, s.rainfall.link) {
         (Some(total), _) if s.rainfall.is_late() => {
@@ -126,7 +126,7 @@ pub fn bands(t: Theme, depths: &[(String, Vec<[u8; 4]>)], unit: String, marked: 
 }
 
 /// A depth without its unit or idle zeros: "0.5" from "0.50 in".
-fn short(depth: &str) -> String {
+pub fn short(depth: &str) -> String {
     let number = depth.split(' ').next().unwrap_or_default();
     if number.contains('.') { number.trim_end_matches('0').trim_end_matches('.').to_owned() } else { number.to_owned() }
 }

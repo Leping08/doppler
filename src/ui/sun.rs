@@ -80,13 +80,13 @@ fn light(up: f64) -> &'static str {
 }
 
 fn card_h(told: &Told) -> f32 {
-    HEAD_H + told.rows.len() as f32 * ROW_H + 2.0 * PAD - 4.0
+    (HEAD_H + told.rows.len() as f32 * ROW_H) * grown() + 2.0 * PAD - 4.0
 }
 
 /// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
 /// would otherwise lie over.
 fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
-    let left = MARGIN;
+    let left = if phone::is_on() { phone::header_at(s, Side::Left)[0] } else { MARGIN };
     let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
     let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
     let right = beside_panels(s);
@@ -103,15 +103,15 @@ pub fn card(s: &State) -> Option<El> {
     let [left, top] = card_at(s, card_h(&told))?;
     let head = row()
         .w_full()
-        .h(HEAD_H)
+        .h(HEAD_H * grown())
         .gap(8.0)
-        .child(text(told.spot.name.clone()).font(STRONG).color(t.ink()).shrink().truncate())
+        .child(text(told.spot.name.clone()).font(sized(STRONG)).color(t.ink()).shrink().truncate())
         .child(spacer())
-        .child(text(light(told.look.height)).font(SMALL).color(t.soft()));
+        .child(text(light(told.look.height)).font(sized(SMALL)).color(t.soft()));
     let line = |r: &Row| {
-        let name = row().w(68.0).gap(6.0).items_center().child(text(r.name).font(SMALL).color(t.soft())).children(r.color.map(|c| dot(6.0, c)));
-        let bearing = r.bearing.map(|b| text(format!("{} {:.0}\u{b0}", geo::compass(b), b.round() % 360.0)).font(SMALL).color(t.soft()));
-        row().key(r.name).w_full().h(ROW_H).items_center().child(name).child(text(r.value.clone()).font(SMALL).color(t.ink())).child(spacer()).children(bearing)
+        let name = row().w(68.0 * grown()).gap(6.0).items_center().child(text(r.name).font(sized(SMALL)).color(t.soft())).children(r.color.map(|c| dot(6.0, c)));
+        let bearing = r.bearing.map(|b| text(format!("{} {:.0}\u{b0}", geo::compass(b), b.round() % 360.0)).font(sized(SMALL)).color(t.soft()));
+        row().key(r.name).w_full().h(ROW_H * grown()).items_center().child(name).child(text(r.value.clone()).font(sized(SMALL)).color(t.ink())).child(spacer()).children(bearing)
     };
     let label = format!("The sun at {}", if told.spot.middle { "the middle of the view" } else { &told.spot.name });
     let words = col().role("group").label(label).w(W).h(card_h(&told)).px(PAD).pt(PAD - 3.0).child(head).children(told.rows.iter().map(line).collect::<Vec<_>>());

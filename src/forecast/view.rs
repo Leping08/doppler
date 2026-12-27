@@ -31,7 +31,7 @@ const FRAME_SECONDS: f64 = 0.45;
 /// twice as long, since there's twice as much to fetch.
 const HOUR_SECONDS: f64 = 0.8;
 /// The most that pictures kept in memory may take.
-const MOST_BYTES: usize = 128 << 20;
+const MOST_BYTES: usize = crate::limits::HERE.forecasts;
 /// A frame that's missing or damaged is asked for again after this.
 const BAD_MS: i64 = 5 * 60_000;
 /// How long pictures are kept after the forecast leaves the map.

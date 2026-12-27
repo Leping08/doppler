@@ -19,7 +19,7 @@ pub const STREETS_FROM: f64 = 15.2;
 /// The zoom from which the USGS's own photos would look soft, so the USDA's take over.
 const CLOSE_UPS_FROM: f64 = 23.2;
 /// How much the tiles in memory may come to. What's on show stays whatever it comes to.
-const MOST_BYTES: usize = 160 << 20;
+const MOST_BYTES: usize = crate::limits::HERE.tiles;
 /// How far past the edges of the map tiles are fetched, in points, so that panning finds them there.
 const MARGIN: f64 = 48.0;
 /// How many levels coarser the tiles are that come first, to stand in for the rest.

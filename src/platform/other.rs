@@ -11,6 +11,8 @@ use crate::geo::Point;
 
 /// What the user would call the machine.
 pub const MACHINE: &str = "computer";
+/// It has the controls for fingers, and keeps and fetches less.
+pub const IS_PHONE: bool = false;
 /// How much of the top bar the window's own buttons take.
 pub const BUTTONS_W: f32 = 84.0;
 /// The menu bar has every command, and quits the app.

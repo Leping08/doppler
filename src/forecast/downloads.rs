@@ -205,7 +205,7 @@ struct Download {
 }
 
 impl Downloads {
-    const MOST_BYTES: usize = 64 << 20;
+    const MOST_BYTES: usize = crate::limits::HERE.forecast_parts;
 
     fn held(&self) -> MutexGuard<'_, Vec<Download>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())

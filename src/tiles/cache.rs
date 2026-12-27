@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Key, Source};
 
-const MOST_BYTES: u64 = 300 << 20;
+const MOST_BYTES: u64 = crate::limits::HERE.tiles_on_disk;
 
 /// What's known of a tile besides its content.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

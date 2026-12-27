@@ -114,10 +114,12 @@ impl State {
         if self.drag_measure(d.phase, over) {
             if d.phase == Phase::Up {
                 self.focus_on_pointer();
+                self.show_ruled();
             }
             self.moving.stop();
             return;
         }
+        let fingers = crate::ui::on_a_phone();
         match d.phase {
             Phase::Down => {
                 self.moving.stop();
@@ -127,12 +129,17 @@ impl State {
                 let Some(track) = &mut self.moving.drag else { return };
                 let [dx, dy] = track.follow(at, tx.clock());
                 self.camera.pan(dx, dy);
-                self.pointer = Some(over);
+                // A finger points at nothing until it's held still.
+                self.pointer = (!fingers).then_some(over);
             }
             Phase::Up => {
                 let Some(track) = self.moving.drag.take() else { return };
-                if d.dx.hypot(d.dy) < 4.0 {
+                if d.dx.hypot(d.dy) < if fingers { 10.0 } else { 4.0 } {
                     self.click(over, d.clicks);
+                    if fingers {
+                        self.pointer = None;
+                    }
+                    self.show_ruled();
                 } else {
                     self.moving.drift = track.thrown(tx.clock());
                 }

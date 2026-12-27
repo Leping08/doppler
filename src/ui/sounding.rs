@@ -25,6 +25,10 @@ const LEAST_H: f32 = 290.0;
 /// The least energy to be spoken of, in J/kg.
 const SOME: f64 = 100.0;
 
+fn heights_w() -> f32 {
+    HEIGHTS_W * grown()
+}
+
 /// The spot it's for, on the map.
 pub fn mark(s: &State) -> El {
     const SIZE: f32 = 12.0;
@@ -76,32 +80,21 @@ pub fn panel(s: &State) -> Option<El> {
 
 /// All of it, for whatever room there is. What doesn't fit scrolls under the lines that say where it's from.
 fn content(s: &State, [w, most]: [f32; 2]) -> El {
-    let t = s.theme;
     let now = Zoned::now();
     let inner = w - 2.0 * PAD;
     let shown = s.soundings.on.as_ref().and_then(|on| on.shown.as_ref());
     let mut head = col().key("sounding-head").w(w).px(PAD).pt(PAD - 2.0).pb(4.0).gap(2.0).child(title(s, inner));
     let mut tall = PAD + 26.0;
-    let mut say = |words: String, font: TextStyle, color: Color, key: &'static str| {
+    for (words, font, color, key) in says(s, &now) {
         // A hair over what the words take, so that the diagram never comes out too tall.
         let lines = (words.chars().count() as f32 * font.size * 0.52 / inner).ceil();
         tall += lines * font.size * 1.4 + 2.0;
-        head = std::mem::replace(&mut head, el()).child(text(words).key(key).role("status").font(font).color(color).wrap().w_full());
-    };
-    if let Some(shown) = shown {
-        say(format!("{} forecast for {}", shown.choice.ask.maker.name(), forecast::when(shown.choice.ask.valid_ms(), &now)), STRONG, t.ink(), "sounding-from");
-        say(cell(s, shown, &now), SMALL, t.soft(), "sounding-cell");
-        for (words, key) in reasons(s, shown, &now).into_iter().zip(["sounding-why", "sounding-run"]) {
-            say(words, SMALL, t.soft(), key);
-        }
-    }
-    if let Some((words, bad)) = standing(s, &now) {
-        say(words, SMALL, if bad { t.amber() } else { t.ink() }, "sounding-standing");
+        head = head.child(text(words).key(key).role("status").font(font).color(color).wrap().w_full());
     }
     let Some(shown) = shown else { return head.pb(PAD) };
-    let lines = lines(s.units, &shown.column.profile, shown.lift.as_ref());
+    let lines = lines(s.units, &shown.column.profile, shown.lift.as_ref()).len();
     // The diagram has what the rest leaves, within reason.
-    let rest = LEGEND_H + 4.0 + lines.len() as f32 * 34.0 + WINDS_H;
+    let rest = LEGEND_H + 4.0 + lines as f32 * 34.0 + WINDS_H;
     let diagram_h = (most - tall - rest - PAD).clamp(164.0, 330.0).min((most - tall - LEGEND_H - 34.0).max(150.0)).floor();
     let body = col()
         .key("sounding-body")
@@ -111,12 +104,31 @@ fn content(s: &State, [w, most]: [f32; 2]) -> El {
         .px(PAD)
         .pb(PAD)
         .scroll(ScrollSpec::default())
-        .child(diagram(s, shown, [inner, diagram_h]))
-        .child(legend(s, shown, [inner, diagram_h]))
-        .children(lines.into_iter().map(|line| line_row(t, line)).collect::<Vec<_>>())
-        .child(winds(s, &shown.column.profile, inner))
-        .child(text("Click elsewhere on the map to move it").key("sounding-hint").font(TICK).color(t.soft()).pt(6.0));
+        .children(parts(s, shown, [inner, diagram_h]));
     col().w(w).max_h(most).child(head).child(body)
+}
+
+/// Where it's from and what's amiss, each with how it's written.
+pub fn says(s: &State, now: &Zoned) -> Vec<(String, TextStyle, Color, &'static str)> {
+    let t = s.theme;
+    let mut says = Vec::new();
+    if let Some(shown) = s.soundings.on.as_ref().and_then(|on| on.shown.as_ref()) {
+        says.push((format!("{} forecast for {}", shown.choice.ask.maker.name(), forecast::when(shown.choice.ask.valid_ms(), now)), STRONG, t.ink(), "sounding-from"));
+        says.push((cell(s, shown, now), SMALL, t.soft(), "sounding-cell"));
+        says.extend(reasons(s, shown, now).into_iter().zip(["sounding-why", "sounding-run"]).map(|(words, key)| (words, SMALL, t.soft(), key)));
+    }
+    says.extend(standing(s, now).map(|(words, bad)| (words, SMALL, if bad { t.amber() } else { t.ink() }, "sounding-standing")));
+    says
+}
+
+/// The diagram at this size, what it means, and the winds.
+pub fn parts(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> Vec<El> {
+    let (t, profile) = (s.theme, &shown.column.profile);
+    let mut parts = vec![diagram(s, shown, [w, h]), legend(s, shown, [w, h])];
+    parts.extend(lines(s.units, profile, shown.lift.as_ref()).into_iter().map(|line| line_row(t, line)));
+    parts.push(winds(s, profile, w));
+    parts.push(text(press("Click elsewhere on the map to move it", "Tap elsewhere on the map to move it")).key("sounding-hint").font(sized(TICK)).color(t.soft()).pt(6.0));
+    parts
 }
 
 fn title(s: &State, inner: f32) -> El {
@@ -141,8 +153,8 @@ fn title(s: &State, inner: f32) -> El {
         .h(22.0)
         .gap(8.0)
         .items_center()
-        .child(text("Sounding").font(TITLE).color(t.ink()))
-        .child(row().shrink().min_w(0.0).child(text(near).font(BODY).color(t.soft()).truncate()))
+        .child(text("Sounding").font(sized(TITLE)).color(t.ink()))
+        .child(row().shrink().min_w(0.0).child(text(near).font(sized(BODY)).color(t.soft()).truncate()))
         .child(spacer())
         .child(close)
 }
@@ -211,7 +223,7 @@ fn standing(s: &State, now: &Zoned) -> Option<(String, bool)> {
         Status::Loading => (format!("Loading the air above this spot for {wanted}"), false),
         Status::NotOut => (format!("{wanted} isn\u{2019}t out yet{still}"), true),
         Status::Damaged => (format!("NOAA\u{2019}s file for {wanted} couldn\u{2019}t be read{still}"), true),
-        Status::Nothing => ("The model has nothing for this spot. Click somewhere else".to_owned(), true),
+        Status::Nothing => (press("The model has nothing for this spot. Click somewhere else", "The model has nothing for this spot. Tap somewhere else").to_owned(), true),
         Status::Offline => (format!("{}{still}", forecast::trouble(s).trim_end_matches('.')), true),
         Status::ShutOut => (format!("NOAA\u{2019}s server is busy and turned this away. Trying again in five minutes{still}"), true),
         Status::NoHour => ("Waiting for the forecast".to_owned(), false),
@@ -230,7 +242,7 @@ fn heights(units: Units) -> [f64; 5] {
 
 /// The room for the lines themselves in a diagram of this size, and where things go in it.
 fn chart(shown: &Shown, [w, h]: [f32; 2]) -> ([f32; 2], Chart) {
-    let plot = [w - HEIGHTS_W - BARBS_W, h - 16.0];
+    let plot = [w - heights_w() - BARBS_W, h - 16.0 * grown()];
     (plot, Chart::fit(&shown.column.profile, shown.lift.as_ref(), plot))
 }
 
@@ -286,13 +298,13 @@ fn diagram(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> El {
     if let Some(down) = hover {
         shape = shape.line([0.0, down * plot[1]], [plot[0], down * plot[1]], 1.0, LineCap::Butt, t.ink().alpha(0.7));
     }
-    let tick = |words: String, color: Color| text(words).font(TICK).color(color);
+    let tick = |words: String, color: Color| text(words).font(sized(TICK)).color(color);
     let mut area = el().w(w).h(h);
     let mut picture = el()
         .key("sounding-diagram")
         .role("img")
         .label("Skew-T diagram: temperature and dew point by height")
-        .absolute(HEIGHTS_W, 0.0)
+        .absolute(heights_w(), 0.0)
         .size(plot[0], plot[1])
         .clip_rounded(4.0)
         .fill(t.tint(0.025))
@@ -310,28 +322,36 @@ fn diagram(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> El {
             }
         })
         .child(canvas(shape).absolute(0.0, 0.0).size(plot[0], plot[1]).inert());
+    if phone::is_on() {
+        picture = picture.on_drag(|s: &mut State, d, tx| {
+            tx.instant();
+            if let Some(on) = &mut s.soundings.on {
+                on.hover = Some((d.y / d.h).clamp(0.0, 1.0));
+            }
+        });
+    }
     // The lines a forecaster reads it by. The top one is the edge.
     for hpa in PRESSURES.into_iter().filter(|hpa| *hpa > 100.0 && *hpa < profile.ground().hpa) {
         let label = tick(format!("{hpa:.0}"), t.soft().alpha(0.75));
-        picture = picture.child(row().absolute(plot[0] - 33.0, chart.y(hpa) - 13.0).w(30.0).justify_end().child(label).inert());
+        picture = picture.child(row().absolute(plot[0] - 38.0, chart.y(hpa) - 13.0 * grown()).w(35.0).justify_end().child(label).inert());
     }
     area = area.child(picture);
     for up_m in heights(s.units) {
         let Some(y) = profile.hpa_at(up_m).filter(|hpa| *hpa > 104.0).map(|hpa| chart.y(hpa)) else { continue };
-        area = area.child(row().absolute(0.0, y - 7.0).w(HEIGHTS_W - 6.0).h(14.0).items_center().justify_end().child(tick(s.units.height(up_m), t.soft())));
+        area = area.child(row().absolute(0.0, y - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown()).items_center().justify_end().child(tick(s.units.height(up_m), t.soft())));
     }
     // Low ground leaves the first height too close for both.
-    let clear = profile.hpa_at(heights(s.units)[0]).is_none_or(|hpa| ground_y - chart.y(hpa) > 12.0);
+    let clear = profile.hpa_at(heights(s.units)[0]).is_none_or(|hpa| ground_y - chart.y(hpa) > 12.0 * grown());
     if clear {
-        area = area.child(row().absolute(0.0, ground_y - 7.0).w(HEIGHTS_W - 6.0).h(14.0).items_center().justify_end().child(tick("Ground".to_owned(), t.soft())));
+        area = area.child(row().absolute(0.0, ground_y - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown()).items_center().justify_end().child(tick("Ground".to_owned(), t.soft())));
     }
     for (temp, [low, _]) in isotherms.iter().filter(|(temp, _)| temp % 20 == 0) {
         if (8.0..plot[0] - 8.0).contains(&low[0]) {
             let color = if *temp == 0 { t.accent() } else { t.soft() };
-            area = area.child(row().absolute(HEIGHTS_W + low[0] - 18.0, plot[1] + 2.0).w(36.0).justify_center().child(tick(s.units.temperature(*temp as f64), color)));
+            area = area.child(row().absolute(heights_w() + low[0] - 22.0, plot[1] + 2.0).w(44.0).justify_center().child(tick(s.units.temperature(*temp as f64), color)));
         }
     }
-    area.child(barbs(s, profile, &chart, plot[1]).absolute(HEIGHTS_W + plot[0], 0.0))
+    area.child(barbs(s, profile, &chart, plot[1]).absolute(heights_w() + plot[0], 0.0))
 }
 
 /// A line drawn in dashes.
@@ -391,14 +411,14 @@ fn barbs(s: &State, profile: &Profile, chart: &Chart, h: f32) -> El {
 /// What the lines are, or while the pointer is over them, what they say there.
 fn legend(s: &State, shown: &Shown, [inner, diagram_h]: [f32; 2]) -> El {
     let t = s.theme;
-    let line = row().key("sounding-legend").w(inner).h(LEGEND_H).gap(12.0).items_center();
+    let line = row().key("sounding-legend").w(inner).h(LEGEND_H * grown()).gap(12.0).items_center();
     if let Some(down) = s.soundings.on.as_ref().and_then(|on| on.hover) {
-        return line.child(text(pointed(s.units, &shown.column.profile, Chart::hpa(down))).role("status").font(SMALL).color(t.ink()).truncate());
+        return line.child(text(pointed(s.units, &shown.column.profile, Chart::hpa(down))).role("status").font(sized(SMALL)).color(t.ink()).truncate());
     }
     let key = |name: &'static str, color: Color, dashed: bool| {
         let stroke = Shape::new();
         let stroke = if dashed { dashes(stroke, &[[0.0, 3.0], [14.0, 3.0]], color) } else { stroke.line([0.0, 3.0], [14.0, 3.0], 2.4, LineCap::Butt, color) };
-        row().gap(5.0).items_center().child(canvas(stroke).size(14.0, 6.0)).child(text(name).font(SMALL).color(t.soft()))
+        row().gap(5.0).items_center().child(canvas(stroke).size(14.0, 6.0)).child(text(name).font(sized(SMALL)).color(t.soft()))
     };
     let rising = shows_rising(shown, [inner, diagram_h]).then(|| key("Rising air", t.ink(), true).key("sounding-rising").help("How air lifted from near the ground would cool. It rises by itself where it's warmer than the air around it, shaded in orange, and has to be pushed where it's colder, shaded in blue"));
     line.child(key("Temperature", t.warm(), false)).child(key("Dew point", t.damp(), false)).children(rising)
@@ -437,8 +457,8 @@ struct Line {
 }
 
 fn line_row(t: Theme, line: Line) -> El {
-    let top = row().w_full().gap(8.0).items_center().child(text(line.name).font(SMALL).color(t.soft())).child(spacer()).child(text(line.value).font(STRONG).color(t.ink()));
-    col().key(line.name).w_full().py(2.0).gap(1.0).child(top).child(text(line.detail).font(TICK).color(t.soft()).wrap().w_full())
+    let top = row().w_full().gap(8.0).items_center().child(text(line.name).font(sized(SMALL)).color(t.soft())).child(spacer()).child(text(line.value).font(sized(STRONG)).color(t.ink()));
+    col().key(line.name).w_full().py(2.0).gap(1.0).child(top).child(text(line.detail).font(sized(TICK)).color(t.soft()).wrap().w_full())
 }
 
 fn lines(units: Units, profile: &Profile, lift: Option<&Lift>) -> Vec<Line> {
@@ -570,7 +590,7 @@ fn winds(s: &State, profile: &Profile, inner: f32) -> El {
     for (i, (up_m, wind)) in marks.iter().enumerate().rev() {
         let name = if *up_m == 0.0 { "At the ground".to_owned() } else { units.height(*up_m) };
         list = list.child(
-            row().w_full().h(17.0).gap(7.0).items_center().child(dot(6.0, color(i))).child(text(name).font(SMALL).color(t.soft())).child(spacer()).child(text(blowing(units, *wind)).font(SMALL).color(t.ink())),
+            row().w_full().h(17.0 * grown()).gap(7.0).items_center().child(dot(6.0, color(i))).child(text(name).font(sized(SMALL)).color(t.soft())).child(spacer()).child(text(blowing(units, *wind)).font(sized(SMALL)).color(t.ink())),
         );
     }
     col().key("sounding-winds").w(inner).pt(6.0).gap(5.0).child(rule(t)).child(row().w_full().gap(14.0).items_center().child(graph).child(list))

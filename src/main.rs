@@ -27,6 +27,7 @@ mod hurricanes;
 mod kinds;
 mod layers;
 mod level3;
+mod limits;
 mod location;
 #[cfg(target_os = "macos")]
 mod memory;
@@ -270,7 +271,7 @@ impl State {
             over: None,
             layers: prefs.layers,
             cells: Default::default(),
-            satellite: Default::default(),
+            satellite: satellite::Satellite::new(limits::HERE.saves_mobile_data),
             stations: Default::default(),
             fires: Default::default(),
             hurricanes: Default::default(),
@@ -329,17 +330,17 @@ impl State {
 
     pub fn notice(&self) -> Option<&'static str> {
         let empty = self.measure.as_ref().is_some_and(|m| m.from.is_none());
-        let picking = self.is_picking().then_some("Click the map where the place is");
+        let picking = self.is_picking().then(|| ui::press("Click the map where the place is", "Tap the map where the place is"));
         let unset = !self.national && self.rotation.as_ref().is_some_and(|r| r.at.is_none());
-        let hint = empty.then_some("Click two points to measure between them");
+        let hint = empty.then(|| ui::press("Click two points to measure between them", "Tap two points to measure between them"));
         let hint = hint.or(self.sectioning().and_then(|s| match (s.line.from, s.line.to) {
-            (None, _) => Some("Click two points to slice the storm between them"),
-            (_, None) => Some("Click where the slice ends"),
+            (None, _) => Some(ui::press("Click two points to slice the storm between them", "Tap two points to slice the storm between them")),
+            (_, None) => Some(ui::press("Click where the slice ends", "Tap where the slice ends")),
             _ => None,
         }));
-        let hint = hint.or(self.soundings.on.as_ref().filter(|on| on.at.is_none()).map(|_| "Click the map to see the air above that spot"));
+        let hint = hint.or(self.soundings.on.as_ref().filter(|on| on.at.is_none()).map(|_| ui::press("Click the map to see the air above that spot", "Tap the map to see the air above that spot")));
         let undrawn = self.undrawn.then_some("The graphics card can\u{2019}t draw the map. Warnings and alerts still work");
-        self.notice.map(|n| n.0).or(undrawn).or(picking).or(hint).or(unset.then_some("Click where inbound meets outbound to measure rotation"))
+        self.notice.map(|n| n.0).or(undrawn).or(picking).or(hint).or(unset.then(|| ui::press("Click where inbound meets outbound to measure rotation", "Tap where inbound meets outbound to measure rotation")))
     }
 
     /// The feed behind what's on show.
@@ -354,7 +355,8 @@ impl State {
         }
         let away = |s: &Site| self.away(s.at, at);
         // Over the whole country an airport's is hidden, and would only be in the way of the one beside it.
-        SITES.iter().filter(|s| away(s) < 10.0 && !(self.national && s.is_airport())).min_by(|a, b| away(a).total_cmp(&away(b)))
+        let reach = ui::reach(10.0);
+        SITES.iter().filter(|s| away(s) < reach && !(self.national && s.is_airport())).min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     /// Puts away whatever takes the map's clicks, since only one thing can at a time.
@@ -382,6 +384,7 @@ impl State {
             self.rotation = Some(Meter::at(ground));
         } else if self.soundings.on.is_some() {
             self.sound(ground);
+            ui::show_clear(self, ground);
         } else if let Some(m) = self.ruling_mut() {
             // With both points set, a click starts over from there.
             *m = match m.to {
@@ -442,6 +445,10 @@ impl State {
     pub fn on_resize(&mut self, [_, _, w, h]: [f32; 4]) {
         let first = self.size[0] == 0.0;
         self.window = [w, h];
+        // Halves of an upright phone would be slivers.
+        if ui::on_a_phone() && w < h && self.is_split() {
+            self.toggle_compare();
+        }
         self.size = self.map_size();
         if first {
             self.camera = self.left_at().unwrap_or_else(|| if self.national { geo::country(self.size) } else { self.home() });
@@ -500,6 +507,10 @@ impl State {
         }
         if e.mods.cmd || e.mods.ctrl {
             return false;
+        }
+        // Android's Back comes as Escape.
+        if e.key == Key::Escape && ui::on_a_phone() && ui::go_back(self) {
+            return true;
         }
         match &e.key {
             Key::Text(t) => match Command::for_key(t) {

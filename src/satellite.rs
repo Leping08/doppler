@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
-use crate::State;
+use crate::{State, limits};
 use crate::geo::{Camera, Point};
 use crate::recovery::now_ms;
 
@@ -31,9 +31,8 @@ use nowcoast::{COVERAGE, Frame};
 
 /// The most pictures wanted at once. An hour has 13.
 const MOST: usize = 16;
-/// The most squares of the satellites' files for an hour's pictures, at about 70 KB each. A view that would take
-/// more gets fewer pictures, so no loop downloads much more than 150 MB.
-const MOST_SQUARES_IN_HOUR: usize = 2_200;
+/// The most squares of the satellites' files for an hour's pictures. A view that would take more gets fewer pictures.
+const MOST_SQUARES_IN_HOUR: usize = limits::HERE.squares_in_hour;
 
 /// Pictures come about 3 minutes after they're taken, 10 for the whole disk, and sometimes more.
 const EARLIER_MS: i64 = 20 * 60_000;
@@ -259,9 +258,13 @@ impl Plan {
 
     /// How many pictures an hour of it may have, going by the squares that show something as it starts and ends.
     fn most(&self, times: &[i64]) -> usize {
+        (MOST_SQUARES_IN_HOUR / self.squares(times).max(1)).clamp(4, MOST)
+    }
+
+    /// The squares each picture of an hour takes.
+    fn squares(&self, times: &[i64]) -> usize {
         let ends = [times.first(), times.last()].into_iter().flatten();
-        let squares = ends.map(|&ms| goes::shown(&self.windows, self.kind, ms)).max().unwrap_or(0);
-        (MOST_SQUARES_IN_HOUR / squares.max(1)).clamp(4, MOST)
+        ends.map(|&ms| goes::shown(&self.windows, self.kind, ms)).max().unwrap_or(0)
     }
 
     /// Whether it's a loop's, of the states where one picture would be of the whole disk.
@@ -389,6 +392,10 @@ pub struct Satellite {
     failing: bool,
     /// Someone looked at the clouds' own past hour, so it's kept up.
     looks_back: bool,
+    /// The past hour isn't fetched unasked where the network is paid for by use.
+    saves: bool,
+    /// Someone saw how much the past hour is and wants it anyway.
+    allowed: bool,
     /// The view when it last moved, and when that was.
     view: Option<(Camera, [f32; 2], f64)>,
     /// What the plan last asked for was found to serve.
@@ -406,6 +413,12 @@ pub struct Satellite {
     rest: Option<(i64, Option<f64>)>,
     /// The time of the clouds on show when the loop began to play, and when that was.
     set_off: Option<(i64, f64)>,
+}
+
+impl Satellite {
+    pub fn new(saves: bool) -> Self {
+        Self { saves, ..Self::default() }
+    }
 }
 
 /// How much of a view was too dark for a visible picture.
@@ -438,6 +451,8 @@ pub enum Status {
     Beyond,
     /// Nothing was taken close enough to the scan's time.
     NoneThen,
+    /// The past hour waits to be asked for.
+    Held,
 }
 
 /// Whether a picture shows the sky much as it was at a time.
@@ -488,7 +503,7 @@ impl State {
     }
 
     /// The layer is on. Over a forecast it stays hidden: no satellite has seen the hours to come.
-    fn clouds_wanted(&self) -> bool {
+    pub fn clouds_wanted(&self) -> bool {
         self.is_satellite_view() || self.layers.satellite && !self.forecast.on
     }
 
@@ -595,6 +610,7 @@ impl State {
             _ if view.meet(*COVERAGE).is_none() && !goes::sees(view) => Status::Beyond,
             _ if !self.online() => Status::Offline,
             _ if self.satellite.failing => Status::Failing,
+            _ if self.holds_cloud_hour() && !self.at_newest() => Status::Held,
             _ if done => Status::NoneThen,
             _ => Status::Loading,
         })
@@ -621,6 +637,8 @@ impl State {
             self.satellite.view = Some((camera, size, now));
             // An hour of every view on the way would be a lot to ask for.
             self.satellite.looks_back &= !self.at_newest() || self.is_playing();
+            // Another view is another hour to fetch, but not in the middle of a loop.
+            self.satellite.allowed &= self.satellite.looks_back || !self.at_newest() || self.is_playing();
         }
         let ask = self.satellite_ask();
         if ask == self.satellite.asked {
@@ -628,7 +646,7 @@ impl State {
         }
         if ask == Ask::Off {
             (self.satellite.pictures, self.satellite.drifts, self.satellite.done, self.satellite.failing) = (Vec::new(), Vec::new(), None, false);
-            (self.satellite.boxes, self.satellite.served, self.satellite.looks_back) = (None, None, false);
+            (self.satellite.boxes, self.satellite.served, self.satellite.looks_back, self.satellite.allowed) = (None, None, false, false);
         }
         self.satellite.asked = ask.clone();
         self.tell_satellite(ask);
@@ -645,6 +663,10 @@ impl State {
         let settled = self.satellite.view.is_some_and(|(.., since)| self.now - since >= SETTLE_SECONDS);
         // The past is fetched once someone looks at it.
         let looping = !self.at_newest() || self.is_playing() || self.satellite.looks_back;
+        if looping && self.holds_cloud_hour() && !self.at_newest() {
+            return Ask::Paused;
+        }
+        let looping = looping && !self.holds_cloud_hour();
         let need = (self.camera, self.size, self.layers.clouds, looping);
         let (camera, size, kind, _) = need;
         let boxes = self.satellite.boxes.as_deref().unwrap_or_default();

@@ -43,10 +43,10 @@ const WEST_ENDS: [f64; 2] = [0.058, 0.066];
 /// Squares fetched for one picture, at about 75 KB each whatever they measure, and for each of an hour's.
 /// Past this a view gets pixels twice as wide.
 const MOST_SQUARES: usize = 640;
-const MOST_SQUARES_IN_LOOP: usize = 72;
+const MOST_SQUARES_IN_LOOP: usize = crate::limits::HERE.squares_in_loop;
 /// The most for each of an hour's pictures of all a satellite sees, which has no wider pixels to turn to. Past this a
 /// loop shows only what comes every five minutes: the lower 48 states and the ocean to Hawaii.
-const MOST_OF_DISK_IN_LOOP: usize = 1_000;
+const MOST_OF_DISK_IN_LOOP: usize = crate::limits::HERE.squares_of_disk_in_loop;
 /// The most pixels across or down that every Mac's graphics can hold.
 const MOST_SIDE: usize = 8192;
 /// How far a picture reaches, against the view, and at most how far past it, and at least how far from
@@ -613,7 +613,7 @@ struct Kept {
 }
 
 impl Squares {
-    const MOST_BYTES: usize = 64 << 20;
+    const MOST_BYTES: usize = crate::limits::HERE.cloud_squares;
 
     fn get(&self, spot: &Spot) -> Option<Packed> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).squares.get(spot).cloned()

@@ -120,7 +120,7 @@ pub fn panel(s: &State) -> El {
 }
 
 /// What to know before trusting the list.
-fn notes(s: &State) -> Vec<(&'static str, Color)> {
+pub fn notes(s: &State) -> Vec<(&'static str, Color)> {
     let t = s.theme;
     let mut notes = Vec::new();
     if s.places_unreadable {
@@ -190,7 +190,7 @@ fn place_row(s: &State, index: usize, place: &Place) -> El {
         .child(tool("remove", "Remove", "M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5", State::remove_place))
 }
 
-fn name_field(s: &State, done: &'static str) -> El {
+pub fn name_field(s: &State, done: &'static str) -> El {
     let t = s.theme;
     let Some(name) = s.editing.as_ref().and_then(Editing::name) else { return el() };
     let field = text_input(name, BODY)

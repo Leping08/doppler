@@ -61,11 +61,11 @@ impl State {
 
     /// The end of the line close enough to `at` to take hold of.
     fn end_at(&self, at: [f32; 2]) -> Option<End> {
-        const REACH: f32 = 14.0;
+        let reach = crate::ui::reach(14.0);
         let m = self.ruling()?;
         let away = |p: Option<Point>| p.map_or(f32::INFINITY, |p| self.away(p, at));
         let (from, to) = (away(m.from), away(m.to));
-        if from.min(to) > REACH { None } else { Some(if to <= from { End::To } else { End::From }) }
+        if from.min(to) > reach { None } else { Some(if to <= from { End::To } else { End::From }) }
     }
 
     pub fn measuring_cursor(&self) -> Option<Cursor> {
@@ -104,6 +104,13 @@ impl State {
             self.pointer = Some(at);
         }
         self.ruling().is_some_and(|m| m.grip.is_some())
+    }
+
+    /// Keeps the middle of a finished cross-section in sight, where its panel covers half of the map.
+    pub fn show_ruled(&mut self) {
+        let Some((from, to)) = self.section_ends() else { return };
+        let (metres, bearing) = geo::distance_bearing(from, to);
+        crate::ui::show_clear(self, geo::destination(from, metres / 2.0, bearing));
     }
 
     /// Ends a drag that Escape or another window cut short: it isn't a click, and doesn't glide.

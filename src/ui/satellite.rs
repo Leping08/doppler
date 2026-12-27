@@ -44,6 +44,7 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
         Status::Failing => format!("{name} unavailable. Trying again."),
         Status::Beyond => format!("No {plain} for this area"),
         Status::NoneThen => format!("No {plain} from around this time"),
+        Status::Held => format!("Press play to load the past hour of {plain}"),
     }
 }
 
@@ -70,7 +71,7 @@ pub fn dock(s: &State) -> El {
     let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(dock::scrubber(s, track)).child(time);
     let kinds = Kind::ALL.into_iter().fold(segments(s.theme, "cloud-pictures", "Cloud picture"), |group, kind| group.child(choice(s, kind).px(8.0)));
     let (words, trouble) = about(s);
-    let words = text(words).key("about-clouds").font(SMALL).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
+    let words = text(words).key("about-clouds").font(sized(SMALL)).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
     // It ends where the time above it does.
     let words = row().grow(1.0).shrink().min_w(0.0).pr(8.0).justify_end().child(words);
     let about = row().w_full().h(34.0).gap(14.0).items_center().child(kinds).children(scale(s)).child(words);
@@ -102,7 +103,7 @@ pub fn about(s: &State) -> (String, bool) {
     }
 }
 
-fn meaning(kind: Kind) -> &'static str {
+pub fn meaning(kind: Kind) -> &'static str {
     match kind {
         Kind::Infrared | Kind::StormTops => "Temperature of cloud tops, not rain",
         Kind::WaterVapor => "Moisture a few miles up",
@@ -133,7 +134,7 @@ pub fn scale(s: &State) -> Option<El> {
     let mut scale = el().w(KEY_W).h(KEY_H - 8.0).child(bar);
     for (at, mark) in kind.marks(s.units) {
         let x = (at - from) / (to - from) * KEY_W;
-        scale = scale.child(row().key(mark.clone()).absolute(x - 30.0, 16.0).w(60.0).justify_center().child(text(mark).font(TICK).color(t.soft())));
+        scale = scale.child(row().key(mark.clone()).absolute(x - 30.0, 16.0).w(60.0).justify_center().child(text(mark).font(TextStyle { size: sized(TICK).size.min(12.0), ..TICK }).color(t.soft())));
     }
     if let Some(along) = s.cloud_at_pointer().and_then(|code| kind.along_key(code)) {
         let marker = el().w(3.0).h(14.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());

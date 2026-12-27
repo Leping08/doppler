@@ -12,7 +12,18 @@ pub const METRIC: Units = Units { distance: Distance::Kilometres, height: Height
 
 type Scene = (&'static str, fn(&mut State));
 
-pub const SCENES: &[Scene] = &[
+/// The Mac's, then the phone's.
+pub const SCENES: &[Scene] = &{
+    let mut all = [ON_A_MAC[0]; ON_A_MAC.len() + phone::SCENES.len()];
+    let mut i = 1;
+    while i < all.len() {
+        all[i] = if i < ON_A_MAC.len() { ON_A_MAC[i] } else { phone::SCENES[i - ON_A_MAC.len()] };
+        i += 1;
+    }
+    all
+};
+
+const ON_A_MAC: &[Scene] = &[
     ("velocity", |s| s.product = Product::Velocity),
     ("wrapped", |s| (s.product, s.unfold) = (Product::Velocity, false)),
     ("storm", |s| s.product = Product::StormRelative),

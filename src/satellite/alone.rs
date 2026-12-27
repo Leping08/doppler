@@ -1,8 +1,9 @@
 //! The clouds' own hour, for the satellite's own view, where no scan says which pictures to show.
 
-use super::{Area, Ask, NO_DATA, Picture, State};
+use super::{Area, Ask, NO_DATA, Picture, Plan, State};
 use crate::History;
 use crate::feed::HISTORY_SECONDS;
+use crate::limits::SQUARE_BYTES;
 use crate::playback::Ending;
 use crate::recovery::now_ms;
 
@@ -69,6 +70,25 @@ impl State {
         self.steer_satellite();
     }
 
+    /// The past hour is more than someone on mobile data may want to pay for, so it waits for them to say.
+    pub fn holds_cloud_hour(&self) -> bool {
+        self.satellite.saves && !self.satellite.allowed && self.machine.pays_by_use()
+    }
+
+    /// About how many megabytes the past hour of clouds over this view takes to fetch.
+    pub fn cloud_hour_mb(&self) -> usize {
+        let times = Self::cloud_hour(true);
+        let boxes = self.satellite.boxes.as_deref().unwrap_or_default();
+        let Some(plan) = Plan::around(self.camera, self.size, self.layers.clouds, true, boxes) else { return 1 };
+        let pictures = plan.most(&times).min(times.len());
+        (plan.squares(&times) * pictures * SQUARE_BYTES).div_ceil(1_000_000).max(1)
+    }
+
+    /// Goes ahead with the past hour, on mobile data too.
+    pub fn allow_cloud_hour(&mut self) {
+        self.satellite.allowed = true;
+    }
+
     /// Playing waits for something to play. A loop that goes through only once waits for all of it.
     pub fn awaits_clouds(&self) -> bool {
         let once = self.playback.pace.ending == Ending::Stop && self.at_newest();
@@ -97,6 +117,7 @@ mod tests {
 
     use super::*;
     use crate::command::Command;
+    use crate::menus::Open;
     use crate::satellite::{Drift, Status};
     use crate::satellite::feed::{Update, Want};
     use crate::satellite::kind::Kind;
@@ -138,6 +159,33 @@ mod tests {
         hear(&mut s, &[minute - 40]);
         let Some(Status::Shown { behind_ms: Some(behind), .. }) = s.satellite_status() else { panic!("they're on show") };
         assert!(behind >= 46 * MINUTE && s.clouds().is_some());
+    }
+
+    #[test]
+    fn on_mobile_data_the_past_hour_waits_until_its_size_was_seen_and_play_pressed() {
+        let (mut s, minute) = alone();
+        s.satellite.saves = true;
+        s.on_network(rune::NetworkStatus::new(true, true, false, rune::NetworkKind::Cellular), &mut Tx::default());
+        s.look_back();
+        assert!(want(&s).times.is_empty(), "looking isn't asking");
+        s.toggle_play(&mut Tx::default());
+        assert!(!s.is_playing() && s.is_open(Open::Hour), "its size comes first");
+        assert!((2..160).contains(&s.cloud_hour_mb()), "{} MB", s.cloud_hour_mb());
+        s.close_menu();
+        s.playback.at = Some((minute - 30) * MINUTE);
+        s.steer_satellite();
+        assert_eq!(s.satellite.asked, Ask::Paused, "nothing older is fetched");
+        s.show_newest();
+        s.allow_cloud_hour();
+        s.toggle_play(&mut Tx::default());
+        s.steer_satellite();
+        assert!(s.is_playing() && want(&s).times.len() > 12);
+
+        // Where it costs nothing there's nothing to ask.
+        let (mut s, _) = alone();
+        s.satellite.saves = true;
+        s.toggle_play(&mut Tx::default());
+        assert!(s.is_playing() && s.open.is_none() && want(&s).times.len() > 12);
     }
 
     /// Long enough for a loop to look again whether it has begun.

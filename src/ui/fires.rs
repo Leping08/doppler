@@ -14,7 +14,7 @@ pub fn fire_at(s: &State, [x, y]: [f32; 2]) -> Option<&Fire> {
         let at = s.camera.project(fire.at, s.size);
         (at[0] - x).hypot(at[1] - y)
     };
-    marked(s).map(|fire| (fire, away(fire))).filter(|(_, away)| *away < MARK).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(fire, _)| fire)
+    marked(s).map(|fire| (fire, away(fire))).filter(|(_, away)| *away < super::reach(MARK)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(fire, _)| fire)
 }
 
 /// The fire that burned the ground at a point on the map.
@@ -62,22 +62,22 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
 
 /// What's reported of the selected fire, clear of its mark.
 pub fn card(s: &State) -> El {
-    const W: f32 = 310.0;
+    let w = card::wide(310.0);
     let (t, layer) = (s.theme, el().key("fire-card").inert());
     let Some(fire) = s.selected_fire() else { return layer };
     let lines = about(s, fire, now_ms());
-    let size = [W, card::height(lines.len())];
+    let size = [w, card::height(lines.len())];
     let at = s.camera.project(fire.at, s.size);
     let place = if card::on_map(s, at) {
         beside(s, at, size)
     } else if s.fires.burned_by(fire).is_some_and(|burned| in_view(s, burned.bounds)) {
         // Close up, only some of the ground it burned may be in view.
-        [(card::furthest(s, W) / 2.0).round(), card::heights(s, size[1])[0]]
+        [(card::furthest(s, w) / 2.0).round(), card::heights(s, size[1])[0]]
     } else {
         return layer;
     };
     let heading = if fire.name.ends_with("Complex") || fire.name.ends_with("Fire") { fire.name.clone() } else { format!("{} Fire", fire.name) };
-    card::put(t, layer, place, W, card::words(t, heading, lines))
+    card::put(t, layer, place, w, card::words(t, heading, lines))
 }
 
 fn in_view(s: &State, corners: [geo::Point; 2]) -> bool {
@@ -92,7 +92,9 @@ fn beside(s: &State, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
     let places = [[x - w / 2.0, y + CLEAR], [x - w / 2.0, y - CLEAR - h], [x + CLEAR, y - h / 2.0], [x - CLEAR - w, y - h / 2.0]];
     let places = places.map(|[left, top]| [left.clamp(0.0, furthest).round(), top.clamp(highest, lowest).round()]);
     let clear = |[left, top]: &[f32; 2]| !overlap([*left, *top, left + w, top + h], [x - MARK, y - MARK, x + MARK, y + MARK]);
-    places.into_iter().find(clear).unwrap_or(places[0])
+    // With no room clear of the mark, it shows best at the card's edge.
+    let aside = |[left, top]: [f32; 2]| ((left + w / 2.0 - x) / w).abs().max(((top + h / 2.0 - y) / h).abs());
+    places.into_iter().find(clear).or_else(|| places.into_iter().max_by(|a, b| aside(*a).total_cmp(&aside(*b)))).unwrap_or(places[0])
 }
 
 /// The card's lines, and whether each stands out.

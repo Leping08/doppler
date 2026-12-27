@@ -1,0 +1,302 @@
+//! Doppler on a phone: the same map with controls for fingers. The views are tabs along the bottom under the timeline, three
+//! buttons at the side open the rest, and what they open rises from the bottom.
+//!
+//! Only phones have it. `DOPPLER_PHONE=1` puts it in a picture made without a window, with the phone's own clock, camera and
+//! gesture bar drawn over it. `1.5` in place of `1` makes the words that much larger, as the phone's own setting does.
+
+mod panels;
+mod parts;
+mod scenes;
+mod sheets;
+mod tabs;
+mod warned;
+
+pub use scenes::SCENES;
+pub use tabs::buttons_top;
+
+use std::cell::Cell;
+use std::sync::LazyLock;
+
+use parts::touch;
+
+use super::*;
+
+/// The least a finger can be asked to hit.
+pub const TOUCH: f32 = 48.0;
+/// Between controls and the edge of the screen.
+const EDGE: f32 = 8.0;
+
+/// What the phone itself takes of the screen, and how large its owner likes words.
+/// How tall the line is that says whose maps they are.
+const CREDIT_H: f32 = 18.0;
+
+#[derive(Clone, Copy)]
+struct Glass {
+    /// Top, right, bottom and left, clear of the camera and the gesture bar.
+    pads: [f32; 4],
+    /// How much of the bottom the phone's keyboard has.
+    keys: f32,
+    words: f32,
+    /// How wide the screen is.
+    w: f32,
+}
+
+thread_local! {
+    static GLASS: Cell<Glass> = const { Cell::new(Glass { pads: [0.0; 4], keys: 0.0, words: 1.0, w: f32::INFINITY }) };
+}
+
+fn glass_now() -> Glass {
+    GLASS.get()
+}
+
+/// Whether this is a phone, or a picture of one.
+pub fn is_on() -> bool {
+    platform::IS_PHONE || is_pictured()
+}
+
+/// A picture made without a window can be of a phone. A window never is, however small it's made.
+fn is_pictured() -> bool {
+    #[cfg(test)]
+    if PRETEND.get() {
+        return true;
+    }
+    static PICTURED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("DOPPLER_PHONE").is_some() && std::env::args().any(|arg| arg == "--snap"));
+    *PICTURED
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test can have the phone's layout, as a picture can.
+    pub static PRETEND: Cell<bool> = const { Cell::new(false) };
+}
+
+fn is_sideways(s: &State) -> bool {
+    s.window[0] > s.window[1]
+}
+
+// ---- words
+
+fn font(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size * glass_now().words, weight).features("\"tnum\"")
+}
+
+/// Words in a bar that has to keep its shape grow less than those in a list.
+fn bar_font(size: f32, weight: f32) -> TextStyle {
+    TextStyle::new(size * glass_now().words.min(1.25), weight).features("\"tnum\"")
+}
+
+/// How much larger than on a computer the small print is that both share. A phone is read from further off for its size.
+pub fn grown() -> f32 {
+    1.12 * glass_now().words.clamp(1.0, 1.3)
+}
+
+/// How wide a card can be.
+pub fn room() -> f32 {
+    glass_now().w - 2.0 * MARGIN
+}
+
+// ---- the whole screen
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let mut glass = glass_now();
+    let safe = cx.safe_area();
+    let drawn = if is_pictured() { scenes::Phone::like(s).pads(is_sideways(s)) } else { [0.0; 4] };
+    glass.pads = std::array::from_fn(|i| safe[i].max(drawn[i]));
+    glass.words = scenes::words().unwrap_or_else(|| cx.system_text_scale());
+    (glass.keys, glass.w) = (cx.keyboard_inset(), s.window[0]);
+    GLASS.set(glass);
+    let t = s.theme;
+    let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
+    // Coming back from the phone's Settings, say.
+    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
+    // The first frame comes before the screen's size is known, so there's nowhere to put anything yet.
+    if s.window[0] == 0.0 {
+        return root;
+    }
+    if s.forecast.on {
+        root = root.child(forecast::frame(s));
+    }
+    root = root.child(parts::credits(s)).child(parts::notes(s)).children(parts::under_the_finger(s));
+    root = root.children(tabs::controls(s));
+    if let Some(card) = forecast::credit_card(s) {
+        root = root.child(card);
+    }
+    match sheets::open(s, cx) {
+        Some(sheet) => root = root.child(sheet),
+        None => root = root.children(sun::card(s)),
+    }
+    root = root.children(panels::asks(s));
+    root.children(is_pictured().then(|| scenes::the_phones_own(s)))
+}
+
+/// How far down the controls at the top reach.
+pub fn top_h(s: &State) -> f32 {
+    tabs::rooms(s)[0]
+}
+
+/// Where a half of a split map has its header: the left one's is clear of the tabs.
+pub fn header_at(s: &State, side: Side) -> [f32; 2] {
+    [side.pick(tabs::left(s), EDGE), top_h(s) + 4.0]
+}
+
+/// How much of the bottom the others take.
+pub fn bottom_h(s: &State) -> f32 {
+    tabs::rooms(s)[1]
+}
+
+/// What controls and the maps' credits hide of the map.
+pub fn covered(s: &State) -> Vec<[f32; 4]> {
+    let [top, bottom] = tabs::rooms(s);
+    let [w, h] = s.window;
+    let mut hidden = vec![[0.0, 0.0, w, top], [0.0, h - bottom - CREDIT_H, w, h]];
+    hidden.extend(sheets::room(s));
+    hidden.extend(parts::notes_room(s));
+    hidden.push(tabs::beside(s));
+    hidden
+}
+
+/// How far to move the map so that what was just chosen is in the part that the open sheet leaves clear.
+pub fn clear_of_sheet(s: &State) -> [f32; 2] {
+    if is_sideways(s) { [-sheets::SIDE_W / 2.0, 0.0] } else { [0.0, (top_h(s) - sheets::tallest(s)) / 2.0] }
+}
+
+/// Moves the map so that the middle of what a tool was just used on isn't under the sheet that opens for it.
+pub fn show_clear(s: &mut State, middle: geo::Point) {
+    let Some([left, top, ..]) = sheets::room(s).filter(|_| is_on()) else { return };
+    let [x, y] = s.camera.project(middle, s.size);
+    if if is_sideways(s) { x < left - EDGE } else { y < top - 2.0 * EDGE } {
+        return;
+    }
+    let [right, down] = clear_of_sheet(s);
+    let mut to = s.camera;
+    to.center = middle;
+    to.pan(right, down);
+    s.fly(to);
+}
+
+/// Back puts away the last thing that was opened. What isn't a phone's own is left to Escape, and with nothing open the
+/// phone goes back to its home screen.
+pub fn go_back(s: &mut State) -> bool {
+    match () {
+        _ if s.picker.is_some() => s.picker = None,
+        _ if s.editing.is_some() => s.editing = None,
+        _ if s.open.is_some() => s.open = None,
+        _ if s.list_open && s.selected.is_some() => s.selected = None,
+        _ if s.list_open => s.list_open = false,
+        _ if parts::is_held(s) => s.pointer = None,
+        _ => {
+            s.pointer = None;
+            return false;
+        }
+    }
+    true
+}
+
+/// A press on something that opens a sheet. The same press again puts it away.
+fn toggle(s: &mut State, what: Open) {
+    (s.list_open, s.selected) = (false, None);
+    s.toggle(what);
+}
+
+fn toggle_warnings(s: &mut State) {
+    s.open = None;
+    s.picker = None;
+    s.list_open = !s.list_open;
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Key, KeyEvent};
+
+    use super::*;
+    use crate::measuring::Measure;
+
+    /// The phone's layout for as long as this is held.
+    struct OnAPhone;
+
+    impl OnAPhone {
+        fn new() -> Self {
+            PRETEND.set(true);
+            Self
+        }
+    }
+
+    impl Drop for OnAPhone {
+        fn drop(&mut self) {
+            PRETEND.set(false);
+        }
+    }
+
+    fn upright() -> State {
+        let mut s = State::new();
+        s.on_resize([0.0, 0.0, 411.0, 918.0]);
+        s
+    }
+
+    fn back(s: &mut State) -> bool {
+        s.on_key(&KeyEvent { key: Key::Escape, mods: Default::default() }, &mut Tx::default())
+    }
+
+    #[test]
+    fn a_computer_never_has_the_phones_layout() {
+        assert!(!is_on());
+        assert_eq!((press("Click", "Tap"), reach(10.0), super::super::grown()), ("Click", 10.0, 1.0));
+    }
+
+    #[test]
+    fn back_puts_away_one_thing_at_a_time_and_then_leaves_the_app() {
+        let _phone = OnAPhone::new();
+        let mut s = upright();
+        s.measure = Some(Measure::default());
+        (s.list_open, s.selected) = (true, Some("a warning".into()));
+        assert!(back(&mut s) && s.list_open && s.selected.is_none(), "from a warning to the list");
+        assert!(back(&mut s) && !s.list_open && s.measure.is_some());
+        s.open = Some(Open::Places);
+        s.name_place(s.site.at);
+        assert!(back(&mut s) && s.editing.is_none() && s.is_open(Open::Places), "from the name to the places");
+        assert!(back(&mut s) && s.open.is_none() && s.measure.is_some());
+        assert!(back(&mut s) && s.measure.is_none());
+        s.pointer = Some([200.0, 300.0]);
+        assert!(back(&mut s) && s.pointer.is_none());
+        assert!(!back(&mut s), "the phone goes home");
+    }
+
+    #[test]
+    fn a_sheet_gives_way_to_the_map_while_a_place_is_picked_on_it() {
+        let _phone = OnAPhone::new();
+        let mut s = upright();
+        s.toggle(Open::Places);
+        assert!(sheets::room(&s).is_some());
+        s.pick_place();
+        assert!(sheets::room(&s).is_none() && panels::uses_tool(&s));
+        s.click([200.0, 300.0], 1);
+        assert!(sheets::room(&s).is_some() && s.editing.is_some(), "back to name it");
+    }
+
+    #[test]
+    fn a_slice_is_brought_into_the_part_its_sheet_leaves_clear() {
+        let _phone = OnAPhone::new();
+        let mut s = upright();
+        s.camera = geo::Camera::around(s.site.at, 100_000.0, s.size);
+        let [a, b] = [[100.0, 700.0], [300.0, 720.0]].map(|at| s.camera.unproject(at, s.size));
+        s.section = Some(crate::section::Section::between(a, b));
+        s.show_ruled();
+        s.camera = s.bound_for();
+        let top = s.window[1] - sheets::tallest(&s);
+        for end in [a, b] {
+            let [_, y] = s.camera.project(end, s.size);
+            assert!(top_h(&s) < y && y < top, "{y}");
+        }
+    }
+
+    #[test]
+    fn turning_the_phone_upright_ends_a_split_map() {
+        let _phone = OnAPhone::new();
+        let mut s = State::new();
+        s.on_resize([0.0, 0.0, 918.0, 411.0]);
+        s.toggle_compare();
+        assert!(s.is_split());
+        s.on_resize([0.0, 0.0, 411.0, 918.0]);
+        assert!(!s.is_split());
+    }
+}

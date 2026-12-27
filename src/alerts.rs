@@ -521,7 +521,8 @@ impl State {
         let mut to = Camera::around(center, radius, self.size);
         // Centre it in the part of the map the list leaves clear. Halves make room for the list.
         if !self.is_split() {
-            to.pan(-ui::PANEL_W / 2.0, 0.0);
+            let [right, down] = ui::clear_of_list(self);
+            to.pan(right, down);
         }
         self.fly(to);
     }

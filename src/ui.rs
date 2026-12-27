@@ -11,6 +11,7 @@ mod layers;
 mod menus;
 mod nearby;
 mod names;
+mod phone;
 mod picker;
 mod places;
 mod playing;
@@ -35,6 +36,7 @@ pub use satellite::about as about_clouds;
 pub use compare::maps as map_alone;
 pub use fires::{burned_at, fire_at};
 pub use hurricanes::{cone_at, hurricane_at};
+pub use phone::{go_back, is_on as on_a_phone, show_clear};
 pub use places::place_at;
 pub use scenes::SCENES;
 
@@ -93,15 +95,37 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 /// How tall the bar at the bottom is.
 fn dock_h(s: &State) -> f32 {
     match () {
+        _ if phone::is_on() => phone::bottom_h(s),
         _ if s.forecast.on => forecast::H,
         _ => DOCK_H,
     }
 }
 
+/// What to ask for on the map, by mouse or by finger.
+pub fn press(click: &'static str, tap: &'static str) -> &'static str {
+    if phone::is_on() { tap } else { click }
+}
+
+/// How near to a mark counts as on it. A fingertip hides what it's aimed at.
+pub fn reach(points: f32) -> f32 {
+    if phone::is_on() { points.max(24.0) } else { points }
+}
+
+/// How much larger small print is on a phone, and with it the room it's given.
+fn grown() -> f32 {
+    if phone::is_on() { phone::grown() } else { 1.0 }
+}
+
+fn sized(style: TextStyle) -> TextStyle {
+    TextStyle { size: style.size * grown(), ..style }
+}
+
 /// The surface every control sits on.
 fn glass(t: Theme, content: El) -> El {
-    // Clear enough to look like glass, and solid enough to read small print on over the strongest echoes.
-    content.fill(t.surface().alpha(0.88)).backdrop_blur(22.0).border(1.0, t.tint(0.08)).radius(13.0).shadow(8.0, 28.0, t.shadow())
+    // Clear enough to look like glass, and solid enough to read small print on over the strongest echoes. Blurring what's behind
+    // draws the screen in two goes, which costs a phone battery and which a Pixel 10's driver can get wrong.
+    let content = if phone::is_on() { content.fill(t.surface().alpha(0.95)) } else { content.fill(t.surface().alpha(0.88)).backdrop_blur(22.0) };
+    content.border(1.0, t.tint(0.08)).radius(13.0).shadow(8.0, 28.0, t.shadow())
 }
 
 /// Keeps drags, scrolls and hovers on a surface from reaching the map under it.
@@ -141,6 +165,9 @@ fn rule(t: Theme) -> El {
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::prefs::follow_system(s, &s.heard_dark[0], cx);
     platform::hear_drawing(cx.render_tier());
+    if phone::is_on() {
+        return phone::view(s, cx);
+    }
     let t = s.theme;
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
@@ -210,8 +237,10 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     let t = s.theme;
     let stations = stations::note(s, crate::recovery::now_ms()).map(|(words, doubtful)| (words.to_owned(), doubtful));
     let line = |key: &'static str, (words, doubtful): (String, bool)| {
-        let line = text(words).font(SMALL).color(if doubtful { t.amber() } else { t.soft() });
-        (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0).inert(), NOTE_H)
+        let line = text(words).font(sized(SMALL)).color(if doubtful { t.amber() } else { t.soft() });
+        let place = row().key(key).role("status").px(11.0).items_center();
+        let place = if phone::is_on() { place.min_h(NOTE_H - 6.0).py(4.0).child(line.wrap()) } else { place.h(NOTE_H - 6.0).child(line) };
+        (glass(t, place).radius(13.0).inert(), NOTE_H)
     };
     // By themselves the clouds have the bar for this.
     let clouds = (!s.is_satellite_view()).then_some(s);
@@ -231,6 +260,11 @@ fn above_dock(s: &State, height: f32) -> f32 {
 fn side_h(s: &State) -> f32 {
     let choices = forecast::choices_h(s).map_or(0.0, |h| h + BESIDE);
     s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN - choices
+}
+
+/// How far to move the map so that a warning chosen in the list is in the part the list leaves clear.
+pub fn clear_of_list(s: &State) -> [f32; 2] {
+    if phone::is_on() { phone::clear_of_sheet(s) } else { [-PANEL_W / 2.0, 0.0] }
 }
 
 /// The right edge of what opens beside the warnings list.
@@ -279,7 +313,7 @@ fn map(s: &State, side: Side) -> El {
         (None, Some(_)) => Cursor::Pointer,
         (None, None) => Cursor::Default,
     };
-    effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
+    let map = effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
         .key("map")
         .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else if s.is_satellite_view() { "Satellite map".to_owned() } else { "Radar map".to_owned() })
         .absolute(0.0, 0.0)
@@ -298,12 +332,17 @@ fn map(s: &State, side: Side) -> El {
             if !inside {
                 s.leave(side);
             }
-        })
+        });
+    // A finger can't point, so it's held where the amount is wanted.
+    if phone::is_on() { map.on_long_press(|s: &mut State, e, _: &mut Tx| s.pointer = Some([e.x, e.y])) } else { map }
 }
 
 /// What controls hide of the map, as left, top, right and bottom. The halves share one answer, so
 /// that a name shows in both or in neither.
 fn covered(s: &State) -> Vec<[f32; 4]> {
+    if phone::is_on() {
+        return phone::covered(s);
+    }
     let strip = [0.0, 0.0, s.size[0], TOP_H];
     let left = TOP_LEFT_W[top_bar::names_radar(s) as usize];
     let mut hidden = match s.is_split() {
@@ -318,6 +357,9 @@ fn covered(s: &State) -> Vec<[f32; 4]> {
 
 /// The highest a card on the map may go.
 fn clear_top(s: &State) -> f32 {
+    if phone::is_on() {
+        return phone::top_h(s) + 6.0 + if s.is_split() { compare::HEADER[3] - compare::HEADER[1] } else { 0.0 };
+    }
     if s.is_split() { compare::HEADER[3] + 6.0 } else { 56.0 }
 }
 
@@ -493,9 +535,8 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
 
 /// How far apart the measured points are, beside the second one and clear of the line.
 fn measure_pill(s: &State) -> El {
-    const W: f32 = 220.0;
-    const H: f32 = 44.0;
     const CLEAR: f32 = 14.0;
+    let [w, h] = [220.0, 44.0].map(|side: f32| side * grown());
     let (t, layer) = (s.theme, el().key("measured").inert());
     let Some((from, to)) = s.measured() else { return layer };
     let ([_, from_y], [x, y]) = (s.camera.project(from, s.size), s.camera.project(to, s.size));
@@ -507,24 +548,24 @@ fn measure_pill(s: &State) -> El {
     if let Some(up) = dock::beam_m(s, to) {
         detail += &format!(" \u{b7} Beam {}", s.units.height(up));
     }
-    let top = if y >= from_y { y + CLEAR } else { y - CLEAR - H };
-    let [highest, lowest] = card::heights(s, H);
-    let place = [(x - W / 2.0).clamp(0.0, card::furthest(s, W)), top.clamp(highest, lowest)];
+    let top = if y >= from_y { y + CLEAR } else { y - CLEAR - h };
+    let [highest, lowest] = card::heights(s, h);
+    let place = [(x - w / 2.0).clamp(0.0, card::furthest(s, w)), top.clamp(highest, lowest)];
     let words = col()
         .role("status")
-        .h(H)
+        .h(h)
         .px(12.0)
         .items_center()
         .justify_center()
-        .child(text(s.units.distance(metres)).font(VALUE).color(t.ink()))
-        .child(text(detail).font(SMALL).color(t.soft()));
-    card::put(t, layer, place, W, words)
+        .child(text(s.units.distance(metres)).font(sized(VALUE)).color(t.ink()))
+        .child(text(detail).font(sized(SMALL)).color(t.soft()));
+    card::put(t, layer, place, w, words)
 }
 
 /// What the rotation meter found, clear of its marks.
 fn rotation_card(s: &State) -> El {
-    const W: f32 = 250.0;
     const CLEAR: f32 = 20.0;
+    let w = 250.0 * grown();
     let (t, layer) = (s.theme, el().key("rotation").inert());
     let Some((at, report)) = s.rotation_report() else { return layer };
     let [x, y] = s.camera.project(at, s.size);
@@ -537,8 +578,8 @@ fn rotation_card(s: &State) -> El {
     let (above, below) = (marks[0].min(marks[1]) - CLEAR - h, marks[0].max(marks[1]) + CLEAR);
     let [highest, lowest] = card::heights(s, h);
     let top = if below <= lowest || above < highest { below.min(lowest) } else { above };
-    let left = (x - W / 2.0).clamp(0.0, card::furthest(s, W));
-    card::put(t, layer, [left, top], W, card::words(t, title, lines))
+    let left = (x - w / 2.0).clamp(0.0, card::furthest(s, w));
+    card::put(t, layer, [left, top], w, card::words(t, title, lines))
 }
 
 /// The card's title, then its lines and whether each stands out.
@@ -591,7 +632,10 @@ fn knob(t: Theme, on: bool) -> El {
 
 fn notice_pill(s: &State, notice: &'static str) -> El {
     let t = s.theme;
-    let pill = glass(t, row().role("status").px(15.0).h(34.0).items_center().child(text(notice).font(BODY).color(t.ink()))).radius(17.0);
+    let words = text(notice).font(sized(BODY)).color(t.ink());
+    // A phone's screen is narrower than some of these.
+    let words = if phone::is_on() { row().px(15.0).py(8.0).max_w(s.window[0] - 2.0 * MARGIN).child(words.wrap()) } else { row().px(15.0).h(34.0).child(words) };
+    let pill = glass(t, words.role("status").items_center()).radius(17.0);
     row().key("notice").absolute(0.0, clear_top(s) + 2.0 + forecast::run_header_h(s)).w_full().justify_center().inert().child(pill)
 }
 

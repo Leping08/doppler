@@ -31,7 +31,7 @@ pub fn hurricane_at(s: &State, [x, y]: [f32; 2]) -> Option<&Hurricane> {
         let at = s.camera.project(p, s.size);
         Some((at[0] - x).hypot(at[1] - y)).filter(|away| *away < reach)
     };
-    let nearest = |h: &Hurricane| h.ahead().iter().filter_map(|p| away(p.at, LATER + 3.0)).chain(away(h.at, NOW + 3.0)).min_by(f32::total_cmp);
+    let nearest = |h: &Hurricane| h.ahead().iter().filter_map(|p| away(p.at, reach(LATER + 3.0))).chain(away(h.at, reach(NOW + 3.0))).min_by(f32::total_cmp);
     s.shown_hurricanes().iter().filter_map(|h| Some((h, nearest(h)?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(h, _)| h)
 }
 
@@ -177,7 +177,7 @@ pub fn list(s: &State) -> Option<(El, f32)> {
     let more = storms.len().saturating_sub(most);
     let mut list = col().key("hurricane-list").role("group").label("Tropical storms").w(LIST_W).py(LIST_PAD).px(LIST_PAD);
     list = list.children(storms.iter().take(most).map(|h| storm_row(s, h)));
-    let soft = |words: String| row().h(KEY_H).px(8.0).gap(6.0).items_center().child(text(words).font(TICK).color(t.soft()));
+    let soft = |words: String| row().h(KEY_H).px(8.0).gap(6.0).items_center().child(text(words).font(card::sized(TICK)).color(t.soft()));
     let mut keys: Vec<El> = (more > 0).then(|| soft(format!("And {more} more on the map"))).into_iter().collect();
     let hollow = storms.iter().any(|h| !h.is_tropical() || h.ahead().iter().any(|p| !p.tropical));
     keys.push(soft("D depression \u{b7} S storm \u{b7} 1\u{2013}5 hurricane".to_owned()));
@@ -185,14 +185,15 @@ pub fn list(s: &State) -> Option<(El, f32)> {
     let mut coasts: Vec<Coast> = storms.iter().filter_map(|h| h.forecast.as_ref()).flat_map(|f| f.alerts()).collect();
     coasts.sort();
     coasts.dedup();
-    keys.extend(coasts.chunks(2).map(|pair| pair.iter().fold(row().h(KEY_H).px(8.0).gap(10.0).items_center(), |keys, coast| keys.child(coast_key(t, *coast)))));
+    let across = if phone::is_on() { 1 } else { 2 };
+    keys.extend(coasts.chunks(across).map(|pair| pair.iter().fold(row().h(KEY_H).px(8.0).gap(10.0).items_center(), |keys, coast| keys.child(coast_key(t, *coast)))));
     let h = 2.0 * LIST_PAD + storms.len().min(most) as f32 * ROW_H + keys.len() as f32 * KEY_H;
     Some((solid(glass(t, list.h(h).children(keys))), h + 6.0))
 }
 
 fn coast_key(t: Theme, coast: Coast) -> El {
     let line = el().size(12.0, if coast.is_watch() { 6.0 } else { 3.5 }).radius(1.75).fill(rgb(coast.color()));
-    row().gap(5.0).items_center().child(line).child(text(coast.name()).font(TICK).color(t.soft()))
+    row().gap(5.0).items_center().child(line).child(text(coast.name()).font(card::sized(TICK)).color(t.soft()))
 }
 
 fn storm_row(s: &State, h: &Hurricane) -> El {
@@ -216,8 +217,8 @@ fn storm_row(s: &State, h: &Hurricane) -> El {
         .focusable(true)
         .on_press(move |s: &mut State| s.go_to_hurricane(&id))
         .child(dot(9.0, color(h.strength())))
-        .child(text(h.name.clone()).font(STRONG).color(t.ink()).grow(1.0).shrink().min_w(0.0).truncate())
-        .child(text(aside).font(SMALL).color(if old { t.amber() } else { t.soft() }))
+        .child(text(h.name.clone()).font(sized(STRONG)).color(t.ink()).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(text(aside).font(sized(SMALL)).color(if old { t.amber() } else { t.soft() }))
 }
 
 // ---- the card
@@ -247,15 +248,15 @@ fn card_place(s: &State, h: &Hurricane, [x, y]: [f32; 2], [w, tall]: [f32; 2]) -
 
 /// What the newest advisory says of the selected storm.
 pub fn card(s: &State) -> El {
-    const W: f32 = 290.0;
+    let w = card::wide(290.0);
     let (t, layer) = (s.theme, el().key("hurricane-card").inert());
     let Some(h) = s.selected_hurricane() else { return layer };
     // Beside the storm, or whatever of its track is in view.
     let spots = std::iter::once(h.at).chain(h.ahead().iter().map(|p| p.at)).map(|p| s.camera.project(p, s.size));
     let Some(at) = spots.into_iter().find(|at| card::on_map(s, *at)) else { return layer };
     let lines = about(s, h, now_ms());
-    let place = card_place(s, h, at, [W, card::height(lines.len())]);
-    card::put(t, layer, place, W, card::words(t, h.title(), lines))
+    let place = card_place(s, h, at, [w, card::height(lines.len())]);
+    card::put(t, layer, place, w, card::words(t, h.title(), lines))
 }
 
 /// The card's lines, and whether each stands out.

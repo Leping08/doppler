@@ -5,6 +5,7 @@ use rune::Tx;
 use serde::{Deserialize, Serialize};
 
 use crate::feed::HISTORY_SECONDS;
+use crate::menus::Open;
 use crate::satellite::CLOUD_STEP_MS;
 use crate::{History, State};
 
@@ -181,16 +182,23 @@ impl State {
                 self.show_frame(nearest.unwrap_or(0));
             }
             self.playback.next_frame = None;
+        } else if self.clouds_wanted() && self.holds_cloud_hour() {
+            self.open = Some(Open::Hour);
         } else {
-            self.set_off_clouds();
-            self.playback.next_frame = Some(self.now);
-            self.look_back();
-            if self.playback.pace.ending == Ending::Stop && self.at_newest() && !self.awaits_clouds() {
-                self.show_frame(0);
-                self.playback.next_frame = Some(self.now + self.stay(&self.times(), 0, 1));
-            }
+            self.start_playing();
         }
         tx.request_poll();
+    }
+
+    /// Plays from what's on show, whatever it has to fetch.
+    pub fn start_playing(&mut self) {
+        self.set_off_clouds();
+        self.playback.next_frame = Some(self.now);
+        self.look_back();
+        if self.playback.pace.ending == Ending::Stop && self.at_newest() && !self.awaits_clouds() {
+            self.show_frame(0);
+            self.playback.next_frame = Some(self.now + self.stay(&self.times(), 0, 1));
+        }
     }
 
     pub fn set_speed(&mut self, speed: Speed) {

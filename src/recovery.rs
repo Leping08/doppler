@@ -173,6 +173,11 @@ impl Machine {
         Self { watch: Watch::new(), network: NetworkStatus::UNKNOWN, visible: true, hidden_ms: None, resting: false }
     }
 
+    /// The network is paid for by how much it's used, as a phone's mobile data is.
+    pub fn pays_by_use(&self) -> bool {
+        self.network.expensive
+    }
+
     /// The system says there is a network.
     pub fn online(&self) -> bool {
         self.network.online

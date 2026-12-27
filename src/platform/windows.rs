@@ -22,6 +22,8 @@ use crate::{State, notify};
 
 /// What the user would call the machine.
 pub const MACHINE: &str = "PC";
+/// It has the controls for fingers, and keeps and fetches less.
+pub const IS_PHONE: bool = false;
 /// How much of the top bar the window's own buttons take.
 pub const BUTTONS_W: f32 = 138.0;
 /// There's none in a window like ours, so everything is in the window's own menus.

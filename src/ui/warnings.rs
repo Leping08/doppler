@@ -28,7 +28,7 @@ pub fn button(s: &State) -> El {
 }
 
 /// A dot for a warning, and a ring for a watch. `None` stands for every other kind at once, so its dot has no kind's colour.
-fn mark(t: Theme, kind: Option<Kind>) -> El {
+pub fn mark(t: Theme, kind: Option<Kind>) -> El {
     let color = kind.map_or(t.soft(), |kind| rgb(t.warning(kind)));
     if kind.is_some_and(Kind::is_watch) { el().size(8.0, 8.0).radius(4.0).border(2.0, color) } else { dot(7.0, color) }
 }
@@ -89,10 +89,14 @@ pub fn panel(s: &State) -> El {
     el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 
-/// When the storm comes near each of the user's places.
-fn arrivals(s: &State, w: &Warning) -> Option<El> {
+pub fn arrival_lines(s: &State, w: &Warning) -> Vec<String> {
     let (now, zone) = (jiff::Timestamp::now(), jiff::tz::TimeZone::system());
-    let lines: Vec<String> = s.watched().iter().filter_map(|place| arrival_text(w, place, now, &zone, s.units)).collect();
+    s.watched().iter().filter_map(|place| arrival_text(w, place, now, &zone, s.units)).collect()
+}
+
+/// When the storm comes near each of the user's places.
+pub fn arrivals(s: &State, w: &Warning) -> Option<El> {
+    let lines = arrival_lines(s, w);
     let line = |line: String| text(line).font(STRONG).color(s.theme.ink()).wrap().w_full();
     (!lines.is_empty()).then(|| col().w_full().pt(8.0).gap(4.0).children(lines.into_iter().map(line)))
 }
@@ -184,7 +188,7 @@ fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>, open: bool)
 }
 
 /// Why the map doesn't show where a warning is, or not all of it.
-fn map_note(s: &State, w: &Warning) -> Option<&'static str> {
+pub fn map_note(s: &State, w: &Warning) -> Option<&'static str> {
     if !w.kind.is_other() {
         return None;
     }

@@ -12,12 +12,12 @@ fn reach(r: &Rotation) -> f32 {
 
 /// The cell whose mark, or whose rotation, is at a point on the map.
 pub fn cell_at(s: &State, [x, y]: [f32; 2]) -> Option<&Cell> {
-    const REACH: f32 = 14.0;
+    let least = super::reach(14.0);
     let near = |p: Point, reach: f32| {
         let at = s.camera.project(p, s.size);
         Some((at[0] - x).hypot(at[1] - y)).filter(|away| *away < reach)
     };
-    let away = |c: &Cell| c.rotations.iter().filter_map(|r| near(r.at, reach(r).max(REACH))).chain(near(c.at, REACH)).min_by(f32::total_cmp);
+    let away = |c: &Cell| c.rotations.iter().filter_map(|r| near(r.at, reach(r).max(least))).chain(near(c.at, least)).min_by(f32::total_cmp);
     s.shown_cells().iter().filter_map(|c| Some((c, away(c)?))).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c)
 }
 
@@ -88,7 +88,7 @@ fn card_place(s: &State, cell: &Cell, [w, h]: [f32; 2]) -> [f32; 2] {
 
 /// What the radar's algorithms make of the selected cell, clear of its mark and of any rotation.
 pub fn card(s: &State) -> El {
-    const W: f32 = 290.0;
+    let w = card::wide(290.0);
     let (t, layer) = (s.theme, el().key("cell-card").inert());
     let (Some(cell), Some(Showing::Volume(volume))) = (s.selected_cell(), s.showing_cells()) else { return layer };
     if !card::on_map(s, s.camera.project(cell.at, s.size)) {
@@ -96,8 +96,8 @@ pub fn card(s: &State) -> El {
     }
     let mut lines = about(s, cell, volume.checked);
     lines.push((format!("Estimated by the radar at {}", clock(volume.ms)), false));
-    let place = card_place(s, cell, [W, card::height(lines.len())]);
-    card::put(t, layer, place, W, card::words(t, format!("Storm cell {}", cell.id), lines))
+    let place = card_place(s, cell, [w, card::height(lines.len())]);
+    card::put(t, layer, place, w, card::words(t, format!("Storm cell {}", cell.id), lines))
 }
 
 /// The card's lines, and whether each stands out. `checked` says the radar's circulations are known.

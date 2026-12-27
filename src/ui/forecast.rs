@@ -118,7 +118,7 @@ fn whose(s: &State) -> String {
 }
 
 /// The time on show, or why there's nothing for it, and whether that's bad news.
-fn time_or_trouble(s: &State, now: &Zoned) -> (String, bool) {
+pub fn time_or_trouble(s: &State, now: &Zoned) -> (String, bool) {
     let now_ms = now.timestamp().as_millisecond();
     let time = s.forecast_ms().map(|ms| (when(ms, now), ahead(ms, now_ms)));
     let statuses: Vec<Status> = s.forecast.sides().iter().map(|side| s.forecast.status_in(*side, now_ms)).collect();
@@ -159,7 +159,7 @@ fn is_overdue(s: &State, side: Side, now: &Zoned) -> bool {
 }
 
 /// Which run that is and how old, and whether that's older than it should be.
-fn source(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
+pub fn source(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
     let (now_ms, run) = (now.timestamp().as_millisecond(), run_in(s, side, now)?);
     let words = run_words(run.ms, now);
     Some(match s.forecast.link_in(side) {
@@ -199,13 +199,13 @@ fn about_run(s: &State, side: Side, now: &Zoned) -> String {
 }
 
 /// How far ahead a model goes: "48 hours", "16 days".
-fn reach_of(model: &dyn Model) -> String {
+pub fn reach_of(model: &dyn Model) -> String {
     let furthest = model.furthest();
     if furthest > 72 { format!("{} days", furthest / 24) } else { format!("{furthest} hours") }
 }
 
 /// How large a model's cells are. Some fields may only come in larger ones.
-fn cells_of(model: &dyn Model) -> String {
+pub fn cells_of(model: &dyn Model) -> String {
     let coarsest = model.fields().iter().map(|field| model.field_km(*field)).fold(model.cell_km(), f64::max);
     if coarsest > model.cell_km() { format!("{} to {}", model.cell_km(), km(coarsest)) } else { km(coarsest) }
 }
@@ -263,7 +263,7 @@ fn timeline(s: &State, now: &Zoned) -> El {
 }
 
 /// Midnights between two times, where the user is.
-fn midnights(from: i64, to: i64, now: &Zoned) -> Vec<Zoned> {
+pub fn midnights(from: i64, to: i64, now: &Zoned) -> Vec<Zoned> {
     let Ok(first) = at(from, now).start_of_day() else { return Vec::new() };
     let days = (1..).map_while(|day| first.checked_add(day.days()).ok()?.start_of_day().ok());
     days.take_while(|day| day.timestamp().as_millisecond() <= to).take(20).collect()
@@ -333,7 +333,7 @@ fn is_on_hour(step: &Step) -> bool {
 // ---- the colours
 
 /// What a half's model says where the pointer is. `None` with no pointer or picture, and `Some(None)` off the model's map.
-fn pointed(s: &State, side: Side) -> Option<Option<Reading>> {
+pub fn pointed(s: &State, side: Side) -> Option<Option<Reading>> {
     Some(s.forecast_picture(side)?.at(s.camera.unproject(s.pointer?, s.size)))
 }
 
@@ -513,7 +513,7 @@ fn says(field: Field, reading: &Reading) -> Option<f32> {
     seen.then_some(reading.value)
 }
 
-fn value_words(field: Field, reading: &Reading, units: Units) -> String {
+pub fn value_words(field: Field, reading: &Reading, units: Units) -> String {
     match (says(field, reading), reading.bearing) {
         (Some(value), Some(from)) if field.is_wind() => format!("{} {}", geo::compass(from), field.format(value, units)),
         (Some(value), _) => field.format(value, units),
@@ -637,7 +637,8 @@ pub fn header(s: &State, side: Side) -> El {
     }
     let surface = glass(t, words.label(spoken.join(". "))).key("header-surface").radius(11.0);
     let surface = if focused { surface.border(1.5, t.forecast()) } else { surface };
-    surface.absolute(super::compare::HEADER[0], super::compare::HEADER[1]).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
+    let [left, top] = super::compare::header_at(s, side);
+    surface.absolute(left, top).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
 }
 
 /// Dims a half that has nothing for the time on show, so that its bare map never looks like a dry forecast.

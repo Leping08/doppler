@@ -7,6 +7,11 @@ pub const HEADER_W: f32 = LEGEND_W + 20.0;
 /// Where a half's header is in it, as left, top, right and bottom.
 pub const HEADER: [f32; 4] = [MARGIN, 54.0, MARGIN + HEADER_W, 134.0];
 
+/// Where a half's header is in it.
+pub fn header_at(s: &State, side: Side) -> [f32; 2] {
+    if phone::is_on() { phone::header_at(s, side) } else { [HEADER[0], HEADER[1]] }
+}
+
 /// The map, whole or in two halves.
 pub fn maps(s: &State) -> El {
     let layer = el().key("maps").absolute(0.0, 0.0).w_full().h_full();
@@ -70,7 +75,8 @@ fn header(s: &State, side: Side) -> El {
     }
     let surface = glass(t, words.label(spoken)).key("header-surface").radius(11.0);
     let surface = if focused { surface.border(1.5, t.accent()) } else { surface };
-    surface.absolute(HEADER[0], HEADER[1]).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
+    let [left, top] = header_at(s, side);
+    surface.absolute(left, top).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
 }
 
 /// Why a half shows no echoes, or older ones than the scan on show. The radar measures some

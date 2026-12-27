@@ -263,32 +263,42 @@ pub fn credits_room(s: &State) -> Option<[f32; 4]> {
 
 /// Whose map and photos are on show, which their licences ask for. Under the bar at the bottom.
 pub fn credits(s: &State) -> El {
-    const H: f32 = 13.0;
+    let row = row().key("credits").absolute(0.0, s.window[1] - CREDIT_H - 1.0).w_full().h(CREDIT_H).px(10.0).gap(5.0).justify_end().frame_motion(Anim::INSTANT);
+    row.children(whose(s))
+}
+
+/// The same for a screen too narrow for them in one line.
+pub fn credit_words(s: &State) -> El {
+    row().key("credits").w_full().px(10.0).gap(5.0).justify_end().flex_wrap().children(whose(s))
+}
+
+const CREDIT_H: f32 = 13.0;
+
+fn whose(s: &State) -> Vec<El> {
     let t = s.theme;
     let (streets, photos) = s.credits();
     let link = |words: &'static str, url: &'static str| {
         let words = text(words).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
-        row().key(url).role("link").label(url).h(H).items_center().cursor(Cursor::Pointer).on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url)).child(words)
+        row().key(url).role("link").label(url).h(CREDIT_H).items_center().cursor(Cursor::Pointer).on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url)).child(words)
     };
-    let mut row = row().key("credits").absolute(0.0, s.window[1] - H - 1.0).w_full().h(H).px(10.0).gap(5.0).justify_end().frame_motion(Anim::INSTANT);
+    let mut all = Vec::new();
     for (credit, _) in forecast::credits(s) {
         let words = text(credit.short).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
         let open = |s: &mut State| {
             s.close_menu();
             s.forecast.credit_open = !s.forecast.credit_open;
         };
-        row = row.child(rune::row().key(credit.short).role("button").label(credit.short).help("Its licence, and what Doppler changes").h(H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
+        all.push(row().key(credit.short).role("button").label(credit.short).help("Its licence, and what Doppler changes").h(CREDIT_H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
     }
     if streets {
-        row = row
-            .child(link("OpenFreeMap", "https://openfreemap.org"))
-            .child(link("\u{a9} OpenMapTiles", "https://www.openmaptiles.org/"))
-            .child(link("Data from OpenStreetMap", "https://www.openstreetmap.org/copyright"));
+        all.push(link("OpenFreeMap", "https://openfreemap.org"));
+        all.push(link("\u{a9} OpenMapTiles", "https://www.openmaptiles.org/"));
+        all.push(link("Data from OpenStreetMap", "https://www.openstreetmap.org/copyright"));
     }
     if photos {
-        row = row.child(link("Photos: USGS and USDA", "https://www.usgs.gov/programs/national-geospatial-program/national-map"));
+        all.push(link("Photos: USGS and USDA", "https://www.usgs.gov/programs/national-geospatial-program/national-map"));
     }
-    row
+    all
 }
 
 #[cfg(test)]

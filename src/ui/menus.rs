@@ -7,7 +7,7 @@ use crate::theme::Appearance;
 const BUTTONS: [(Open, &str, f32); 4] = [(Open::Layers, "Layers", 98.0), (Open::Tools, "Tools", 68.0), (Open::GoTo, "Go to", 70.0), (Open::Map, "Map", 62.0)];
 const TICK_W: f32 = 14.0;
 /// White is legible on it, on every map.
-const BADGE: u32 = 0x1f66e0;
+pub const BADGE: u32 = 0x1f66e0;
 
 /// In a narrow window the radar's name, or a forecast's longer words on the warnings, leave the menus no room for arrows.
 fn is_tight(s: &State) -> bool {
@@ -67,6 +67,8 @@ pub fn panel(s: &State) -> Option<El> {
         Open::Tools => under(s, Open::Tools, 270.0, tools(s)),
         Open::GoTo => under(s, Open::GoTo, 280.0, go_to(s)),
         Open::Map => under(s, Open::Map, if platform::HAS_MENU_BAR { 190.0 } else { 260.0 }, maps(s)),
+        // Only a phone asks.
+        Open::Hour => return None,
         Open::Places | Open::Pace | Open::Fields | Open::Models => return None,
     })
 }
