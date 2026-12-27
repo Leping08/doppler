@@ -157,7 +157,7 @@ fn go_to(s: &State) -> El {
         (false, _) => "The whole country",
     };
     let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" });
-    let here = here.pr(4.0).child(spacer()).child(week_button(t, State::open_week_here));
+    let here = here.pr(4.0).child(spacer()).child(week_button(t, State::show_week_here));
     let mut rows = col().w_full().child(here).child(go(Command::National, country)).child(divider(t));
     for (i, place) in s.places.iter().enumerate() {
         let mark = dot(8.0, places::color(t, &s.status(place)));

@@ -37,6 +37,8 @@ object Where {
     private val main = Handler(Looper.getMainLooper())
     private var screen = WeakReference<Activity>(null)
     private var waiting: Thread? = null
+    /** Android's question is on the screen. Asked again meanwhile, it would say at once that there's no answer. */
+    private var isAsking = false
 
     private external fun begin(alertIcon: Int)
     /** Whether the person may be asked first. */
@@ -46,6 +48,7 @@ object Where {
     /** Call on the main thread, once the Rust side is loaded. */
     fun open(activity: Activity) {
         screen = WeakReference(activity)
+        isAsking = false
         if (waiting != null) return
         begin(activity.resources.getIdentifier("alert", "drawable", activity.packageName))
         waiting = thread(name = "where", isDaemon = true) {
@@ -68,12 +71,15 @@ object Where {
         val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
         if (isAllowed(activity)) return find(activity)
         if (!mayAsk) return heard(NOT_ASKED, 0.0, 0.0)
+        if (isAsking) return
+        isAsking = true
         // Once someone has said no twice, Android says no again without asking them.
         activity.requestPermissions(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION), REQUEST)
     }
 
     /** The person has answered Android's question, or put it away without an answer. */
     fun decided(answered: Boolean) {
+        isAsking = false
         val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
         if (isAllowed(activity)) find(activity) else heard(if (answered) NOT_ALLOWED else NOT_FOUND, 0.0, 0.0)
     }

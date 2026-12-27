@@ -42,7 +42,7 @@ impl State {
 
     /// Whether the saved places or a week have the right side of a computer's window.
     pub fn has_side_panel(&self) -> bool {
-        self.is_open(Open::Places) || self.is_open(Open::Week) && !self.is_picking_week()
+        self.is_open(Open::Places) || self.is_open(Open::Week)
     }
 
     /// Closes a menu or a card of choices, and says whether there was one.

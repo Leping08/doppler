@@ -189,7 +189,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.is_open(Open::Places) {
         root = root.child(places::panel(s));
     }
-    if s.is_open(Open::Week) && !s.is_picking_week() {
+    if s.is_open(Open::Week) {
         root = root.child(week::panel(s));
     }
     if let Some(card) = forecast::credit_card(s) {

@@ -224,13 +224,17 @@ impl Locator {
     /// Asks once, and never the user.
     pub fn request_if_allowed(&self) {
         let hear = self.0.clone();
-        std::thread::spawn(move || hear(if is_allowed() { find() } else { Err(UNASKED) }));
+        std::thread::spawn(move || hear(allowed().and_then(|()| find())));
     }
 }
 
-/// Whether Windows says where the PC is without asking the user first. One too old to tell counts as no.
-fn is_allowed() -> bool {
-    AppCapability::Create(h!("location")).and_then(|location| location.CheckAccess()) == Ok(AppCapabilityAccessStatus::Allowed)
+/// Whether Windows says where the PC is without asking the user first. One too old to tell counts as having yet to ask.
+fn allowed() -> Result<(), &'static str> {
+    match AppCapability::Create(h!("location")).and_then(|location| location.CheckAccess()) {
+        Ok(AppCapabilityAccessStatus::Allowed) => Ok(()),
+        Ok(AppCapabilityAccessStatus::DeniedByUser | AppCapabilityAccessStatus::DeniedBySystem) => Err(DENIED),
+        _ => Err(UNASKED),
+    }
 }
 
 fn find() -> Result<Point, &'static str> {

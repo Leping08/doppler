@@ -335,7 +335,8 @@ impl State {
     pub fn notice(&self) -> Option<&'static str> {
         let empty = self.measure.as_ref().is_some_and(|m| m.from.is_none());
         let picking = self.is_picking().then(|| ui::press("Click the map where the place is", "Tap the map where the place is"));
-        let picking = picking.or(self.is_picking_week().then(|| ui::press("Click the map where you want the next 7 days", "Tap the map where you want the next 7 days")));
+        // On a computer the week's panel says it.
+        let picking = picking.or((ui::on_a_phone() && self.is_picking_week()).then_some("Tap the map where you want the next 7 days"));
         let unset = !self.national && self.rotation.as_ref().is_some_and(|r| r.at.is_none());
         let hint = empty.then(|| ui::press("Click two points to measure between them", "Tap two points to measure between them"));
         let hint = hint.or(self.sectioning().and_then(|s| match (s.line.from, s.line.to) {
@@ -368,6 +369,9 @@ impl State {
     pub fn end_tools(&mut self) {
         (self.picker, self.editing, self.measure, self.rotation, self.section) = (None, None, None, None, None);
         self.close_sounding();
+        if self.is_picking_week() {
+            self.close_week();
+        }
         self.aside.forget_tools();
     }
 

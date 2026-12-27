@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use crate::geo::Point;
+use crate::location::Wants;
 use crate::menus::Open;
 use crate::places::Place;
 use crate::units::Temperature;
@@ -84,13 +85,13 @@ impl State {
         self.week.staged.unwrap_or_else(Timestamp::now)
     }
 
-    /// Shows the week where the user is, and asks the system where that is.
+    /// Shows the week where the user is, and has the system ask them first whether it may say where that is.
     pub fn open_week_here(&mut self) {
         self.open_week(On::new(Of::Here, self.location.at));
-        self.find_here();
+        self.find_here(Wants::Week);
     }
 
-    /// The same, but without having the system ask the user whether it may say. They may only want to look at another place.
+    /// The same, but only if they've already said that it may. They may want to look at another place.
     pub fn show_week_here(&mut self) {
         self.open_week(On::new(Of::Here, self.location.at));
         self.find_here_quietly();
@@ -117,7 +118,13 @@ impl State {
 
     fn open_week(&mut self, on: On) {
         (self.picker, self.editing, self.list_open) = (None, None, self.list_open && !crate::ui::on_a_phone());
-        (self.open, self.week.on, self.week.staged) = (Some(Open::Week), Some(on), None);
+        let was = self.week.on.replace(on);
+        (self.open, self.week.staged) = (Some(Open::Week), None);
+        let ask = self.week_ask();
+        // The feed tells of a spot once. What it has said of this one still holds.
+        if let (Some(on), Some(was)) = (&mut self.week.on, was.filter(|_| ask.is_some() && ask == self.week.told)) {
+            (on.halves, on.hours, on.trouble) = (was.halves, was.hours, was.trouble);
+        }
         self.tend_week();
     }
 
@@ -149,12 +156,17 @@ impl State {
         }
     }
 
-    /// Has the feed fetch the week on show and keep it up to date, while someone may be looking.
-    pub fn tend_week(&mut self) {
+    /// What the feed should be fetching, if someone may be looking.
+    fn week_ask(&self) -> Option<Ask> {
         let looking = self.is_open(Open::Week) && !self.resting() && self.week.staged.is_none();
         let celsius = self.units.temperature == Temperature::Celsius;
         let at = self.week.on.as_ref().filter(|_| looking).and_then(|on| on.at);
-        let ask = at.map(|at| Ask { at: zones::coordinates(at), celsius });
+        at.map(|at| Ask { at: zones::coordinates(at), celsius })
+    }
+
+    /// Has the feed fetch the week on show and keep it up to date.
+    pub fn tend_week(&mut self) {
+        let ask = self.week_ask();
         if self.week.told != ask {
             self.week.told.clone_from(&ask);
             if let Some(feed) = &self.week.feed {
@@ -279,6 +291,18 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_place_on_show_again_keeps_what_has_come_for_it() {
+        let (mut s, _tells, ask) = looking_at_home();
+        s.hear_week(Update::Halves(ask, Arc::new(example::forecast())));
+        s.location.at = Some(norman().at());
+        s.show_week_here();
+        assert!(s.week.on.as_ref().is_some_and(|on| on.of == Of::Here && on.halves.is_some()), "it's the same spot by another name");
+        s.close_week();
+        s.open_week_of(&Place::new("Away", Point::from_lat_lon(40.0, -100.0)));
+        assert!(s.week.on.as_ref().unwrap().halves.is_none());
+    }
+
+    #[test]
     fn a_week_here_waits_to_hear_where_that_is() {
         let mut s = State::new();
         let at = |s: &State| s.week.on.as_ref().unwrap().at;
@@ -288,6 +312,7 @@ mod tests {
         let site = s.site.id;
         s.hear_location(Err("Couldn\u{2019}t find you"));
         assert!(s.is_week_here() && s.location.why.is_some() && s.notice().is_none(), "it says so where the week would be");
+        s.open_week_here();
         s.location.asking = true;
         s.hear_location(Ok(norman().at()));
         assert!(at(&s) == Some(norman().at()) && s.location.why.is_none());

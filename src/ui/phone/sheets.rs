@@ -401,7 +401,7 @@ fn go_to(s: &State) -> El {
         (false, _) => "The whole country",
     };
     let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" }).grow(1.0).shrink().min_w(0.0).child(icon(HERE, t.accent()));
-    let first = group(t).child(row().w_full().items_center().child(here).child(week_button(t, State::open_week_here))).child(go(Command::National, country));
+    let first = group(t).child(row().w_full().items_center().child(here).child(week_button(t, |s, _| s.show_week_here()))).child(go(Command::National, country));
     let find = line(t, "find-radar", "Find a radar\u{2026}", Some("By city or its letters".into()), true).on_press(|s: &mut State, tx: &mut Tx| s.open_picker(tx));
     let mut all = col().w_full().gap(6.0).child(first).child(title(t, "Your places"));
     let mut saved = group(t);
@@ -410,7 +410,7 @@ fn go_to(s: &State) -> El {
             close(s);
             s.visit(i);
         });
-        saved = saved.child(row().key(format!("go-row-{i}")).w_full().items_center().child(go).child(week_button(t, move |s| s.open_week_of(&s.places[i].clone()))));
+        saved = saved.child(row().key(format!("go-row-{i}")).w_full().items_center().child(go).child(week_button(t, move |s, tx| super::super::week::show_place(s, tx, i))));
     }
     let edit = line(t, "edit-places", if s.places.is_empty() { "Save a place\u{2026}" } else { "Edit places and alerts\u{2026}" }, None, true).child(icon(ONWARD, t.soft())).on_press(|s: &mut State| s.open = Some(Open::Places));
     let spot = line(t, "week-spot", "Next 7 days at another spot\u{2026}", None, true).child(icon(ONWARD, t.soft())).on_press(|s: &mut State| s.pick_week());
@@ -419,9 +419,9 @@ fn go_to(s: &State) -> El {
 }
 
 /// Opens the next seven days at the place it's beside.
-fn week_button(t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+fn week_button(t: Theme, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     let words = text("7 days").font(bar_font(13.5, 600.0)).color(t.ink());
-    el().px(6.0).child(touch("week", "Next 7 days").px(12.0).gap(6.0).radius(12.0).fill(t.tint(0.08)).press(t.tint(0.1)).on_press(move |s: &mut State| press(s)).child(super::super::week::sign(t, 24.0)).child(words))
+    el().px(6.0).child(touch("week", "Next 7 days").px(12.0).gap(6.0).radius(12.0).fill(t.tint(0.08)).press(t.tint(0.1)).on_press(move |s: &mut State, tx: &mut Tx| press(s, tx)).child(super::super::week::sign(t, 24.0)).child(words))
 }
 
 /// That alerts stop when this closes. It comes before the places, where someone who is setting them up can't miss it.

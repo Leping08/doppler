@@ -131,8 +131,11 @@ impl Shelf {
             Step::Spot => {
                 let answer = client.fetch_at_most(&zones::about(&self.ask.at), None, MOST_BYTES);
                 let (spot, fresh) = hear_spot(answer)?;
-                if matches!(spot, Spot::None(_)) {
-                    (self.halves, self.hours) = (None, None);
+                match &spot {
+                    Spot::None(_) => (self.halves, self.hours) = (None, None),
+                    // They could never be renewed.
+                    Spot::Covered(links) if links.hours.is_none() => self.hours = None,
+                    Spot::Covered(_) => {}
                 }
                 self.spot = Some(Kept::new(spot, asked_ms, fresh));
             }
@@ -196,7 +199,7 @@ fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
             wait = Some(match shelf.next(now_ms()) {
                 None => {
                     publish(Update::Current(ask.clone()));
-                    Duration::from_millis(shelf.left_ms(now_ms()) as u64)
+                    Duration::from_millis(shelf.left_ms(now_ms()).max(1000) as u64)
                 }
                 Some(step) => match shelf.take(step, &connection.client) {
                     Ok(()) => {

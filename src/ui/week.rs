@@ -63,6 +63,7 @@ pub fn title(s: &State) -> String {
     match s.week.on.as_ref().map(|on| (&on.of, on.at)) {
         Some((Of::Place(name), _)) => name.clone(),
         Some((Of::Spot, Some(at))) => forecast::whereabouts(at),
+        Some((Of::Spot, None)) => "Another spot".into(),
         _ => "Your location".into(),
     }
 }
@@ -96,6 +97,7 @@ fn instead(s: &State, told: &Told) -> Option<(&'static str, bool)> {
         return None;
     }
     Some(match told.on.trouble {
+        _ if s.is_picking_week() => ("Click the map where you want the next 7 days.", false),
         _ if told.on.at.is_none() && s.location.asking => ("Finding your location", false),
         _ if told.on.at.is_none() => (s.location.why.unwrap_or(crate::location::UNASKED), false),
         Some(Trouble::Nowhere(Nowhere::Abroad)) => ("The National Weather Service has forecasts only for the United States and its territories.", false),
@@ -189,7 +191,7 @@ pub fn body(s: &State, w: f32) -> El {
     let t = s.theme;
     let mut all = col().w_full().gap(2.0).child(others(s, w));
     if let Some(words) = instead(s, &told) {
-        let lost = told.on.at.is_none() && !s.location.asking;
+        let lost = told.on.at.is_none() && !s.location.asking && !s.is_picking_week();
         let find = lost.then(|| row().child(pill(t, "find-me".into(), "Use my location".into()).role("button").on_press(|s: &mut State| s.open_week_here())));
         return all.child(col().px(6.0).py(10.0).gap(10.0).w_full().child(say(s, words)).children(find));
     }
@@ -223,11 +225,13 @@ fn line(s: &State, told: &Told, day: &Day, range: Option<[f64; 2]>, w: f32) -> E
     let percent = chance(day.chance()).unwrap_or_default();
     let said = [("high ", &high, ""), ("low ", &low, ""), ("", &percent, " chance of rain or snow")].into_iter().filter(|(_, number, _)| !number.is_empty());
     let spoken = said.fold(format!("{}, {}", told.name(day, true), main.kind.words(main.by_day)), |spoken, (before, number, after)| format!("{spoken}, {before}{number}{after}"));
-    let number = |words: String, weight: f32, color: Color| row().w(grow(34.0)).justify_end().child(text(words).font(face(14.0, weight)).color(color));
-    // "Tonight" is the longest of them, and the largest words outgrow the rest of the row.
-    let name_w = grow(58.0).max(face(14.0, 580.0).size * 3.85);
+    // The columns of words grow with the words, and then a small screen may not have room for them all.
+    let fit = (w / (grow(46.0) + 166.0 * face(1.0, 0.0).size)).min(1.0);
+    let column = |points: f32| row().w(points * face(1.0, 0.0).size * fit);
+    let word = |words: String, size: f32, weight: f32, color: Color| text(words).font(face(size * fit, weight)).color(color);
+    let number = |words: String, weight: f32, color: Color| column(34.0).justify_end().child(word(words, 14.0, weight, color));
     // Where the day lies between the week's coldest and its warmest, if there's room to tell.
-    let bar_w = w - grow(168.0) - name_w;
+    let bar_w = w - grow(60.0) - 166.0 * face(1.0, 0.0).size;
     let bar = if bar_w < 30.0 { spacer() } else { el().px(grow(7.0)).child(bar(t, day, range, bar_w)) };
     row()
         .key(format!("day-{date}"))
@@ -235,7 +239,7 @@ fn line(s: &State, told: &Told, day: &Day, range: Option<[f64; 2]>, w: f32) -> E
         .label(spoken)
         .w_full()
         .min_h(if phone::is_on() { 48.0 } else { 38.0 })
-        .px(grow(6.0))
+        .px(grow(6.0) * fit)
         .items_center()
         .radius(grow(11.0))
         .hover(t.tint(0.05))
@@ -246,10 +250,10 @@ fn line(s: &State, told: &Told, day: &Day, range: Option<[f64; 2]>, w: f32) -> E
             // What it opens can be under the foot of the list.
             tx.scroll_into_view(part(date));
         })
-        .child(row().w(name_w).child(text(told.name(day, false)).font(face(14.0, 580.0)).color(t.ink())))
-        .child(picture(t, main.kind, main.by_day, grow(24.0)))
-        .child(row().w(grow(40.0)).justify_end().child(text(percent).font(face(12.0, 560.0)).color(if is_dry(day.chance()) { t.soft().alpha(0.7) } else { t.accent() })))
-        .child(el().w(grow(10.0)))
+        .child(column(58.0).child(word(told.name(day, false), 14.0, 580.0, t.ink())))
+        .child(picture(t, main.kind, main.by_day, grow(24.0) * fit))
+        .child(column(40.0).justify_end().child(word(percent, 12.0, 560.0, if is_dry(day.chance()) { t.soft().alpha(0.7) } else { t.accent() })))
+        .child(el().w(grow(10.0) * fit))
         .child(number(low, 500.0, t.soft()))
         .child(bar)
         .child(number(high, 620.0, t.ink()))
@@ -316,7 +320,13 @@ fn pill(t: Theme, key: String, name: String) -> El {
         .child(text(name).font(face(12.0, 560.0)).color(t.ink()))
 }
 
-/// Other places to look at, in a row that slides.
+/// Opens a saved place's week, with its button in sight.
+pub fn show_place(s: &mut State, tx: &mut Tx, i: usize) {
+    s.open_week_of(&s.places[i].clone());
+    tx.scroll_into_view(format!("week-of-{i}"));
+}
+
+/// Other places to look at. On a phone they're a row that slides, which an ordinary mouse can't do.
 fn others(s: &State, w: f32) -> El {
     let t = s.theme;
     let (of, at) = s.week.on.as_ref().map(|on| (on.of.clone(), on.at)).unzip();
@@ -325,15 +335,13 @@ fn others(s: &State, w: f32) -> El {
         let pill = pill(t, key, name).role("radio").checked(on);
         if on { pill.fill(t.tint(0.17)) } else { pill }
     };
-    let here = one("week-here".into(), "Your location".into(), of == Some(Of::Here)).on_press(|s: &mut State| s.open_week_here());
-    let mut all = row().key("week-places").role("radiogroup").label("Where").w(w).px(4.0).pb(6.0).gap(6.0).scroll_x().child(here);
+    let here = one("week-here".into(), "Your location".into(), of == Some(Of::Here)).on_press(|s: &mut State| s.show_week_here());
+    let all = row().key("week-places").role("radiogroup").label("Where").w(w).px(4.0).pb(6.0).gap(6.0);
+    let mut all = if phone::is_on() { all.scroll_x() } else { all.flex_wrap() }.child(here);
     for (i, place) in s.places.iter().enumerate() {
         // Two places can have the same name.
         let on = of == Some(Of::Place(place.name.clone())) && at == Some(place.at());
-        all = all.child(one(format!("week-of-{i}"), place.name.clone(), on).on_press(move |s: &mut State, tx: &mut Tx| {
-            s.open_week_of(&s.places[i].clone());
-            tx.scroll_into_view(format!("week-of-{i}"));
-        }));
+        all = all.child(one(format!("week-of-{i}"), place.name.clone(), on).on_press(move |s: &mut State, tx: &mut Tx| show_place(s, tx, i)));
     }
     all.child(one("week-spot".into(), "Pick on the map".into(), of == Some(Of::Spot)).on_press(|s: &mut State| s.pick_week()))
 }

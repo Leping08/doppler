@@ -247,12 +247,12 @@ struct Properties {
 }
 
 /// A period as it's given. Anything that may be missing is let be missing, since the rest is still of use.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct Given {
-    start_time: String,
-    end_time: String,
-    is_daytime: bool,
+    start_time: Option<String>,
+    end_time: Option<String>,
+    is_daytime: Option<bool>,
     temperature: Value,
     temperature_unit: Option<String>,
     probability_of_precipitation: Value,
@@ -264,38 +264,21 @@ struct Given {
     detailed_forecast: Option<String>,
 }
 
-impl Default for Given {
-    fn default() -> Self {
-        Self {
-            start_time: String::new(),
-            end_time: String::new(),
-            is_daytime: true,
-            temperature: Value::Null,
-            temperature_unit: None,
-            probability_of_precipitation: Value::Null,
-            wind_speed: Value::Null,
-            wind_gust: Value::Null,
-            wind_direction: None,
-            icon: None,
-            short_forecast: None,
-            detailed_forecast: None,
-        }
-    }
-}
-
 impl Given {
-    fn read(self) -> Result<Period> {
-        let (starts, ends): (Timestamp, Timestamp) = (self.start_time.parse()?, self.end_time.parse()?);
+    /// `None` if it doesn't say when it is, or whether it's a day: a night taken for a day would make up a high.
+    fn read(self) -> Option<Period> {
+        let (starts, ends): (Timestamp, Timestamp) = (self.start_time?.parse().ok()?, self.end_time?.parse().ok()?);
+        let by_day = self.is_daytime?;
         if ends <= starts {
-            return Err(format!("a period from {} to {}", self.start_time, self.end_time).into());
+            return None;
         }
         let (short, words) = (self.short_forecast.unwrap_or_default(), self.detailed_forecast.unwrap_or_default());
         let wind = speeds(&self.wind_speed);
         let chance = self.probability_of_precipitation.get("value").and_then(Value::as_f64).map(|chance| chance.clamp(0.0, 100.0).round() as u8);
-        Ok(Period {
+        Some(Period {
             starts,
             ends,
-            by_day: self.is_daytime,
+            by_day,
             temperature: temperature(&self.temperature, self.temperature_unit.as_deref()),
             chance,
             wind,
@@ -360,9 +343,11 @@ fn without(words: &str, wind: bool, chance: bool) -> String {
     words.trim().trim_end_matches('.').split(". ").filter(|sentence| !sentence.is_empty() && !told(sentence)).map(|sentence| format!("{sentence}.")).collect::<Vec<_>>().join(" ")
 }
 
-fn answer(json: &[u8]) -> Result<Properties> {
-    let properties = serde_json::from_slice::<Answer>(json)?.properties;
-    if properties.periods.is_empty() { Err("a forecast with nothing in it".into()) } else { Ok(properties) }
+/// The periods that can be read, in order.
+fn periods(given: Vec<Given>) -> Result<Vec<Period>> {
+    let mut periods: Vec<_> = given.into_iter().filter_map(Given::read).collect();
+    periods.sort_by_key(|period| period.starts);
+    if periods.is_empty() { Err("a forecast with nothing in it".into()) } else { Ok(periods) }
 }
 
 /// The clock its times were written by, for a place whose time zone isn't known.
@@ -372,18 +357,14 @@ fn clock_of(time: &str) -> Option<TimeZone> {
 
 /// The half days, on the clock of the place's own time zone if that's known.
 pub fn forecast(json: &[u8], zone: Option<TimeZone>) -> Result<Forecast> {
-    let given = answer(json)?;
+    let given = serde_json::from_slice::<Answer>(json)?.properties;
     let made = given.update_time.or(given.generated_at).ok_or("a forecast that doesn't say when it was made")?;
-    let zone = zone.or_else(|| clock_of(&given.periods[0].start_time)).ok_or("a forecast on no known clock")?;
-    let mut halves = given.periods.into_iter().map(Given::read).collect::<Result<Vec<_>>>()?;
-    halves.sort_by_key(|half| half.starts);
-    Ok(Forecast { made, zone, halves })
+    let zone = zone.or_else(|| given.periods.iter().find_map(|half| clock_of(half.start_time.as_deref()?))).ok_or("a forecast on no known clock")?;
+    Ok(Forecast { made, zone, halves: periods(given.periods)? })
 }
 
 pub fn hours(json: &[u8]) -> Result<Vec<Period>> {
-    let mut hours = answer(json)?.periods.into_iter().map(Given::read).collect::<Result<Vec<_>>>()?;
-    hours.sort_by_key(|hour| hour.starts);
-    Ok(hours)
+    periods(serde_json::from_slice::<Answer>(json)?.properties.periods)
 }
 
 /// What the service has for a spot.
@@ -581,6 +562,11 @@ mod tests {
         assert_eq!((half.temperature, half.chance, half.wind, half.kind), (None, None, None, Kind::Unknown));
         for json in ["", "{}", r#"{"properties":{"updateTime":"2026-12-27T18:31:24+00:00","periods":[]}}"#, &bare.replace("generatedAt", "at"), &bare.replace("2026-12-28T18", "2026-12-28T01")] {
             assert!(forecast(json.as_bytes(), None).is_err(), "{json}");
+        }
+        let period = bare.split_once("[").unwrap().1.trim_end_matches("]}}");
+        for unread in ["{}".to_owned(), period.replace("true", "null"), period.replacen("\"2026-12-28T06:00:00-07:00\"", "null", 1)] {
+            let both = bare.replace("[", &format!("[{unread},"));
+            assert_eq!(forecast(both.as_bytes(), None).unwrap().halves.len(), 1, "{both}");
         }
     }
 

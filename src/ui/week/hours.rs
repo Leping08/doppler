@@ -66,7 +66,7 @@ fn centred(key: String, x: f32, y: f32, words: String, style: TextStyle, color: 
     row().key(key).absolute(x - W / 2.0, y).w(W).justify_center().inert().child(text(words).font(style).color(color))
 }
 
-/// The hours that are left of a day, with the temperature, the time and the chance of rain every three of them.
+/// The hours that are left of a day, with the temperature, the time and the chance of rain.
 pub fn chart(s: &State, told: &Told, day: &Day, w: f32) -> El {
     let (t, hours) = (s.theme, day.hours(told.hours, told.now));
     let (Some(first), Some(last)) = (hours.first(), hours.last()) else {
@@ -85,12 +85,17 @@ pub fn chart(s: &State, told: &Told, day: &Day, w: f32) -> El {
     let line = Line { hours, from: first.starts.as_second(), to, size: [wide, tall], room: [grow(22.0), grow(20.0)] };
     let points = line.points();
     let mut chart = el().w(wide).h(tall + foot).child(line.draw(t, &points));
-    // Large words need more room than three hours have on a small phone.
-    let every = if wide / ((to - first.starts.as_second()) as f32 / 3600.0) * 3.0 < grow(36.0) { 6 } else { 3 };
-    for (i, (hour, point)) in hours.iter().zip(&points).enumerate().step_by(every) {
+    // Every three hours, or fewer where the words wouldn't have room: a time is wider than a temperature.
+    let hour_w = wide / ((to - first.starts.as_second()) as f32 / 3600.0);
+    let every = |points: f32| [3, 6].into_iter().find(|n| hour_w * *n as f32 >= points * face(1.0, 0.0).size).unwrap_or(12);
+    let (degrees, times) = (every(26.0), every(36.0));
+    for (i, (hour, point)) in hours.iter().zip(&points).enumerate() {
         let x = line.x(hour.starts);
-        if let (Some(celsius), Some([_, y])) = (hour.temperature, point) {
+        if let (Some(celsius), Some([_, y]), 0) = (hour.temperature, point, i % degrees) {
             chart = chart.child(centred(format!("degrees-{i}"), x, y - grow(20.0), s.units.temperature(celsius), face(12.0, 600.0), t.ink()));
+        }
+        if i % times != 0 {
+            continue;
         }
         let at = if hour.starts <= told.now { "Now".into() } else { told.hour(hour.starts) };
         chart = chart.child(centred(format!("hour-{i}"), x, tall + grow(3.0), at, face(10.5, 480.0), t.soft()));
