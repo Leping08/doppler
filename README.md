@@ -50,6 +50,8 @@ Everything can be done with the mouse:
   beside them finds another one.
 - *Satellite* shows clouds by themselves, with no radar. The bar at the bottom plays their past hour and chooses the kind of picture.
   *Satellite clouds* in *Layers* is another thing: it puts clouds under the radar, and stays as you left it there.
+- To see the streets through the clouds, drag the slider from *Solid* towards *Clear*. It's in the satellite's bar, and in *Layers*
+  with the kinds of picture. It's one setting, for every kind of cloud in both places, and *Clear* still leaves some cloud.
 - *Layers* turns on what's drawn over the map, with a tick beside what's on and the number of them on the button. *Tools* measures,
   and puts two maps side by side. *Go to* has your location, the whole country, your places and other radars. *Map* has the three
   maps and the settings.
@@ -69,6 +71,8 @@ On an Android phone everything is a tap:
   colours chooses what to show. Held sideways, the four are down the left side.
 - *Layers*, *Go to* and *More* are at the right. *More* has the tools, the three maps and the settings. What they open slides up from the
   bottom, and its X, a tap on the map or Android's Back puts it away, one thing at a time.
+- *Clouds*, from *Clear* to *Solid*, sets how much of the map the clouds hide. It's above the kinds of picture in *Satellite*, and under
+  *Satellite clouds* in *Layers*. While your finger is on it, the rest of the sheet steps aside so the map shows.
 - Drag to move, pinch to zoom, and hold a finger on the map to read the value there. The radar's name at the top left finds another one.
 - Tornado, severe thunderstorm and flash flood warnings are named and counted in their own colours under the top buttons. One at a
   place of yours is there in words. Tap for the list, where your places come first and the urgent ones elsewhere are counted above them.
@@ -301,7 +305,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
   color.
 - `gpu/clouds.rs` and `gpu/clouds.wgsl` draw the clouds. The shader places each pixel on the curved Earth as
   the satellite saw it, so they line up with the map at ground level. Between two pictures it carries both along with the clouds'
-  movement, and fades one into the other. High cloud leans away from the satellite,
+  movement, and fades one into the other. How solid they are is one number for the shader, so changing it fetches and prepares nothing. High cloud leans away from the satellite,
   though: the top of a tall storm can show 10 miles or more beyond its rain.
 - `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
 - `fires.rs` reads the National Interagency Fire Center's public list of wildfires every 15 minutes, and their burned
@@ -370,7 +374,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `menus.rs` keeps track of which menu, card or panel is open: one at a time, and a click on the map closes most of them.
 - `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
   `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom,
-  `ui/satellite.rs` for the clouds' key and their view's own bar, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
+  `ui/satellite.rs` for the clouds' key, their view's own bar and the slider for how solid they are, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `ui/phone.rs` puts the screen together on a phone instead, over the same map, and nothing in it is only for Android. `ui/phone/tabs.rs`
   has the bar and the buttons that stay, `ui/phone/sheets.rs` what slides up, `ui/phone/panels.rs` the tools with panels of their own,

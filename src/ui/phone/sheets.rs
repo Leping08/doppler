@@ -78,7 +78,7 @@ pub fn shut_by(s: &State, name: impl Into<String>, before: Option<El>, content: 
     let name = name.into();
     let shut = touch("close", "Close").radius(TOUCH / 2.0).fill(t.tint(0.07)).size(TOUCH, TOUCH).press(t.tint(0.1)).on_press(close).child(icon(CLOSE, t.ink()));
     let indent = if before.is_some() { 4.0 } else { 18.0 };
-    let head = row().w_full().pl(indent).pr(10.0).pt(8.0).pb(4.0).gap(2.0).items_center().children(before).child(text(name).role("heading").font(bar_font(19.0, 680.0)).color(t.ink()).grow(1.0).truncate()).child(shut);
+    let head = gives_way(s, row()).w_full().pl(indent).pr(10.0).pt(8.0).pb(4.0).gap(2.0).items_center().children(before).child(text(name).role("heading").font(bar_font(19.0, 680.0)).color(t.ink()).grow(1.0).truncate()).child(shut);
     // The keyboard has the gesture bar under it.
     let foot = 12.0 + if glass_now().keys > 0.0 { 0.0 } else { pads[2] };
     let list = col().key("sheet-list").w_full().shrink().min_h(0.0).px(12.0).pb(foot).scroll(ScrollSpec::default()).child(content);
@@ -89,7 +89,10 @@ pub fn shut_by(s: &State, name: impl Into<String>, before: Option<El>, content: 
 pub fn put(s: &State, content: El) -> El {
     let t = s.theme;
     let [w, h] = s.window;
-    let surface = |content: El| solid(glass(t, content)).fill(t.surface().alpha(0.96)).key("sheet").radius(20.0).clip_rounded(20.0);
+    let surface = |content: El| {
+        let content = if s.clouds_held { content } else { glass(t, content).fill(t.surface().alpha(0.96)) };
+        solid(content).key("sheet").radius(20.0).clip_rounded(20.0)
+    };
     if is_sideways(s) {
         let place = el().key("sheet-place").absolute(w - SIDE_W - EDGE, glass_now().pads[0] + EDGE).frame_motion(Anim::INSTANT);
         return place.child(surface(content).w(SIDE_W).max_h(tallest(s)));
@@ -98,6 +101,11 @@ pub fn put(s: &State, content: El) -> El {
     const PAST: f32 = 22.0;
     let place = col().key("sheet-place").absolute(0.0, h - glass_now().keys - tallest(s)).w(w).h(tallest(s) + PAST).justify_end().frame_motion(Anim::INSTANT);
     place.child(surface(content.pb(PAST)).w(w).max_h(tallest(s) + PAST))
+}
+
+/// Out of sight while the clouds' slider is held, so that the map behind shows what it does.
+fn gives_way(s: &State, el: El) -> El {
+    el.opacity(if s.clouds_held { 0.0 } else { 1.0 })
 }
 
 pub fn title(t: Theme, name: &'static str) -> El {
@@ -169,7 +177,7 @@ fn choices(s: &State) -> El {
         }
         1 => {
             let rows = Clouds::ALL.map(|kind| choice(t, kind.name(), Some(satellite::meaning(kind).to_owned()), s.layers.clouds == kind, true).on_press(move |s: &mut State| s.show_clouds(kind)));
-            all = all.child(group(t).children(rows));
+            all = all.child(with_solidity(s).child(solidity(s))).child(gives_way(s, group(t).children(rows)));
         }
         _ => {
             let rows = Product::ALL.into_iter().map(|product| {
@@ -333,24 +341,40 @@ fn layers(s: &State) -> El {
     let t = s.theme;
     let row = |(layer, about): (Layer, &'static str)| {
         let about = if layer == Layer::Warnings { crate::panel::switch_note(s.layers.warnings) } else { about };
-        switch(s, Command::Layer(layer), Some(why_not(s, layer).unwrap_or(about).to_owned()))
+        gives_way(s, switch(s, Command::Layer(layer), Some(why_not(s, layer).unwrap_or(about).to_owned())))
     };
-    let mut weather = group(t);
+    let mut weather = with_solidity(s);
     for part in WEATHER {
         weather = weather.child(row(part));
         if part.0 == Layer::Satellite && s.is_layer_on(Layer::Satellite) && s.can(Command::Layer(Layer::Satellite)) {
-            weather = weather.child(el().w_full().px(12.0).pb(10.0).child(clouds(s)));
+            weather = weather.child(gives_way(s, el().w_full().px(12.0).child(clouds(s)))).child(solidity(s));
         }
     }
     let sun = SUN.into_iter().filter(|_| s.layers.sun);
     let on_map = ON_THE_MAP.into_iter().filter(|(layer, _)| *layer != Layer::Values || s.can_toggle_layer(*layer)).chain(sun).map(row);
-    col().w_full().gap(6.0).child(weather).child(title(t, "On the map")).child(group(t).children(on_map))
+    col().w_full().gap(6.0).child(weather).child(gives_way(s, title(t, "On the map"))).child(gives_way(s, group(t).children(on_map)))
 }
 
 fn clouds(s: &State) -> El {
     Clouds::ALL.into_iter().fold(chips(s.theme, "Cloud picture"), |group, kind| {
         group.child(chip(s.theme, kind.name(), kind.name(), s.layers.clouds == kind).on_press(move |s: &mut State| s.show_clouds(kind)))
     })
+}
+
+/// A group that leaves only its slider in sight while that's held.
+fn with_solidity(s: &State) -> El {
+    group(s.theme).fill(s.theme.tint(if s.clouds_held { 0.0 } else { 0.045 }))
+}
+
+/// How solid the clouds are, which has a surface of its own while it's the only thing left of the sheet.
+fn solidity(s: &State) -> El {
+    let t = s.theme;
+    let word = |word: &'static str| text(word).font(bar_font(12.0, 520.0)).color(t.soft());
+    let ends = row().absolute(0.0, 3.0).w_full().justify_between().inert().child(word("Clear")).child(word("Solid"));
+    let slider = el().grow(1.0).shrink().min_w(0.0).child(satellite::slider(s, TOUCH, 4.0, 20.0).w_full().pt(12.0)).child(ends);
+    let line = row().key("solidity").w_full().px(14.0).py(4.0).gap(16.0).items_center().radius(14.0);
+    let line = if s.clouds_held { line.fill(t.surface().alpha(0.96)) } else { line };
+    line.child(text("Clouds").font(font(16.0, 540.0)).color(t.ink())).child(slider)
 }
 
 fn tools(s: &State) -> El {

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::geo::{self, Camera, Point};
-use crate::layers::Layers;
+use crate::layers::{CLOUD_SOLIDITY, Layers};
 use crate::palette::Product;
 use crate::playback::Pace;
 use crate::radar::LOWEST_TILT;
@@ -99,6 +99,7 @@ fn parse(json: &str) -> Option<Prefs> {
     if !(0.0..=90.0).contains(&prefs.tilt) {
         prefs.tilt = usual.tilt;
     }
+    prefs.layers.cloud_solidity = prefs.layers.cloud_solidity.clamp(*CLOUD_SOLIDITY.start(), *CLOUD_SOLIDITY.end());
     prefs.view = prefs.view.filter(|v| v.makes_sense());
     // A radar that's gone gives way to the one nearest the map it left.
     if geo::site(&prefs.site).is_none() {
@@ -318,7 +319,7 @@ mod tests {
             units: Units { distance: Distance::Kilometres, wind: Wind::MetresPerSecond, ..Units::default() },
             smooth: false,
             unfold: false,
-            layers: Layers { cells: true, names: false, ..Layers::default() },
+            layers: Layers { cells: true, names: false, cloud_solidity: 45, ..Layers::default() },
             site: "KBHX".into(),
             product: Product::StormRelative,
             tilt: 1.32,
@@ -331,6 +332,16 @@ mod tests {
     #[test]
     fn the_other_warnings_show_for_someone_whose_settings_are_from_before_them() {
         assert!(serde_json::from_str::<crate::layers::Layers>(r#"{"cells":true}"#).unwrap().warnings);
+    }
+
+    #[test]
+    fn clouds_are_as_solid_as_ever_until_someone_says_and_never_vanish() {
+        let solidity = |json: &str| parse(json).unwrap().layers.cloud_solidity;
+        assert_eq!(solidity(r#"{"layers": {"satellite": true}}"#), 100, "from before there was a choice");
+        for (saved, opened) in [("45", 45), ("0", 20), ("250", 100), ("-3", 100), ("\"thin\"", 100)] {
+            assert_eq!(solidity(&format!(r#"{{"layers": {{"cloud_solidity": {saved}}}}}"#)), opened, "{saved}");
+        }
+        assert_eq!(Layers::default().cloud_opacity(), 1.0, "exactly, so that they look as they did");
     }
 
     /// The app as it opens with these settings.

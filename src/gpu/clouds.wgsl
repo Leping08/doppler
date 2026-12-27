@@ -16,7 +16,8 @@ struct View {
     stripes: vec2<f32>,
     // How far along the way to the next picture it is.
     share: f32,
-    spare: f32,
+    // How solid the clouds are, up to 1.
+    solid: f32,
     // The stripes' colour.
     ink: vec4<f32>,
 }
@@ -446,5 +447,5 @@ fn painted(here: Here, a: Found, b: Found, day: f32) -> vec4<f32> {
         return output(vec4<f32>(view.ink.rgb, 0.05 + 0.13 * stripe));
     }
     if c.a < 0.004 { discard; }
-    return output(c);
+    return output(vec4<f32>(c.rgb, c.a * view.solid));
 }

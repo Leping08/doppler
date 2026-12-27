@@ -339,7 +339,7 @@ pub fn key(s: &State) -> Option<Key> {
         1 => {
             let kind = s.layers.clouds;
             let (from, to) = kind.key()?;
-            let bars = vec![(0..SHADES).map(|i| paint(kind.key_color(s.theme, from + (to - from) * share(i)))).collect()];
+            let bars = vec![(0..SHADES).map(|i| satellite::shade(s, from + (to - from) * share(i))).collect()];
             let marks = kind.marks(s.units).into_iter().map(|(at, mark)| ((at - from) / (to - from), mark)).collect();
             Key { bars, marks, at: s.cloud_at_pointer().and_then(|code| kind.along_key(code)) }
         }
