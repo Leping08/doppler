@@ -284,4 +284,25 @@ mod tests {
         assert_eq!(keeping("max-age=60, no-store"), (Some(60), true));
         assert_eq!(keeping(""), (None, false));
     }
+
+    #[test]
+    fn an_answer_is_asked_for_compressed_and_without_the_apps_name() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let heard = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let asked: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map(|line| line.unwrap().to_lowercase()).take_while(|line| !line.is_empty()).collect();
+            let mut body = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            body.write_all(b"warnings").unwrap();
+            let body = body.finish().unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+            asked
+        });
+        assert_eq!(Client::patient_unnamed().bytes_while(&url, || true).unwrap().unwrap(), b"warnings");
+        let asked = heard.join().unwrap();
+        assert!(asked.iter().any(|line| line.starts_with("accept-encoding:") && line.contains("gzip")), "{asked:?}");
+        assert!(!asked.iter().any(|line| line.contains("doppler")), "{asked:?}");
+    }
 }
