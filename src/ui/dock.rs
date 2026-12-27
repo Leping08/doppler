@@ -58,56 +58,29 @@ pub fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static s
         .child(text(name).font(CONTROL).color(if on { t.ink() } else { t.soft() }))
 }
 
-/// Play, the past hour, the time on show, and one radar's tilt.
+/// What plays the past hour, the hour itself, the time on show, and one radar's tilt.
 fn timeline(s: &State) -> El {
     let t = s.theme;
-    const PLAY_W: f32 = 28.0;
     const TIME_W: f32 = 144.0;
     const TILT_W: f32 = 92.0;
     const UNFOLD_W: f32 = 58.0;
     const GAP: f32 = 10.0;
     let folds = s.can(Command::Dealias) && Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
     let extras = [(folds, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
-    let track = DOCK_W - 2.0 * DOCK_PAD - PLAY_W - TIME_W - 2.0 * GAP - extras;
+    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - 2.0 * GAP - extras;
     let mut bar = row()
         .key("timeline")
         .w_full()
         .h(28.0)
         .gap(GAP)
         .items_center()
-        .child(play_button(s).w(PLAY_W))
+        .child(playing::buttons(s))
         .child(scrubber(s, track))
         .child(shown_time(s).w(TIME_W));
     if folds {
         bar = bar.child(switch(t, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
     }
     if s.national { bar } else { bar.child(tilt_stepper(s).w(TILT_W)) }
-}
-
-pub fn play_button(s: &State) -> El {
-    let t = s.theme;
-    let ready = s.can(Command::Play);
-    let playing = s.is_on(Command::Play) == Some(true);
-    let color = if ready { t.ink() } else { t.soft().alpha(0.5) };
-    let icon = if playing {
-        Shape::new().rounded_rect([1.5, 1.0, 3.2, 10.0], 1.0, color).rounded_rect([7.3, 1.0, 3.2, 10.0], 1.0, color)
-    } else {
-        Shape::new().fill(vec![[2.0, 0.8], [11.0, 6.0], [2.0, 11.2]], color)
-    };
-    row()
-        .key("play")
-        .role("button")
-        .label(if playing { "Pause" } else if s.forecast.on { "Play the forecast" } else { "Play the past hour" })
-        .disabled(!ready)
-        .h(28.0)
-        .items_center()
-        .justify_center()
-        .radius(8.0)
-        .hover(t.tint(0.06))
-        .press(t.tint(0.1))
-        .focusable(true)
-        .on_press(|s: &mut State, tx: &mut Tx| s.run(Command::Play, tx))
-        .child(canvas(icon).size(12.0, 12.0))
 }
 
 /// The past hour, with a mark for each frame. It fills in from the right as they load.

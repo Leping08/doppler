@@ -6,6 +6,7 @@ use crate::State;
 use crate::forecast::MODELS;
 use crate::layers::Layer;
 use crate::palette::Product;
+use crate::playback::{Ending, Speed};
 use crate::rainfall::Period;
 use crate::recovery::now_ms;
 use crate::satellite::kind::Kind;
@@ -20,6 +21,8 @@ pub enum Command {
     Play,
     StepBack,
     StepForward,
+    Speed(Speed),
+    Ending(Ending),
     HigherTilt,
     LowerTilt,
     Dealias,
@@ -66,6 +69,13 @@ impl Command {
         Command::Play,
         Command::StepBack,
         Command::StepForward,
+        Command::Speed(Speed::Half),
+        Command::Speed(Speed::Normal),
+        Command::Speed(Speed::Double),
+        Command::Speed(Speed::Quadruple),
+        Command::Ending(Ending::Stop),
+        Command::Ending(Ending::StartOver),
+        Command::Ending(Ending::Rock),
         Command::HigherTilt,
         Command::LowerTilt,
         Command::Dealias,
@@ -115,6 +125,8 @@ impl Command {
             Command::Play => "Play",
             Command::StepBack => "Step back",
             Command::StepForward => "Step forward",
+            Command::Speed(speed) => speed.name(),
+            Command::Ending(ending) => ending.name(),
             Command::HigherTilt => "Higher tilt",
             Command::LowerTilt => "Lower tilt",
             Command::Dealias => "Dealias velocities",
@@ -181,8 +193,8 @@ impl Command {
             Command::Theme => "t",
             // Arrows and shortcuts with ⌘ have no text of their own.
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
-            // `NextClouds` goes through these.
-            Command::Clouds(_) => return None,
+            // `NextClouds` goes through the kinds, and the timeline has buttons for the rest.
+            Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) => return None,
         })
     }
 
@@ -209,6 +221,8 @@ impl State {
             Command::Play => self.toggle_play(tx),
             Command::StepBack => self.step(-1),
             Command::StepForward => self.step(1),
+            Command::Speed(speed) => self.set_speed(speed),
+            Command::Ending(ending) => self.set_ending(ending),
             Command::HigherTilt => self.step_tilt(1),
             Command::LowerTilt => self.step_tilt(-1),
             Command::Dealias => self.unfold = !self.unfold,
@@ -247,6 +261,8 @@ impl State {
             Command::Rainfall(period) => self.rainfall.shown == Some(period),
             Command::Forecast => self.forecast.on,
             Command::Play => self.is_playing() || self.forecast.is_playing(),
+            Command::Speed(speed) => self.playback.pace.speed == speed,
+            Command::Ending(ending) => self.playback.pace.ending == ending,
             Command::Dealias => self.unfold,
             Command::Smooth => self.smooth,
             Command::Compare => self.is_split(),
@@ -309,6 +325,8 @@ mod tests {
         for layer in Layer::ALL {
             assert!(Command::ALL.contains(&Command::Layer(layer)));
         }
+        assert!(Speed::ALL.iter().all(|speed| Command::ALL.contains(&Command::Speed(*speed))));
+        assert!(Ending::ALL.iter().all(|ending| Command::ALL.contains(&Command::Ending(*ending))));
         assert_eq!(Command::for_key("+"), Some(Command::ZoomIn));
         assert_eq!(Command::for_key("?"), None);
     }

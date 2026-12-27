@@ -12,6 +12,7 @@ mod nearby;
 mod names;
 mod picker;
 mod places;
+mod playing;
 mod rainfall;
 mod satellite;
 mod scenes;
@@ -145,6 +146,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(places::panel(s, cx));
     }
     if let Some(card) = forecast::credit_card(s) {
+        root = root.child(card);
+    }
+    if let Some(card) = playing::card(s) {
         root = root.child(card);
     }
     if let Some(card) = sun::card(s) {

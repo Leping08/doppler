@@ -33,8 +33,9 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
-| Space | Play or pause the past hour, or a forecast |
-| ←, → | Step back or forward one scan, or a forecast's next step: 15 minutes, an hour or more |
+| Press play under the map, or Space | Play or pause the past hour, or a forecast |
+| Press the button beside it, such as 1× | Choose how fast that plays, from half speed to four times, and what happens at the end: stop, start over, or rock back and forth |
+| Press the arrows beside play, or ←, → | Pause, and step back or forward one scan, or a forecast's next step: 15 minutes, an hour or more |
 | ↑, ↓ | Go to a higher or lower tilt |
 | D | Dealias velocity, or show it as measured |
 | B, ⇧B | See the same spot from the next or previous radar that reaches it |
@@ -132,7 +133,10 @@ left.
 - `measuring.rs` measures between two points, and draws the line that `section.rs` slices along.
 - `motion.rs` works out how storms here are moving, which storm-relative velocity takes off.
 - `picker.rs` searches for a radar by name or code.
-- `playback.rs` plays, pauses and steps through the past hour.
+- `playback.rs` plays, pauses and steps through the past hour. It also holds the speed and what happens at the end, which a
+  forecast shares. A forecast never skips a step: at a high speed it waits for the next picture. It loads ahead the way it's
+  going, and keeps what it will need soonest. A long one doesn't fit in memory, so one left looping pauses after ten times through.
+  `ui/playing.rs` draws the buttons.
 - `rotation.rs` finds the strongest couplet near a point, and gives no number when the echoes are too
   few, too weak, too noisy or too close to the radar. Its limits were tuned on archived scans of
   tornadoes and of ordinary weather. Where velocities wrapped, a wrong unfolding can still pass for

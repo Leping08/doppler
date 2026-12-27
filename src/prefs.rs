@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::geo::{self, Camera, Point};
 use crate::layers::Layers;
 use crate::palette::Product;
+use crate::playback::Pace;
 use crate::radar::LOWEST_TILT;
 use crate::theme::Appearance;
 use crate::units::Units;
@@ -35,6 +36,7 @@ pub struct Prefs {
     pub tilt: f32,
     pub view: Option<View>,
     pub forecast: forecast::view::Kept,
+    pub pace: Pace,
 }
 
 impl Default for Prefs {
@@ -50,6 +52,7 @@ impl Default for Prefs {
             tilt: LOWEST_TILT,
             view: None,
             forecast: forecast::view::Kept::default(),
+            pace: Pace::default(),
         }
     }
 }
@@ -201,6 +204,7 @@ impl State {
                 false => Some(View::of(self.bound_for(), self.size, self.national)),
             },
             forecast: self.forecast.to_keep(),
+            pace: self.playback.pace,
         }
     }
 
@@ -295,6 +299,7 @@ pub fn follow_system(s: &State, heard: &Cell<Option<bool>>, cx: &Cx<State>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::playback::{Ending, Speed};
     use crate::theme::Theme;
     use crate::units::{Distance, Temperature, Wind};
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
@@ -319,6 +324,7 @@ mod tests {
             tilt: 1.32,
             view: Some(View { lat: 40.5, lon: -124.3, radius_m: 90_000.0, national: false }),
             forecast: crate::forecast::view::Kept { model: "ifs".into(), field: crate::forecast::field::Field::Wind },
+            pace: Pace { speed: Speed::Double, ending: Ending::Rock },
         }
     }
 
@@ -337,13 +343,14 @@ mod tests {
         assert_eq!(parse("{}"), Some(Prefs::default()));
         let prefs = parse(
             r#"{"smooth": false, "appearance": "sepia", "radar_loops": [1, 2], "tilt": "high", "product": "velocity",
-            "units": {"distance": "leagues", "temperature": "celsius", "pressure": "mb"}, "layers": {"cells": true, "lightning": true}, "a/b~": 1}"#,
+            "units": {"distance": "leagues", "temperature": "celsius", "pressure": "mb"}, "layers": {"cells": true, "lightning": true}, "pace": {"speed": "double", "ending": "shuffle"}, "a/b~": 1}"#,
         );
         let expected = Prefs {
             smooth: false,
             product: Product::Velocity,
             units: Units { temperature: Temperature::Celsius, ..Units::default() },
             layers: Layers { cells: true, ..Layers::default() },
+            pace: Pace { speed: Speed::Double, ..Pace::default() },
             ..Prefs::default()
         };
         assert_eq!(prefs, Some(expected));

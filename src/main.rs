@@ -230,7 +230,7 @@ impl State {
             unfold: prefs.unfold,
             national: prefs.view.is_some_and(|v| v.national),
             mosaics: Mosaics::default(),
-            playback: Playback::default(),
+            playback: Playback { pace: prefs.pace, ..Playback::default() },
             warnings: Warnings::default(),
             staged: false,
             selected: None,
@@ -342,6 +342,9 @@ impl State {
     }
 
     fn click(&mut self, at: [f32; 2], clicks: u32) {
+        if std::mem::take(&mut self.playback.pace_open) {
+            return;
+        }
         let ground = self.camera.unproject(at, self.size);
         let snapped = self.snap(at);
         if self.is_picking() {
@@ -464,6 +467,7 @@ impl State {
             Key::Up => self.run(Command::HigherTilt, tx),
             Key::Down => self.run(Command::LowerTilt, tx),
             Key::Escape if self.picker.is_some() => self.picker = None,
+            Key::Escape if self.playback.pace_open => self.playback.pace_open = false,
             Key::Escape if self.nearby_card().is_some() => self.close_nearby_card(),
             Key::Escape if self.metering().is_some() => self.rotation = None,
             Key::Escape if self.sectioning().is_some() => self.section = None,

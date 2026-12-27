@@ -205,6 +205,12 @@ pub const SCENES: &[Scene] = &[
         s.show_rainfall(Period::ThreeDays);
     }),
     ("forecast", |s| forecast::scene(s, Field::Radar)),
+    ("forecast-pace", |s| {
+        forecast::scene(s, Field::Radar);
+        s.playback.pace_open = true;
+        s.set_ending(crate::playback::Ending::Rock);
+        s.play_forecast();
+    }),
     ("forecast-wind", |s| forecast::scene(s, Field::Wind)),
     ("forecast-pressure", |s| {
         forecast::scene(s, Field::Pressure);

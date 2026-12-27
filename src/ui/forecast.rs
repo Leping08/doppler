@@ -231,7 +231,6 @@ fn strip(s: &State, now: &Zoned) -> El {
 // ---- the timeline
 
 fn timeline(s: &State, now: &Zoned) -> El {
-    const PLAY_W: f32 = 28.0;
     // Side by side, each half says which run it's from.
     let run_w: f32 = if s.forecast.is_split() { 0.0 } else { 204.0 };
     const GAP: f32 = 10.0;
@@ -243,8 +242,8 @@ fn timeline(s: &State, now: &Zoned) -> El {
         let help = if old { OLD_RUN.to_owned() } else { about_run(s, Side::Left, now) };
         run = run.child(text(words).font(SMALL).color(if old { t.amber() } else { t.soft() }).truncate()).help(help);
     }
-    let track = WIDE - PLAY_W - run_w - 2.0 * GAP;
-    row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(dock::play_button(s).w(PLAY_W)).child(scrubber(s, &steps, track, now)).child(run)
+    let track = WIDE - playing::W - run_w - 2.0 * GAP;
+    row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(playing::buttons(s)).child(scrubber(s, &steps, track, now)).child(run)
 }
 
 /// Midnights between two times, where the user is.
