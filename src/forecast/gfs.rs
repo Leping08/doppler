@@ -174,7 +174,7 @@ impl Model for Gfs {
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
             Field::TemperatureAloft => &[&[noaa::ground(now)][..], &noaa::aloft(field, now)].concat(),
             Field::JetStream | Field::Spin | Field::Moisture => &noaa::aloft(field, now),
-            Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead => return Err(format!("GFS has no {}", field.name()).into()),
+            Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead | Field::Spread(_) | Field::Chance(_) => return Err(format!("GFS has no {}", field.name()).into()),
         };
         Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
     }

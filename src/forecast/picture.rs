@@ -18,6 +18,8 @@ pub struct Picture {
     pub codes: Vec<u16>,
     /// Where the wind blows from, clockwise from true north in 256ths of a turn. Empty for other fields.
     pub bearings: Vec<u8>,
+    /// How many forecasts it's from, at least, if it's from more than one.
+    pub members: Option<u8>,
     /// The lines over pressure, or of how high the level is over spin. Nothing else has any.
     pub isobars: Option<Isobars>,
 }
@@ -58,6 +60,7 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
     // Where the field's level is under the ground, and a model makes something up.
     let mut buried: Vec<bool> = Vec::new();
     let mut bearings = Vec::new();
+    let mut is_bare = false;
     let mut kinds: Vec<u8> = Vec::new();
     for piece in pieces {
         let (part, message) = piece?;
@@ -75,6 +78,11 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
                 }
             }
             Part::Share(_) => return Err("a share without its total".into()),
+            Part::Bare(sum) if field.has_arrows() && values.is_none() => {
+                values = Some(message.values.into_iter().map(sum).collect());
+                is_bare = true;
+            }
+            Part::Bare(_) => return Err("a value without arrows in a field that has none".into()),
             Part::East => east = Some(message),
             Part::North => north = Some(message),
             Part::Humidity if field == Field::DewPoint => humidity = Some(message),
@@ -106,7 +114,7 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
         return Err("a dew point with a piece missing".into());
     }
     let mut values = match (values, east, north) {
-        (Some(values), None, None) if bearings.is_empty() != field.has_arrows() => values,
+        (Some(values), None, None) if bearings.is_empty() != (field.has_arrows() && !is_bare) => values,
         (Some(values), Some(east), Some(north)) if field.has_arrows() && !field.is_wind() && bearings.is_empty() => {
             bearings = wind_bearings(&east, &north);
             values
@@ -319,7 +327,7 @@ impl Picture {
             let raw: Vec<f32> = codes.iter().map(|code| field.read(*code).map_or(MISSING, |v| v.0)).collect();
             Isobars::find(&grid, &raw, isobars::PRESSURE)
         });
-        Self { field, run, lead, grid, codes, bearings, isobars }
+        Self { field, run, lead, grid, codes, bearings, members: None, isobars }
     }
 
     fn of_total(field: Field, run: Run, lead: Lead, grid: Grid, values: Vec<f32>) -> Self {
@@ -396,6 +404,9 @@ impl Picture {
                 Field::Spin => 32.0 * (-((x + 3.0) / 2.2).powi(2) - ((y + 1.0) / 3.5).powi(2)).exp() - 7.0 * (-((x - 10.0) / 5.0).powi(2) - ((y - 2.0) / 6.0).powi(2)).exp(),
                 Field::TemperatureAloft => warm - 7.0,
                 Field::Moisture => 8.0 + (warm + 12.0).max(0.0) * 0.85 + wet * 12.0,
+                // Forecasts part over where the storm is, and more the further ahead.
+                Field::Spread(spread) => spread.steps()[7] * (0.05 + (0.35 + hours / 160.0) * (-((away - 2.0) / 5.0).powi(2)).exp() + 0.25 * front),
+                Field::Chance(_) => ((front.max(shield) * 1.25 - 0.12) * 100.0).clamp(0.0, 100.0),
             };
             if field == Field::Spin {
                 heights.push(566.0 - y * 1.3 - 17.0 * (-((x + 3.0) / 7.0).powi(2) - (y / 9.0).powi(2)).exp() + 7.0 * (-((x - 11.0) / 8.0).powi(2)).exp());

@@ -168,6 +168,11 @@ impl Units {
         if self.temperature == Temperature::Celsius { celsius } else { celsius * 1.8 + 32.0 }
     }
 
+    /// Degrees between two temperatures.
+    pub fn degrees_apart(self, celsius: f64) -> f64 {
+        self.temperature_number(celsius) - self.temperature_number(0.0)
+    }
+
     pub fn is_metric(self) -> bool {
         self.distance == Distance::Kilometres
     }

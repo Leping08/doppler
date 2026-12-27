@@ -222,11 +222,17 @@ impl Model for Ecmwf {
 
 /// Where each of these lies, from an index: its name, its level if it's on one, and what it's for.
 fn pieces(contents: &str, run: Run, lead: Lead, wanted: &[(&str, &str, Part)]) -> Result<Vec<Piece>> {
-    let lines = lines(contents, run, lead)?;
+    pieces_of(contents, run, &lead.in_hours().to_string(), "fc", wanted)
+}
+
+/// The same for what's made in one way, and for a time as the index has it: "24", or "0-24" for all of the time up to it. An
+/// ensemble's average and spread go by the same names as the forecast itself, and only how they're made tells them apart.
+pub fn pieces_of(contents: &str, run: Run, step: &str, made: &str, wanted: &[(&str, &str, Part)]) -> Result<Vec<Piece>> {
+    let lines = lines(contents, run, step, made)?;
     let find = |(name, level, part): &(&str, &str, Part)| {
         // Gusts since three hours before have that in their name, from hour 93 to 144.
         let is = |line: &&Line| line.level == *level && (line.param == *name || *name == "10fg" && line.param == "10fg3");
-        let line = lines.iter().find(is).ok_or_else(|| format!("no {name}{level} at {lead}"))?;
+        let line = lines.iter().find(is).ok_or_else(|| format!("no {name}{level} at {step}"))?;
         Ok(Piece { from: line.from, to: Some(line.from + line.length), nth: 0, part: *part })
     };
     wanted.iter().map(find).collect()
@@ -243,7 +249,7 @@ struct Line {
     date: String,
     time: String,
     step: String,
-    /// What made it: `fc` is the forecast itself.
+    /// What made it: `fc` is the forecast itself, and `em`, `es` and `ep` are an ensemble's mean, spread and probabilities.
     #[serde(rename = "type")]
     kind: String,
     levtype: String,
@@ -259,18 +265,18 @@ struct Line {
     length: u64,
 }
 
-/// The fields at the ground, on levels above it and for the whole depth of the air that an index lists for its
-/// hour. The first hour's file also holds the highest and lowest temperatures of the three after it,
+/// The fields at the ground, on levels above it and for the whole depth of the air that an index lists for a time, if they're
+/// made in this way and from no one member of an ensemble. The first hour's file also holds the highest and lowest temperatures of the three after it,
 /// which are left out. An index for another run is refused, and so is one that was cut off.
-fn lines(index: &str, run: Run, lead: Lead) -> Result<Vec<Line>> {
-    let (date, time, step) = (run.stamp("%Y%m%d"), run.stamp("%H%M"), lead.in_hours().to_string());
+fn lines(index: &str, run: Run, step: &str, made: &str) -> Result<Vec<Line>> {
+    let (date, time) = (run.stamp("%Y%m%d"), run.stamp("%H%M"));
     let mut lines = Vec::new();
     for text in index.lines().filter(|text| !text.trim().is_empty()) {
         let line: Line = serde_json::from_str(text)?;
         if (&line.date, &line.time) != (&date, &time) {
             return Err("the index is for another run".into());
         }
-        if !matches!(line.levtype.as_str(), "sfc" | "pl") || line.step != step || line.kind != "fc" || line.number.is_some() {
+        if !matches!(line.levtype.as_str(), "sfc" | "pl") || line.step != step || line.kind != made || line.number.is_some() {
             continue;
         }
         if line.length == 0 || line.length > MOST_BYTES || line.from.checked_add(line.length).is_none() {
@@ -366,7 +372,7 @@ mod tests {
         let finer = index("20261226", 6, &["t@850", "u@850", "v@850"]);
         assert_eq!(Ecmwf::Ifs.find(&finer, run.finer(), Lead::hours(6), Field::TemperatureAloft).unwrap().pieces.len(), 3);
         assert_eq!(Ecmwf::Ifs.find_beside(&list, run.finer(), Lead::hours(6), Field::TemperatureAloft).unwrap()[0].from, 5000);
-        assert_eq!(find(&list, Field::TemperatureAloft).unwrap_err().to_string(), "no t850 at 6:00", "a missing level says so");
+        assert_eq!(find(&list, Field::TemperatureAloft).unwrap_err().to_string(), "no t850 at 6", "a missing level says so");
         for other in [list.replace("\"fc\"", "\"pf\", \"number\": \"7\""), list.replace("\"fc\"", "\"em\"")] {
             assert!(find(&other, Field::JetStream).is_err(), "{other}");
         }

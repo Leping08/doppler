@@ -39,7 +39,7 @@ pub fn radar(at: Time<'_>) -> [Wanted<'_>; 5] {
 }
 
 /// The depth of the air, as lists have it.
-const SKY: &str = "entire atmosphere (considered as a single layer)";
+pub const SKY: &str = "entire atmosphere (considered as a single layer)";
 
 /// What's higher up, or in all of the air, which every model here that has it gives alike. Nothing for other fields.
 pub fn aloft(field: Field, at: Time<'_>) -> Vec<Wanted<'_>> {
@@ -97,6 +97,7 @@ pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, names: &N
         Field::Smoke => &[("MASSDEN", "8 m above ground", now, MICROGRAMS)],
         Field::SmokeOverhead => &[("COLMD", SKY, now, MILLIGRAMS)],
         Field::JetStream | Field::Spin | Field::TemperatureAloft | Field::Moisture => &aloft(field, now),
+        Field::Spread(_) | Field::Chance(_) => return Err("one forecast says nothing of others".into()),
     };
     let of = if matches!(field, Field::Smoke | Field::SmokeOverhead) { names.smoke } else { "" };
     Ok(Found { pieces: pieces_of(contents, run, wanted, of)?, earlier: None })
@@ -109,9 +110,15 @@ pub fn pieces(contents: &str, run: Run, wanted: &[Wanted<'_>]) -> Result<Vec<Pie
 
 /// The same for lines that end in these words, which say what the values are of.
 fn pieces_of(contents: &str, run: Run, wanted: &[Wanted<'_>], of: &str) -> Result<Vec<Piece>> {
+    pieces_where(contents, run, wanted, |more| more == of)
+}
+
+/// The same for lines whose last words are the right ones. An ensemble's say whether it's an average, a spread or a chance, and
+/// the names before them are the same in all three.
+pub fn pieces_where(contents: &str, run: Run, wanted: &[Wanted<'_>], is_meant: impl Fn(&str) -> bool) -> Result<Vec<Piece>> {
     let lines = lines(contents, run)?;
     let find = |(name, level, time, part): &Wanted<'_>| {
-        let line = lines.iter().find(|line| line.is(name, level, *time, of)).ok_or_else(|| format!("no {name} at {level} for {time:?}"))?;
+        let line = lines.iter().find(|line| line.is(name, level, *time) && is_meant(line.more)).ok_or_else(|| format!("no {name} at {level} for {time:?}"))?;
         Ok(line.piece(*part))
     };
     wanted.iter().map(find).collect()
@@ -142,8 +149,8 @@ pub enum Time<'a> {
 }
 
 impl Line<'_> {
-    fn is(&self, name: &str, level: &str, time: Time<'_>, more: &str) -> bool {
-        (self.name, self.level, self.time, self.more) == (name, level, time, more)
+    fn is(&self, name: &str, level: &str, time: Time<'_>) -> bool {
+        (self.name, self.level, self.time) == (name, level, time)
     }
 
     fn piece(&self, part: Part) -> Piece {

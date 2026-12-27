@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::ensemble::View;
 use super::feed::{Feed, Frame, Listed, Looked, Update, is_late};
 use super::field::Field;
 use super::picture::Picture;
@@ -217,8 +218,13 @@ impl Forecast {
             let (model, reach) = (MODELS[id], MODELS[id].furthest() as i64 - MODELS[id].ready_minutes(Run::new(0)) / 60);
             (reach < ahead, !model.fields().contains(&field))
         };
-        let others = (0..MODELS.len()).filter(|id| *id != self.model);
+        let others = (0..MODELS.len()).filter(|id| *id != self.model && share_a_field(*id, self.model));
         others.min_by(|a, b| short_of(*a).cmp(&short_of(*b)).then(detail(*a).total_cmp(&detail(*b)))).unwrap_or(self.model)
+    }
+
+    /// Whether a model can take the place of the one in focus. In a split map it needs something in common with the other.
+    pub fn can_choose(&self, model: usize) -> bool {
+        self.beside.is_none_or(|beside| beside.model == model || share_a_field(beside.model, model))
     }
 
     pub fn focus_on(&mut self, side: Side) {
@@ -237,16 +243,18 @@ impl Forecast {
         self.models().all(|id| MODELS[id].fields().contains(&field))
     }
 
-    /// What the user chose, or the nearest thing there is.
+    /// What the user chose, or the nearest thing there is: of many forecasts, first another field looked at in the same way.
     pub fn field(&self) -> Field {
-        let instead = match self.chosen {
+        let plain = self.chosen.plain();
+        let instead = match plain {
             Field::Radar => Field::Rate,
             Field::Rate => Field::Radar,
             Field::Gusts => Field::Wind,
             other => other,
         };
-        let shared = [self.chosen, instead].into_iter().chain(Field::ALL).find(|field| self.all_have(*field));
-        shared.expect("every two models share a field")
+        let alike = Field::ALL.into_iter().filter(|field| field.view() != View::Average && field.view() == self.chosen.view());
+        let shared = [self.chosen].into_iter().chain(alike).chain([plain, instead]).chain(Field::ALL).find(|field| self.all_have(*field));
+        shared.expect("models that share nothing are never side by side")
     }
 
     pub fn chosen(&self) -> Field {
@@ -635,7 +643,7 @@ impl State {
     /// Shows a model's forecast for the same time, or the nearest it has. In a split map it goes to the half in focus, and
     /// one the other half has changes places with it.
     pub fn choose_model(&mut self, model: usize) {
-        if model == self.forecast.model {
+        if model == self.forecast.model || !self.forecast.can_choose(model) {
             return;
         }
         self.leave_runs();
@@ -651,7 +659,7 @@ impl State {
     /// The next one that isn't on show yet.
     pub fn next_model(&mut self) {
         let next = (1..MODELS.len()).map(|by| (self.forecast.model + by) % MODELS.len());
-        if let Some(model) = { next }.find(|model| self.forecast.models().all(|shown| shown != *model)) {
+        if let Some(model) = { next }.find(|model| self.forecast.models().all(|shown| shown != *model) && self.forecast.can_choose(*model)) {
             self.choose_model(model);
         }
     }
@@ -674,7 +682,8 @@ impl State {
     }
 
     pub fn next_field(&mut self) {
-        let (fields, now) = (self.forecast.fields(), self.forecast.field());
+        let now = self.forecast.field();
+        let fields: Vec<Field> = self.forecast.fields().into_iter().filter(|field| field.view() == now.view()).collect();
         let at = fields.iter().position(|field| *field == now).unwrap_or(0);
         self.choose_field(fields[(at + 1) % fields.len()]);
     }
@@ -846,7 +855,7 @@ impl State {
         if let Some(first) = pictures.first() {
             (self.forecast.chosen, self.forecast.at) = (first.field, Some(first.valid_ms()));
         }
-        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, lead: p.lead, since: Lead::START }, Arc::new(p))).collect();
+        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, lead: p.lead, since: Lead::START }, Arc::new(Picture { members: MODELS[model].members(), ..p }))).collect();
     }
 
     /// Puts another model beside made-up pictures, with a storm of its own two hours behind.
@@ -858,7 +867,7 @@ impl State {
         self.forecast.links[model] = Link::Live;
         for ms in self.forecast.held.iter().map(|held| held.1.valid_ms()).collect::<Vec<_>>() {
             let lead = Lead::minutes(((ms - run.ms) / 60_000) as u16);
-            let picture = Picture { lead, run, ..Picture::example(field, run, Lead::hours(lead.in_hours().saturating_sub(12))) };
+            let picture = Picture { lead, run, members: MODELS[model].members(), ..Picture::example(field, run, Lead::hours(lead.in_hours().saturating_sub(12))) };
             self.forecast.held.push((Frame { model, field, run, lead, since: Lead::START }, Arc::new(picture)));
         }
         self.forecast.beside = Some(Beside { focus: Side::Left, model });
@@ -872,6 +881,11 @@ fn fill_in<T>(times: &mut BTreeMap<i64, T>, older: impl Iterator<Item = (i64, T)
     for (ms, from) in older.filter(|(ms, _)| ms % HOUR_MS == 0 || reach.is_none_or(|reach| *ms > reach)) {
         times.entry(ms).or_insert(from);
     }
+}
+
+/// Whether two models can go side by side. The Euro ensemble and the National Blend have nothing in common.
+fn share_a_field(a: usize, b: usize) -> bool {
+    MODELS[a].fields().iter().any(|field| MODELS[b].fields().contains(field))
 }
 
 /// Where a time sits between the first step and the last, from 0 to 1.
@@ -1416,6 +1430,10 @@ mod tests {
     fn halves_show_a_field_that_both_models_have() {
         for left in MODELS {
             for right in MODELS.iter().filter(|right| right.id() != left.id()) {
+                if !share_a_field(model(left.id()), model(right.id())) {
+                    assert!(["nbm", "ifs_ens"].contains(&left.id()) && ["nbm", "ifs_ens"].contains(&right.id()));
+                    continue;
+                }
                 for field in Field::ALL {
                     let f = pair(field, [(left.id(), Vec::new()), (right.id(), Vec::new())]);
                     assert!([left, right].iter().all(|model| model.fields().contains(&f.field())));

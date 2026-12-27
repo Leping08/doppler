@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::ensemble::{self, Chance, Spread, View};
 use crate::palette::Product;
 use crate::rainfall::{BANDS, MM_PER_INCH};
 use crate::units::Units;
@@ -45,6 +46,10 @@ pub enum Field {
     TemperatureAloft,
     /// All the water in the air from the ground to the top of the sky but for clouds' own, in millimetres if it all fell.
     Moisture,
+    /// How far many forecasts of one of these disagree. Only an ensemble has them.
+    Spread(Spread),
+    /// How many in a hundred of them have something.
+    Chance(Chance),
 }
 
 /// What fields are listed under.
@@ -115,7 +120,7 @@ const STEPS: f32 = (VALUE_BITS - 1) as f32;
 pub const COLORS: usize = 4096;
 
 impl Field {
-    pub const ALL: [Field; 17] = [
+    pub const ALL: [Field; 35] = [
         Field::Radar,
         Field::Rate,
         Field::Precipitation,
@@ -133,7 +138,46 @@ impl Field {
         Field::Spin,
         Field::TemperatureAloft,
         Field::Moisture,
+        Field::Spread(Spread::Temperature),
+        Field::Spread(Spread::DewPoint),
+        Field::Spread(Spread::Wind),
+        Field::Spread(Spread::Gusts),
+        Field::Spread(Spread::Pressure),
+        Field::Spread(Spread::Cape),
+        Field::Spread(Spread::JetStream),
+        Field::Spread(Spread::TemperatureAloft),
+        Field::Spread(Spread::Moisture),
+        Field::Chance(Chance::Rain10Mm),
+        Field::Chance(Chance::RainHalfInch),
+        Field::Chance(Chance::RainInch),
+        Field::Chance(Chance::RainTwoInches),
+        Field::Chance(Chance::SnowInch),
+        Field::Chance(Chance::SnowThreeInches),
+        Field::Chance(Chance::Freezing),
+        Field::Chance(Chance::Gusts15),
+        Field::Chance(Chance::Gusts25),
     ];
+
+    /// Which of the three ways to look at many forecasts it is. A single forecast has only the first.
+    pub fn view(self) -> View {
+        match self {
+            Field::Spread(_) => View::Disagreement,
+            Field::Chance(_) => View::Chance,
+            _ => View::Average,
+        }
+    }
+
+    /// The nearest thing to it that a single forecast can have.
+    pub fn plain(self) -> Self {
+        match self {
+            Field::Spread(spread) => spread.of(),
+            Field::Chance(Chance::SnowInch | Chance::SnowThreeInches) => Field::Snowfall,
+            Field::Chance(Chance::Freezing) => Field::Temperature,
+            Field::Chance(Chance::Gusts15 | Chance::Gusts25) => Field::Gusts,
+            Field::Chance(_) => Field::Precipitation,
+            plain => plain,
+        }
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -154,6 +198,8 @@ impl Field {
             Field::Spin => "Spin aloft",
             Field::TemperatureAloft => "Temperature aloft",
             Field::Moisture => "Moisture overhead",
+            Field::Spread(spread) => spread.name(),
+            Field::Chance(chance) => chance.name(),
         }
     }
 
@@ -176,6 +222,8 @@ impl Field {
             Field::Cape | Field::Helicity => Group::Storms,
             Field::JetStream | Field::Spin | Field::TemperatureAloft | Field::Moisture => Group::UpperAir,
             Field::Smoke | Field::SmokeOverhead => Group::Smoke,
+            Field::Spread(spread) => spread.of().group(),
+            Field::Chance(chance) => chance.group(),
         }
     }
 
@@ -200,6 +248,8 @@ impl Field {
             Field::Spin => "Relative vorticity, 500 mb",
             Field::TemperatureAloft => "850 mb, a mile up",
             Field::Moisture => "Precipitable water",
+            Field::Spread(_) => "How far they disagree",
+            Field::Chance(chance) => chance.about(),
         }
     }
 
@@ -209,6 +259,7 @@ impl Field {
             Field::JetStream => Some(250.0),
             Field::Spin => Some(500.0),
             Field::TemperatureAloft => Some(850.0),
+            Field::Spread(spread) => spread.of().level_mb(),
             _ => None,
         }
     }
@@ -250,6 +301,8 @@ impl Field {
             // Beside a large fire there can be a thousand times what's unhealthy.
             Field::Smoke => (0.0, 20_000.0, Some(5.0)),
             Field::SmokeOverhead => (0.0, 20_000.0, Some(10.0)),
+            Field::Spread(spread) => (0.0, spread.steps()[7] * 10.0, Some(spread.steps()[0] * 2.0)),
+            Field::Chance(_) => (0.0, 100.0, None),
         };
         Scale { least, most, knee }
     }
@@ -300,8 +353,8 @@ impl Field {
     /// of colour blindness too.
     fn stops(self) -> &'static [Stop] {
         match self {
-            // The radar's own, rain's depths and snow's are elsewhere.
-            Field::Radar | Field::Rate | Field::Precipitation | Field::Snowfall => &[],
+            // The radar's own, rain's depths and snow's are elsewhere, as are those of many forecasts.
+            Field::Radar | Field::Rate | Field::Precipitation | Field::Snowfall | Field::Spread(_) | Field::Chance(_) => &[],
             // The palest blue meets a dark teal at freezing. Lightness runs up to it, up again to mild and down through heat,
             // so that a couple of degrees show anywhere, and without telling red from green.
             Field::Temperature | Field::TemperatureAloft => &[
@@ -482,6 +535,8 @@ impl Field {
             Field::Radar => &[10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0],
             // From the least that isn't dry, and then at round hundredths of an inch.
             Field::Rate => &[DRY_RATE, 0.254, 0.635, 1.27, 2.54, 5.08, 12.7, 25.4],
+            Field::Spread(spread) => spread.steps(),
+            Field::Chance(_) => &ensemble::CHANCES,
             _ => &[],
         }
     }
@@ -508,6 +563,8 @@ impl Field {
             (Field::Rate, _) => blend(RAIN_RATE, value),
             (Field::Precipitation, _) => band(&BANDS, value),
             (Field::Snowfall, _) => band(&SNOW_BANDS, value),
+            (Field::Spread(spread), _) => ensemble::stepped(spread.steps(), &ensemble::APART, value),
+            (Field::Chance(_), _) => ensemble::stepped(&ensemble::CHANCES, &ensemble::LIKELY, value),
             _ => blend(self.stops(), value),
         }
     }
@@ -538,6 +595,8 @@ impl Field {
             Field::Helicity => (0.0, 300.0),
             Field::Smoke => (0.0, 500.0),
             Field::SmokeOverhead => (0.0, 2000.0),
+            Field::Spread(spread) => (0.0, spread.steps()[7] * 1.4),
+            Field::Chance(_) => (0.0, 100.0),
         })
     }
 
@@ -573,6 +632,8 @@ impl Field {
             // Where EPA's steps begin, to the nearest one.
             Field::Smoke => return whole(&[9.0, 35.0, 55.0, 125.0, 225.0]),
             Field::SmokeOverhead => return whole(&[10.0, 50.0, 200.0, 500.0, 1000.0]),
+            Field::Spread(spread) => return spread.ticks(units),
+            Field::Chance(_) => return whole(&[10.0, 30.0, 50.0, 70.0, 90.0]),
             // To the half inch.
             Field::Moisture if !units.is_metric() => return (1..=5).map(|half| ((half as f64 * MM_PER_INCH / 2.0) as f32, (half as f64 / 2.0).to_string())).collect(),
             _ => {}
@@ -607,6 +668,8 @@ impl Field {
             Field::Helicity => format!("{value:.0} m\u{b2}/s\u{b2}"),
             Field::Smoke => format!("{} \u{b5}g/m\u{b3}", smoke_number(value)),
             Field::SmokeOverhead => format!("{} mg/m\u{b2}", smoke_number(value)),
+            Field::Spread(spread) => spread.format(value as f32, units),
+            Field::Chance(_) => ensemble::percent(value as f32),
         }
     }
 }
@@ -805,7 +868,7 @@ mod tests {
 
     #[test]
     fn a_step_is_one_colour_with_a_crisp_edge_and_nothing_shows_below_the_first() {
-        for field in [Field::Radar, Field::Rate] {
+        for field in [Field::Radar, Field::Rate, Field::Spread(Spread::Gusts), Field::Chance(Chance::RainInch)] {
             let (steps, table) = (field.steps(), field.table());
             // As the shader finds it, from the code a cell has.
             let shown = |value: f32, kind: Kind| {
@@ -955,6 +1018,62 @@ mod tests {
             for (with, against) in [(-6.0, 6.0), (-10.0, 10.0), (-20.0, 15.0), (-20.0, 28.0), (-40.0, 37.0)] {
                 let apart = look_apart(Field::Spin, with, against, cones);
                 assert!(apart > 0.1, "{with} and {against}: {apart:.3}");
+            }
+        }
+    }
+
+    /// The middle of each step of a spread or a chance.
+    fn middles(field: Field) -> Vec<f32> {
+        field.steps().iter().map(|step| field.color(*step, None)).zip(field.steps()).map(|(_, step)| *step * 1.001).collect()
+    }
+
+    #[test]
+    fn steps_of_spread_and_chance_differ_whatever_colours_the_eye_can_tell_apart() {
+        for field in Field::ALL.into_iter().filter(|field| field.view() != View::Average) {
+            for (eye, cones) in EYES.iter().enumerate() {
+                for pair in middles(field).windows(2) {
+                    let apart = look_apart(field, pair[0], pair[1], cones);
+                    assert!(apart > 0.05, "{field:?} at {pair:?} for eye {eye}: {apart:.3}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn little_spread_and_a_slim_chance_let_the_map_through() {
+        for field in Field::ALL.into_iter().filter(|field| field.view() != View::Average) {
+            let first = field.steps()[0];
+            assert_eq!([0.0, first * 0.98].map(|value| field.color(value, None)[3]), [0, 0], "{field:?}");
+            assert!(field.color(first * 1.01, None)[3] > 100);
+            // None of it is still a value, unlike a place the model leaves out.
+            assert!(field.read(field.code(0.0, None)).is_some_and(|read| read.0 == 0.0));
+        }
+        assert_eq!(Field::Chance(Chance::Freezing).steps()[0], 5.0);
+    }
+
+    #[test]
+    fn spreads_and_chances_never_pass_for_radar_or_for_each_other_or_for_what_they_are_of() {
+        let apart = |a: [u8; 4], b: [u8; 4]| a[..3].iter().zip(&b[..3]).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>();
+        let (spread, chance) = (Field::Spread(Spread::Temperature), Field::Chance(Chance::RainInch));
+        for field in [spread, chance] {
+            for value in middles(field) {
+                let color = field.color(value, None);
+                // The radar's echoes, from the weakest that isn't see-through.
+                let nearest = (18..75).map(|dbz| apart(color, Product::Reflectivity.color(dbz as f32))).min().unwrap();
+                assert!(nearest > 38, "{field:?} {value} is {nearest} from an echo");
+            }
+        }
+        for a in middles(spread) {
+            for b in middles(chance) {
+                assert!(apart(spread.color(a, None), chance.color(b, None)) > 45, "{a} and {b}");
+            }
+        }
+        for field in Field::ALL {
+            let Field::Spread(spread) = field else { continue };
+            let of = spread.of();
+            for value in middles(field) {
+                let nearest = (0..=200).map(|i| of.color(of.on_legend(i as f32 / 200.0), None)).filter(|color| color[3] > 100).map(|color| apart(field.color(value, None), color)).min().unwrap();
+                assert!(nearest > 12, "{field:?} {value} is {nearest} from {of:?}'s own");
             }
         }
     }

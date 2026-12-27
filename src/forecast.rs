@@ -33,6 +33,9 @@
 //!   Temperature there comes with the wind, as a [`Part::Value`] with a [`Part::East`] and a [`Part::North`]. Spin comes with a
 //!   [`Part::Height`], which its lines follow. It's relative vorticity in every model: a [`Part::Value`] if that's what the model
 //!   has, a [`Part::AbsoluteSpin`] if the earth's own turning is in it, or the wind, from which `spin.rs` works it out.
+//! - **Many forecasts together** ([`Model::members`]) are a model of their own. Its ordinary fields are averages, and
+//!   [`Field::Spread`] and [`Field::Chance`] are what else it has. Every message has to say that it's what the field means, or
+//!   [`ensemble::Counted`] refuses it. Use a wind's average speed as a [`Part::Bare`] where there is one.
 //! - **Look at it** with `--scene forecast-live`, and scenes like it in `ui.rs`, which wait for a model's own files. Set its
 //!   numbers against another decoder's too, such as `eccodes`.
 //! - **Finer files** beside the rest are the same run with [`Run::fine`] set. Say when they're usually out in
@@ -48,8 +51,11 @@
 mod aec;
 mod downloads;
 mod ecmwf;
+pub mod ensemble;
+mod euro_ensemble;
 pub mod feed;
 pub mod field;
+mod gefs;
 mod gfs;
 pub mod grib;
 pub mod grid;
@@ -58,6 +64,7 @@ pub mod isobars;
 mod nbm;
 mod noaa;
 pub mod picture;
+mod refs;
 mod rrfs;
 pub mod runs;
 mod spin;
@@ -117,8 +124,8 @@ impl std::fmt::Display for Lead {
     }
 }
 
-/// Every model, in the order they're offered.
-pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs];
+/// Every model, in the order they're offered: single forecasts, and then many together.
+pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs, &gefs::Gefs, &euro_ensemble::EuroEnsemble, &refs::Refs];
 
 /// One run of a model, known by when it starts and which of its files are meant. Later ones come after earlier ones, and finer
 /// after coarser, so the greatest is the best.
@@ -181,6 +188,12 @@ pub trait Model: Sync {
     /// The same for one run's files.
     fn run_km(&self, _: Run) -> f64 {
         self.cell_km()
+    }
+
+    /// How many forecasts it puts together, if it's an ensemble. All it has are averages and what [`ensemble`] adds, never one
+    /// forecast alone.
+    fn members(&self) -> Option<u8> {
+        None
     }
 
     /// The words its licence needs on show.
@@ -248,6 +261,11 @@ pub trait Model: Sync {
 
     /// The hour a listed file shows is ready to read.
     fn listed(&self, run: Run, key: &str) -> Option<u16>;
+
+    /// The same for a file with many hours.
+    fn listed_hours(&self, run: Run, key: &str) -> Vec<u16> {
+        self.listed(run, key).into_iter().collect()
+    }
 
     /// The hour before which a listed file shows that the quarters are ready to read.
     fn listed_quarters(&self, _: Run, _key: &str) -> Option<u16> {
@@ -323,6 +341,8 @@ pub struct Piece {
 #[derive(Clone, Copy, Debug)]
 pub enum Part {
     Value(fn(f32) -> f32),
+    /// A value without the arrows its field has from a single forecast. An average of many winds' speeds goes with no direction.
+    Bare(fn(f32) -> f32),
     /// The wind toward the east or north, in m/s.
     East,
     North,

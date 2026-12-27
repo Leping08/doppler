@@ -13,6 +13,7 @@ use rune::AppHandle;
 
 use super::downloads::{Contents, Downloads, Files, Read, Totals, starts_at};
 use super::field::Field;
+use super::ensemble::Counted;
 use super::picture::{Picture, assemble_since};
 use super::runs::Fault;
 use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
@@ -306,7 +307,7 @@ pub fn leads(model: &dyn Model, run: Run, key: &str) -> Vec<Lead> {
     // HRRR has quarters for the start itself, and a name could hold any number.
     let is_known = |hour: &u16| model.hours(run).contains(hour);
     let quarters = model.listed_quarters(run, key).filter(is_known).into_iter().flat_map(Lead::quarters_before);
-    model.listed(run, key).filter(is_known).map(Lead::hours).into_iter().chain(quarters).collect()
+    model.listed_hours(run, key).into_iter().filter(is_known).map(Lead::hours).chain(quarters).collect()
 }
 
 /// Whether the run after this one should have been out for a while.
@@ -567,8 +568,11 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
             if !wanted() {
                 return Ok(None);
             }
-            let unpacked = |read: Read| read.into_iter().map(|(part, data)| Ok((part, data.read()?)));
-            assemble_since(field, run, [since, lead], unpacked(pieces), before.map(unpacked)).map(Some)
+            // What's taken away from a total has to be of as many forecasts as the rest, so both are looked at.
+            let forecasts = Counted::new(model, field);
+            let unpacked = |read: Read| read.into_iter().map(|(part, data)| forecasts.check((part, data.read()?)));
+            let picture = assemble_since(field, run, [since, lead], unpacked(pieces), before.map(unpacked))?;
+            Ok(Some(forecasts.sign(picture)))
         };
         // The next try reads damaged ones again.
         picture().inspect_err(|_| shared.downloads.clear())
@@ -797,13 +801,15 @@ mod tests {
     }
 
     /// Fetches totals as the app does, a few hours in a row so that each is carried on from the last, and writes them out to set
-    /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`. They're
-    /// from the finer files if `FINE` is set, from the run `RUNS_BACK` before the newest, and count from `SINCE` hours after its start. Where the wind blows from, and what lines follow, go in files beside them.
+    /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`. A field of
+    /// `all` is every one the model has. They're from the finer files if `FINE` is set, from the run `RUNS_BACK` before the newest,
+    /// and count from `SINCE` hours after its start. Where the wind blows from, and what lines follow, go in files beside them.
     #[test]
     #[ignore = "asks the models' servers"]
     fn feed_answers() {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
-        let (id, field) = (model(&var("MODEL")), serde_json::from_value::<Field>(var("FIELD").into()).unwrap());
+        let (id, named) = (model(&var("MODEL")), var("FIELD"));
+        let fields: Vec<Field> = MODELS[id].fields().iter().copied().filter(|field| named == "all" || serde_json::to_value(field).unwrap() == named.as_str()).collect();
         let wanted: Vec<Lead> = var("HOURS").split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let (client, shared, model) = (Client::patient_unnamed(), Shared::default(), MODELS[id]);
         let out = |run: &Run| {
@@ -814,12 +820,12 @@ mod tests {
         let number = |name: &str| std::env::var(name).map_or(0, |number| number.parse::<u16>().unwrap());
         let since = Lead::hours(number("SINCE"));
         let run = started(model, now_ms()).take(24).map(|run| Run { fine, ..run }).filter(out).nth(number("RUNS_BACK") as usize).expect("a run with these hours");
-        for lead in wanted {
+        for (field, lead) in fields.iter().flat_map(|field| wanted.iter().map(|lead| (*field, *lead))).filter(|(field, lead)| model.has(run, *lead, *field)) {
             let frame = Frame { model: id, field, run, lead, since };
             shared.plan().wanted = vec![frame];
             let start = Instant::now();
             let picture = fetch(&client, &shared, &frame).unwrap().unwrap();
-            println!("{} {} {field:?} {since} to {lead} in {:.1?}", model.id(), run.stamp("%Y%m%d%H"), start.elapsed());
+            println!("{} {} {field:?} {since} to {lead} of {:?} in {:.1?}", model.id(), run.stamp("%Y%m%d%H"), picture.members, start.elapsed());
             let value = |code: &u16| [field.read(*code).map_or(f32::NAN, |read| read.0), 0.0];
             let write = |what: &str, values: Vec<f32>| {
                 let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
