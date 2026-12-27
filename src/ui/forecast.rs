@@ -362,7 +362,8 @@ fn snow_band(mm: f32) -> Option<usize> {
 fn notes(s: &State, now: &Zoned) -> El {
     let (t, field, split) = (s.theme, s.forecast.field(), s.forecast.is_split());
     let place = col().key("forecast-notes").grow(1.0).shrink().min_w(0.0).justify_center();
-    let words = if split { String::new() } else { particulars(s, Side::Left, now).join(". ") };
+    let words: Vec<String> = if split { Vec::new() } else { purpose(field).map(str::to_owned).into_iter().chain(particulars(s, Side::Left, now)).collect() };
+    let words = words.join(". ");
     if field.has_kinds() {
         let kinds = Falls::ALL.map(|kind| {
             // A colour from the middle of each.
@@ -376,6 +377,17 @@ fn notes(s: &State, now: &Zoned) -> El {
         return if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).w_full().truncate()) };
     }
     if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).wrap().w_full()) }
+}
+
+/// What a field that's higher up has to do with the weather down here, whichever model it's from.
+fn purpose(field: Field) -> Option<&'static str> {
+    match field {
+        Field::JetStream => Some("It steers storms, which form near its fastest parts"),
+        Field::Spin => Some("Yellow to purple gives storms their push"),
+        Field::TemperatureAloft => Some("Warm and cold air on the move. Dark line is freezing"),
+        Field::Moisture => Some("All the vapor in the sky, as a depth of rain"),
+        _ => None,
+    }
 }
 
 /// Why the halves show another field than the one chosen.
@@ -394,10 +406,6 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
         Field::Rate => Some(averaged(s, side, from, now)),
         Field::Smoke => Some(smoke_words(s, side)),
         Field::SmokeOverhead => Some("The air at the ground can still be clear".to_owned()),
-        Field::JetStream => Some("Storms form near its fastest parts, and it carries them along".to_owned()),
-        Field::Spin => Some("Yellow to purple (relative vorticity) gives storms their push. Heights in decametres".to_owned()),
-        Field::TemperatureAloft => Some("Warm and cold air on the move, clear of the day\u{2019}s heating. The dark line is freezing".to_owned()),
-        Field::Moisture => Some("How deep the water would be if all the vapor in the sky fell".to_owned()),
         _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.ms, now).strftime("%a"), hour_of(&at(from.run.ms, now)))),
         _ => None,
     });
@@ -928,7 +936,8 @@ mod tests {
         let mut s = State::new();
         for field in [Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture] {
             scene_run(&mut s, field, model("gfs"), 2);
-            assert!(!particulars(&s, Side::Left, &Zoned::now()).is_empty(), "{field:?}");
+            // Side by side, the bar says it once and not each half.
+            assert!(purpose(field).is_some() && particulars(&s, Side::Left, &Zoned::now()).is_empty(), "{field:?}");
         }
     }
 

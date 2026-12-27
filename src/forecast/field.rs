@@ -197,7 +197,7 @@ impl Field {
             Field::SmokeOverhead => "From here to the top of the sky",
             // What forecasters call them.
             Field::JetStream => "250 mb wind, 6 miles up",
-            Field::Spin => "500 mb height, vorticity",
+            Field::Spin => "Relative vorticity, 500 mb",
             Field::TemperatureAloft => "850 mb, a mile up",
             Field::Moisture => "Precipitable water",
         }
