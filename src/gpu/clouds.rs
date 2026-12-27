@@ -23,9 +23,10 @@ struct CloudView {
     origin: [f32; 2],
     /// How far apart the stripes are over dark ground, and how far along them the slot's centre is.
     stripes: [f32; 2],
-    /// How far along the way to the next picture it is, and nothing.
+    /// How far along the way to the next picture it is.
     share: f32,
-    spare: f32,
+    /// How solid the clouds are, up to 1.
+    solid: f32,
     ink: [f32; 4],
 }
 
@@ -164,6 +165,7 @@ impl Clouds {
             slot: base.slot,
             target_size: base.target_size,
             origin: [ORIGIN.lon() as f32, ((0.5 - ORIGIN.y) * std::f64::consts::TAU) as f32],
+            solid: scene.cloud_opacity,
             ink: opaque(scene.theme.paint().ink),
             ..CloudView::default()
         };

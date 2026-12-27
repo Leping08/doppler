@@ -1,7 +1,10 @@
 //! What the satellite clouds on show are, or why there are none, the key to their colours, the choice of picture, and
 //! the bar of the satellite's own view.
 
+use rune::{Drag, Phase};
+
 use super::*;
+use crate::layers::CLOUD_SOLIDITY;
 use crate::satellite::kind::Kind;
 use crate::satellite::{Dark, Origin, Status};
 
@@ -66,9 +69,10 @@ fn remarks(kind: Kind, partial: bool, dark: Dark, origin: Origin) -> impl Iterat
 pub fn dock(s: &State) -> El {
     const GAP: f32 = 10.0;
     const TIME_W: f32 = 148.0;
-    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - 2.0 * GAP;
+    const SOLIDITY_W: f32 = 206.0;
+    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - SOLIDITY_W - 3.0 * GAP;
     let time = row().w(TIME_W).justify_end().children(taken(s));
-    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(dock::scrubber(s, track)).child(time);
+    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(dock::scrubber(s, track)).child(time).child(solidity(s, true).w(SOLIDITY_W).pr(8.0));
     let kinds = Kind::ALL.into_iter().fold(segments(s.theme, "cloud-pictures", "Cloud picture"), |group, kind| group.child(choice(s, kind).px(8.0)));
     let (words, trouble) = about(s);
     let words = text(words).key("about-clouds").font(sized(SMALL)).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
@@ -111,6 +115,12 @@ pub fn meaning(kind: Kind) -> &'static str {
     }
 }
 
+/// The key's colour for a measurement. It thins as the clouds do, so that it still looks as they do on the map.
+pub fn shade(s: &State, value: f32) -> Color {
+    let [r, g, b, a] = s.layers.clouds.key_color(s.theme, value);
+    rgb([r, g, b]).alpha(a as f32 / 255.0 * s.layers.cloud_opacity())
+}
+
 /// The key on a surface of its own.
 pub fn key(s: &State) -> Option<El> {
     let place = row().key("satellite-key").label(meaning(s.layers.clouds)).h(KEY_H).px(13.0).items_center().child(scale(s)?);
@@ -128,8 +138,7 @@ pub fn scale(s: &State) -> Option<El> {
     }
     let mut bar = row().key("bar").absolute(0.0, 5.0).w(KEY_W).h(8.0).clip_rounded(4.0);
     for i in 0..STEPS {
-        let [r, g, b, a] = kind.key_color(t, from + (to - from) * (i as f32 + 0.5) / STEPS as f32);
-        bar = bar.child(el().w(KEY_W / STEPS as f32).h(8.0).fill(rgb([r, g, b]).alpha(a as f32 / 255.0)));
+        bar = bar.child(el().w(KEY_W / STEPS as f32).h(8.0).fill(shade(s, from + (to - from) * (i as f32 + 0.5) / STEPS as f32)));
     }
     let mut scale = el().w(KEY_W).h(KEY_H - 8.0).child(bar);
     for (at, mark) in kind.marks(s.units) {
@@ -151,7 +160,56 @@ pub fn kinds(s: &State) -> El {
         let some = Kind::ALL.into_iter().filter(|k| k.needs_sun() == by_day);
         group = group.child(some.fold(row().w_full(), |line, kind| line.child(choice(s, kind).grow(1.0).justify_center())));
     }
-    row().w_full().px(9.0).pb(6.0).child(group)
+    col().w_full().px(9.0).pb(6.0).gap(4.0).child(group).child(solidity(s, false).w_full().px(4.0))
+}
+
+/// How solid the clouds are, and what the ends of that mean. `named` says of what, where nothing beside it does.
+fn solidity(s: &State, named: bool) -> El {
+    let word = |word: &'static str| text(word).font(CONTROL).color(s.theme.soft());
+    let name = named.then(|| text("Clouds").font(CONTROL).color(s.theme.ink()));
+    row().key("solidity").gap(8.0).items_center().children(name).child(word("Clear")).child(slider(s, 24.0, 3.0, 11.0).grow(1.0)).child(word("Solid"))
+}
+
+/// What sets how solid the clouds are, for every kind of them: this tall, with a line and a knob on it.
+pub fn slider(s: &State, tall: f32, line: f32, knob: f32) -> El {
+    const STEP: f32 = 0.05;
+    let (t, share) = (s.theme, s.layers.cloud_share());
+    let part = |share: f32, shade: f32| el().grow(share).h(line).radius(line / 2.0).fill(t.tint(shade)).inert();
+    let grip = el().size(knob, knob).radius(knob / 2.0).fill(t.ink()).inert();
+    let (least, most) = (*CLOUD_SOLIDITY.start() as f64, *CLOUD_SOLIDITY.end() as f64);
+    row()
+        .key("cloud-solidity")
+        .role("slider")
+        .label("How solid the clouds are")
+        .range_value(s.layers.cloud_solidity as f64, least, most)
+        .h(tall)
+        .items_center()
+        .focusable(true)
+        .frame_motion(Anim::INSTANT)
+        .on_step(|s: &mut State, by, _| s.layers.set_cloud_share(s.layers.cloud_share() + by as f32 * STEP))
+        // A finger going up or down on it scrolls the list it's in.
+        .touch_drag_axis(true)
+        .on_drag(move |s: &mut State, d, tx| {
+            tx.instant();
+            drag(s, d, knob);
+        })
+        .child(part(share, 0.42))
+        .child(grip)
+        .child(part(1.0 - share, 0.14))
+}
+
+fn drag(s: &mut State, d: &mut Drag, knob: f32) {
+    if d.phase == Phase::Down {
+        d.data = s.layers.cloud_solidity as f32;
+    }
+    // Until a finger moves or lifts, it may be about to scroll.
+    let undecided = d.phase == Phase::Down && d.touch();
+    s.clouds_held = d.phase != Phase::Up && !undecided;
+    if d.escaped() {
+        s.layers.cloud_solidity = d.data as u8;
+    } else if !undecided && !d.cancelled() {
+        s.layers.set_cloud_share((d.x - knob / 2.0) / (d.w - knob));
+    }
 }
 
 pub fn choice(s: &State, kind: Kind) -> El {

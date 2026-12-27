@@ -71,6 +71,9 @@ impl Layer {
     }
 }
 
+/// How solid clouds can be, in percent, from the least. That still shows some, so that a map without any never comes from this.
+pub const CLOUD_SOLIDITY: std::ops::RangeInclusive<u8> = 20..=100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layers {
@@ -84,6 +87,8 @@ pub struct Layers {
     pub satellite: bool,
     /// The kind of picture, in both.
     pub clouds: Kind,
+    /// How much of the map they hide, for every kind, within [`CLOUD_SOLIDITY`].
+    pub cloud_solidity: u8,
     pub stations: bool,
     /// Wildfires burning now, and the ground they've burned.
     pub fires: bool,
@@ -103,7 +108,7 @@ pub struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { radar: true, warnings: true, cells: false, satellite: false, clouds: Kind::Infrared, stations: false, fires: false, hurricanes: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
+        Self { radar: true, warnings: true, cells: false, satellite: false, clouds: Kind::Infrared, cloud_solidity: *CLOUD_SOLIDITY.end(), stations: false, fires: false, hurricanes: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
     }
 }
 
@@ -126,6 +131,21 @@ impl Layers {
 
     fn has(mut self, layer: Layer) -> bool {
         *self.switch(layer)
+    }
+
+    pub fn cloud_opacity(&self) -> f32 {
+        self.cloud_solidity as f32 / 100.0
+    }
+
+    /// Where that is on its slider, from 0 to 1.
+    pub fn cloud_share(&self) -> f32 {
+        let (least, most) = (*CLOUD_SOLIDITY.start() as f32, *CLOUD_SOLIDITY.end() as f32);
+        (self.cloud_solidity as f32 - least) / (most - least)
+    }
+
+    pub fn set_cloud_share(&mut self, share: f32) {
+        let (least, most) = (*CLOUD_SOLIDITY.start() as f32, *CLOUD_SOLIDITY.end() as f32);
+        self.cloud_solidity = (least + share.clamp(0.0, 1.0) * (most - least)).round() as u8;
     }
 }
 

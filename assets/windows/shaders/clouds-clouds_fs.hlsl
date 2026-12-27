@@ -99,7 +99,7 @@ struct View {
     float2 origin;
     float2 stripes;
     float share;
-    float spare;
+    float solid;
     float4 ink;
 };
 View _ctor_View(float2 _a0, float _a1, float _a2, float4 _a3, float2 _a4, float2 _a5, float2 _a6, float _a7, float _a8, float4 _a9) {
@@ -112,7 +112,7 @@ View _ctor_View(float2 _a0, float _a1, float _a2, float4 _a3, float2 _a4, float2
     _r.origin = _a5;
     _r.stripes = _a6;
     _r.share = _a7;
-    _r.spare = _a8;
+    _r.solid = _a8;
     _r.ink = _a9;
     return _r;
 }
@@ -438,7 +438,7 @@ float4 painted(Here here, Found a, Found b, float day) {
     if ((c.a < 0.004)) {
         discard;
     }
-    return output(c);
+    return output(float4(c.rgb, (c.a * view.solid)));
 }
 
 float4 clouds_fs(float4 at : SV_Position) : SV_Target0 {

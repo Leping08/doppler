@@ -522,8 +522,8 @@
   {
     "shader": "clouds",
     "entry_point": "clouds_vs",
-    "made_from": "cb3049d2db8de7cfa79ff312d937f467e10ab390e2988ad1f95b82d94b13ea7a",
-    "dxbc": "clouds-clouds_vs-7b025a0d31127854.dxbc",
+    "made_from": "bf0ab21421c0e709d0010777e4c635107fc4966542b9818bc1a03cdcee787cd6",
+    "dxbc": "clouds-clouds_vs-78bf3af79553c11d.dxbc",
     "profile": "vs_5_1",
     "hlsl": "clouds-clouds_vs.hlsl",
     "registers": [
@@ -544,8 +544,8 @@
   {
     "shader": "clouds",
     "entry_point": "clouds_fs",
-    "made_from": "cb3049d2db8de7cfa79ff312d937f467e10ab390e2988ad1f95b82d94b13ea7a",
-    "dxbc": "clouds-clouds_fs-5bc7228b6afabae5.dxbc",
+    "made_from": "bf0ab21421c0e709d0010777e4c635107fc4966542b9818bc1a03cdcee787cd6",
+    "dxbc": "clouds-clouds_fs-762045315e2c902d.dxbc",
     "profile": "ps_5_1",
     "hlsl": "clouds-clouds_fs.hlsl",
     "registers": [
@@ -608,8 +608,8 @@
   {
     "shader": "clouds",
     "entry_point": "between_vs",
-    "made_from": "5d3ca884509fcb31984d45604bc01f9898415c372f5f2e1a9724e1e1ed5a154a",
-    "dxbc": "clouds-between_vs-05bcb9be6d1fc997.dxbc",
+    "made_from": "5e48bfa978f08290ceb7a2d177bd60a35f57f4eb54d22200ab15404d8f90b392",
+    "dxbc": "clouds-between_vs-45793288ffccdfb7.dxbc",
     "profile": "vs_5_1",
     "hlsl": "clouds-between_vs.hlsl",
     "registers": [
@@ -630,8 +630,8 @@
   {
     "shader": "clouds",
     "entry_point": "between_fs",
-    "made_from": "5d3ca884509fcb31984d45604bc01f9898415c372f5f2e1a9724e1e1ed5a154a",
-    "dxbc": "clouds-between_fs-0d59e74db6d32596.dxbc",
+    "made_from": "5e48bfa978f08290ceb7a2d177bd60a35f57f4eb54d22200ab15404d8f90b392",
+    "dxbc": "clouds-between_fs-a8823a28c9d62a65.dxbc",
     "profile": "ps_5_1",
     "hlsl": "clouds-between_fs.hlsl",
     "registers": [

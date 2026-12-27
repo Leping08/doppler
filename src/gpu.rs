@@ -836,6 +836,7 @@ struct Scene<'a> {
     hurricane: Option<&'a str>,
     sweep: Option<&'a Arc<Sweep>>,
     clouds: Option<Shown<'a>>,
+    cloud_opacity: f32,
     grid: Option<&'a Arc<Grid>>,
     grid_opacity: f32,
     /// Rainfall, which takes the radar's place.
@@ -928,6 +929,7 @@ impl Compositor<State> for Map {
                 fire: state.fires.selected.as_deref(),
                 hurricane: state.hurricanes.selected.as_deref(),
                 clouds: state.shown_clouds(),
+                cloud_opacity: state.layers.cloud_opacity(),
                 sweep: state.sweep_in(side).filter(|_| !hidden),
                 grid: grid.as_ref(),
                 grid_opacity: fade,

@@ -160,6 +160,8 @@ pub struct State {
     pub open: Option<Open>,
     /// The layer whose own choices show under it in the layers menu.
     pub options_of: Option<Layer>,
+    /// How solid the clouds are is being set, which a phone puts the rest of its sheet out of the way for.
+    pub clouds_held: bool,
     pub measure: Option<Measure>,
     pub rotation: Option<Meter>,
     pub section: Option<section::Section>,
@@ -267,6 +269,7 @@ impl State {
             // Nothing is being watched then, which the panel says.
             open: places_unreadable.then_some(Open::Places),
             options_of: None,
+            clouds_held: false,
             measure: None,
             rotation: None,
             section: None,

@@ -706,6 +706,128 @@ mod tests {
         found.iter().find(|(k, _)| k == key).unwrap_or_else(|| panic!("no {key}")).1
     }
 
+    /// A spot so far along what sets how solid the clouds are.
+    fn along(rt: &rune::Runtime<State>, share: f32) -> [f32; 2] {
+        let found: Vec<_> = rt.elements().into_iter().filter_map(|e| Some((e.key?.to_string(), e.rect))).collect();
+        let [x, y, w, h] = bounds(&found, "cloud-solidity");
+        [x + w * share, y + h / 2.0]
+    }
+
+    #[test]
+    fn clouds_thin_as_the_mouse_drags_and_stay_the_same_picture() {
+        for under_radar in [false, true] {
+            let (mut rt, _) = placed([1280.0, 820.0], move |s| {
+                crate::satellite::example(s);
+                if under_radar { (s.open, s.options_of) = (Some(Open::Layers), Some(crate::layers::Layer::Satellite)) } else { s.show_satellite() }
+            });
+            let picture = std::sync::Arc::as_ptr(rt.state.shown_clouds().unwrap().picture);
+            assert_eq!(rt.state.layers.cloud_solidity, 100);
+            let [[x, y], [middle, _], [left, _]] = [1.0, 0.5, 0.0].map(|share| along(&rt, share));
+            rt.pointer_move(x - 2.0, y);
+            rt.pointer_down(x - 2.0, y);
+            assert_eq!(rt.state.layers.cloud_solidity, 100);
+            for (to, solidity) in [(middle, 60), (left - 300.0, 20)] {
+                rt.pointer_move(to, y);
+                rt.frame(0.2);
+                assert_eq!(rt.state.layers.cloud_solidity, solidity, "while it's still held");
+            }
+            rt.pointer_up(left - 300.0, y);
+            rt.frame(0.3);
+            assert!(!rt.state.clouds_held);
+            assert_eq!(std::sync::Arc::as_ptr(rt.state.shown_clouds().unwrap().picture), picture);
+        }
+    }
+
+    /// The phone's layout for as long as a test runs, whether or not it passes.
+    struct Phone;
+
+    impl Drop for Phone {
+        fn drop(&mut self) {
+            phone::PRETEND.set(false);
+        }
+    }
+
+    #[test]
+    fn a_finger_sets_how_solid_the_clouds_are_and_the_sheet_gives_way_only_meanwhile() {
+        use rune::TouchPhase::{Ended, Moved, Started};
+        phone::PRETEND.set(true);
+        let _phone = Phone;
+        let shown = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity;
+        for (size, menu) in [([411.0, 918.0], Open::Fields), ([411.0, 918.0], Open::Layers), ([918.0, 411.0], Open::Fields), ([360.0, 780.0], Open::Layers)] {
+            let opened = || {
+                let set = move |s: &mut State| {
+                    crate::satellite::example(s);
+                    if menu == Open::Fields {
+                        s.show_satellite();
+                    }
+                    s.open = Some(menu);
+                };
+                placed(size, set).0
+            };
+            // On its way up the list.
+            let mut rt = opened();
+            let [x, y] = along(&rt, 0.3);
+            rt.touch(1, Started, x, y, 1.0);
+            for (i, down) in [2.0, 5.0, 9.0, 16.0, 40.0].into_iter().enumerate() {
+                let now = 1.01 + i as f64 / 60.0;
+                rt.touch(1, Moved, x + down / 20.0, y - down, now);
+                rt.frame(now);
+            }
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (100, false), "a finger that scrolls changes nothing");
+            rt.touch(1, Ended, x + 2.0, y - 40.0, 1.1);
+            rt.frame(1.1);
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (100, false));
+
+            let mut rt = opened();
+            let ([x, y], [to, _]) = (along(&rt, 0.9), along(&rt, 0.5));
+            rt.touch(3, Started, x, y, 3.0);
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (100, false));
+            rt.touch(3, Moved, to, y + 3.0, 3.1);
+            rt.frame(3.1);
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (60, true), "{size:?}");
+            assert_eq!(along(&rt, 0.5), [to, y], "it stays under the finger");
+            assert_eq!((shown(&rt, "close"), shown(&rt, "cloud-solidity")), (0.0, 1.0));
+            rt.touch(3, Ended, to, y, 3.2);
+            rt.frame(3.2);
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held, rt.state.open), (60, false, Some(menu)));
+            assert_eq!(shown(&rt, "close"), 1.0);
+            rt.update(|s, _| s.layers.cloud_solidity = 100);
+            rt.frame(3.4);
+            // A second finger, to pinch the map that now shows, ends the drag but not what it set.
+            rt.touch(5, Started, x, y, 3.5);
+            rt.touch(5, Moved, to, y, 3.6);
+            rt.frame(3.6);
+            let [there, up] = if size[0] > size[1] { [200.0, 230.0] } else { [120.0, 6.0] };
+            rt.touch(6, Started, there, up, 3.7);
+            rt.touch(6, Moved, there + 30.0, up + 4.0, 3.75);
+            rt.frame(3.75);
+            rt.touch(6, Ended, there + 30.0, up + 4.0, 3.8);
+            rt.touch(5, Ended, to, y, 3.8);
+            rt.frame(3.8);
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (60, false), "{size:?}");
+            // Something else can put the sheet away meanwhile.
+            rt.touch(4, Started, to, y, 4.0);
+            rt.touch(4, Moved, x, y, 4.1);
+            rt.frame(4.1);
+            assert!(rt.state.clouds_held, "{size:?}");
+            rt.update(|s, _| s.open = None);
+            (0..3).for_each(|i| {
+                rt.frame(4.2 + i as f64 / 60.0);
+            });
+            assert!(!rt.state.clouds_held, "the next sheet would be out of sight");
+        }
+    }
+
+    #[test]
+    fn the_scale_thins_as_the_clouds_do() {
+        let mut s = State::new();
+        let whole = satellite::shade(&s, -40.0);
+        s.layers.set_cloud_share(0.0);
+        let thin = satellite::shade(&s, -40.0);
+        assert!((thin.a - whole.a * s.layers.cloud_opacity()).abs() < 1e-6 && thin.a > 0.0);
+        assert_eq!((thin.r, thin.g, thin.b), (whole.r, whole.g, whole.b));
+    }
+
     /// Every kind that stands out, and a windy day's others.
     fn many_warnings(s: &mut State) {
         scenes::watches(s);
@@ -789,8 +911,9 @@ mod tests {
                 [x, y, x + w, y + h]
             };
             let (bar, track, time, kinds, about) = (edges("dock-surface"), edges("scrubber"), edges("time"), edges("cloud-pictures"), edges("about-clouds"));
-            assert!(track[2] <= time[0] && kinds[2] <= about[0], "{kind:?}: {track:?} {time:?} {kinds:?} {about:?}");
-            assert!((bar[2] - time[2] - DOCK_PAD).abs() < 1.0 && (time[2] - about[2] - 8.0).abs() < 1.0, "{kind:?}: {bar:?} {time:?} {about:?}");
+            let solidity = edges("solidity");
+            assert!(track[2] <= time[0] && time[2] <= solidity[0] && kinds[2] <= about[0], "{kind:?}: {track:?} {time:?} {solidity:?} {kinds:?} {about:?}");
+            assert!((bar[2] - solidity[2] - DOCK_PAD).abs() < 1.0 && (solidity[2] - about[2] - 8.0).abs() < 1.0, "{kind:?}: {bar:?} {solidity:?} {about:?}");
             assert!(time[0] - track[2] < 40.0, "{kind:?}: nothing's left empty before the time either");
             assert!(about[3] <= bar[3], "{kind:?}: {about:?}");
         }
