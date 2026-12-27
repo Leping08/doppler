@@ -3,8 +3,10 @@
 use super::*;
 use crate::panel;
 
-pub fn button(s: &State) -> El {
-    let t = s.theme;
+/// `None` when there's nothing to say, unless it's wanted to put the list away.
+pub fn button(s: &State) -> Option<El> {
+    let (t, listed) = (s.theme, s.listed());
+    let (counts, words) = panel::button(&listed, s.forecast.on).or_else(|| s.list_open.then(|| (Vec::new(), "Warnings".to_owned())))?;
     let mut button = row()
         .key("warnings")
         .role("button")
@@ -17,14 +19,13 @@ pub fn button(s: &State) -> El {
         .focusable(true)
         .on_press(|s: &mut State| s.list_open = !s.list_open);
     let doubtful = !s.warnings.is_whole() && !s.warnings.is_loading();
-    let (counts, words) = panel::button(&s.warnings, s.forecast.on);
     for (kind, count) in counts {
         button = button.child(row().gap(5.0).items_center().child(mark(t, kind)).child(text(count.to_string()).font(STRONG).color(t.ink())));
     }
     if !words.is_empty() {
         button = button.child(text(words).font(BODY).color(if doubtful { t.amber() } else { t.soft() }));
     }
-    glass(t, button.label(panel::button_spoken(&s.warnings, s.forecast.on))).radius(17.0)
+    Some(glass(t, button.label(panel::button_spoken(&listed, s.forecast.on))).radius(17.0))
 }
 
 /// A dot for a warning, and a ring for a watch. `None` stands for every other kind at once, so its dot has no kind's colour.
@@ -34,28 +35,27 @@ pub fn mark(t: Theme, kind: Option<Kind>) -> El {
 }
 
 pub fn panel(s: &State) -> El {
-    let t = s.theme;
+    let (t, listed) = (s.theme, s.listed());
     let mut list = col().key("list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
     let say = |note: String, color: Color| text(note).font(BODY).color(color).wrap().w_full().padding(11.0);
-    if let Some((note, doubtful)) = panel::trust_note(&s.warnings, &jiff::Zoned::now()) {
+    if let Some((note, doubtful)) = panel::trust_note(&listed, &jiff::Zoned::now()) {
         list = list.child(say(note, if doubtful { t.amber() } else { t.soft() }));
     }
     if s.forecast.on {
         list = list.child(say("This list is as of now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
     }
     let watched = s.watched();
-    let parts = panel::sections(&s.warnings.list, &watched);
+    let parts = panel::sections(listed.alerts.iter().copied(), &watched);
     let is_open = |w: &Warning| Some(&w.key) == s.selected.as_ref();
-    let unchecked = panel::unchecked_note(&s.warnings.list, &watched);
-    let personal = !parts.yours.is_empty() || unchecked.is_some();
+    let personal = !parts.yours.is_empty() || listed.unchecked.is_some();
     if personal {
         list = list.child(heading(t, "Your places"));
     }
     for yours in &parts.yours {
         list = list.child(warning_row(s, yours.warning, Some(yours), is_open(yours.warning)));
     }
-    if let Some(note) = unchecked {
-        list = list.child(say(note, t.amber()));
+    if let Some(note) = &listed.unchecked {
+        list = list.child(say(note.clone(), t.amber()));
     }
     if personal && !parts.urgent.is_empty() {
         list = list.child(heading(t, "Elsewhere"));
@@ -85,6 +85,7 @@ pub fn panel(s: &State) -> El {
             }
         }
     }
+    list = list.children(panel::left_out_note(&listed, !watched.is_empty()).map(|note| say(note, t.soft())));
     let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
@@ -199,6 +200,15 @@ pub fn map_note(s: &State, w: &Warning) -> Option<&'static str> {
     } else {
         s.is_drawn_as_coast(&w.event).then_some("The map marks this along the coast, with the hurricane\u{2019}s track")
     }
+}
+
+/// The same with the other warnings turned off, none at a saved place, and of the kinds that stand out only these.
+pub fn others_off(s: &mut State, stays: impl Fn(Kind) -> bool) {
+    scene(s);
+    s.places.clear();
+    let left = s.warnings.list.iter().filter(|w| w.kind.is_other() || stays(w.kind)).cloned().collect();
+    s.warnings.stage(left);
+    s.layers.warnings = false;
 }
 
 /// Made-up warnings of many kinds at once around the Chesapeake Bay, with three saved places among them.

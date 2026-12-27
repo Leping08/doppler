@@ -552,7 +552,7 @@ impl State {
     pub fn show_elsewhere(&mut self, open: bool) {
         self.elsewhere_open = open;
         let watched = self.watched();
-        if !open && panel::sections(&self.warnings.list, &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
+        if !open && panel::sections(self.warnings.list.iter(), &watched).watches.iter().any(|w| Some(&w.key) == self.selected.as_ref()) {
             self.selected = None;
         }
     }
@@ -1287,14 +1287,13 @@ mod tests {
     }
 
     #[test]
-    fn taking_the_other_warnings_off_the_map_leaves_them_in_the_list() {
+    fn turning_the_other_warnings_off_takes_them_off_the_map_but_not_from_what_is_watched() {
         let mut s = State::new();
         s.warnings.stage(parse(WARNINGS).unwrap());
         assert!(s.warnings.list.iter().all(|w| s.is_on_map(w)));
-        let counts = panel::button(&s.warnings, false);
         s.layers.warnings = false;
         assert!(!s.warnings.list.iter().any(|w| s.is_on_map(w)));
-        assert_eq!((s.warnings.list.len(), panel::button(&s.warnings, false)), (14, counts));
+        assert_eq!(s.warnings.list.len(), 14);
         s.select("KLWX.WS.W.0004");
         assert!(s.chosen_other().is_some(), "the one being read shows where it is");
     }

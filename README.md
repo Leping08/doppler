@@ -84,7 +84,7 @@ On a computer keys do the same things, and on a Mac the menu bar lists them. On 
 | G | Next map: dark, white, or satellite photos with roads and names on them |
 | Click a dot or the radar's name, or press ⌘K | Change radar |
 | Click a warning | Read it, see the storm's path, and when it comes near your places. Click again to close it |
-| Choose *Winter, wind and other warnings* in *Layers* | Take every warning but the tornado, severe thunderstorm and flash flood ones off the map, or put them back. They stay in the list, and still notify you |
+| Choose *Winter, wind and other warnings* in *Layers* | Take every warning but the tornado, severe thunderstorm and flash flood ones off the map, or put them back. Off, they also leave the count at the top right and the list, except at your places, and those there still notify you |
 | Click *Satellite* | See clouds without the radar. Warnings still show and notify you. Choosing a radar, a product, rotation, a cross-section or side by side goes to the radar's view, and so does clicking a notification. Storm cells need the radar, and measuring gives no beam height here |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar or the satellite, whichever you came from |

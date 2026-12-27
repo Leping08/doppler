@@ -308,7 +308,7 @@ fn hour(s: &State) -> El {
 // ---- layers, tools and places to go
 
 const WEATHER: [(Layer, &str); 6] = [
-    (Layer::Warnings, "Winter, wind, sea and the rest"),
+    (Layer::Warnings, ""),
     (Layer::Cells, "Storms the radar is following"),
     (Layer::Satellite, "Under the radar"),
     (Layer::Stations, "Wind and temperature at airports"),
@@ -331,7 +331,10 @@ fn why_not(s: &State, layer: Layer) -> Option<&'static str> {
 
 fn layers(s: &State) -> El {
     let t = s.theme;
-    let row = |(layer, about): (Layer, &str)| switch(s, Command::Layer(layer), Some(why_not(s, layer).unwrap_or(about).to_owned()));
+    let row = |(layer, about): (Layer, &'static str)| {
+        let about = if layer == Layer::Warnings { crate::panel::switch_note(s.layers.warnings) } else { about };
+        switch(s, Command::Layer(layer), Some(why_not(s, layer).unwrap_or(about).to_owned()))
+    };
     let mut weather = group(t);
     for part in WEATHER {
         weather = weather.child(row(part));
@@ -412,12 +415,11 @@ fn only_while_open(t: Theme) -> El {
 
 fn places(s: &State) -> El {
     let t = s.theme;
-    let mut all = col().w_full().gap(8.0).child(only_while_open(t));
+    let naming = matches!(s.editing, Some(Editing::Naming { .. } | Editing::Renaming { .. }));
+    // Large words would leave the name below the fold.
+    let mut all = col().w_full().gap(8.0).children(naming.then(|| name_field(s))).child(only_while_open(t));
     for (note, color) in super::super::places::notes(s) {
         all = all.child(text(note).font(font(14.5, 480.0)).color(color).wrap().w_full().px(6.0));
-    }
-    if matches!(s.editing, Some(Editing::Naming { .. } | Editing::Renaming { .. })) {
-        all = all.child(name_field(s));
     }
     let mut saved = group(t);
     for (i, place) in s.places.iter().enumerate() {

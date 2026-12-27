@@ -18,7 +18,8 @@ pub fn rows(s: &State) -> El {
     let t = s.theme;
     let mut rows = col().w_full().child(heading(t, "Weather"));
     for layer in WEATHER {
-        rows = rows.child(layer_row(s, layer)).children((layer == Layer::Satellite && has_options_open(s, layer)).then(|| satellite::kinds(s)));
+        rows = rows.child(layer_row(s, layer)).children((layer == Layer::Warnings && !s.layers.warnings).then(|| without_the_others(t)));
+        rows = rows.children((layer == Layer::Satellite && has_options_open(s, layer)).then(|| satellite::kinds(s)));
     }
     rows = rows.child(divider(t)).child(heading(t, "On the map"));
     // A forecast's values are only listed over one.
@@ -29,6 +30,11 @@ pub fn rows(s: &State) -> El {
         }
     }
     rows
+}
+
+/// What else goes with the other warnings.
+fn without_the_others(t: Theme) -> El {
+    text(crate::panel::switch_note(false)).font(SMALL).color(t.soft()).wrap().w_full().pl(32.0).pr(9.0).pb(5.0)
 }
 
 /// Whether a layer has choices of its own that apply now.

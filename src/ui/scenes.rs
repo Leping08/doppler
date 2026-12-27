@@ -223,6 +223,17 @@ const ON_A_MAC: &[Scene] = &[
         warnings::scene(s);
         (s.layers.warnings, s.open) = (false, Some(Open::Layers));
     }),
+    // Nothing in force but those that are turned off, and then a tornado with them.
+    ("warnings-others-off", |s| {
+        warnings::others_off(s, |_| false);
+        s.list_open = false;
+    }),
+    ("warnings-others-off-list", |s| warnings::others_off(s, |_| false)),
+    ("warnings-others-off-tornado", |s| {
+        warnings::others_off(s, |kind| kind == Kind::Tornado);
+        s.list_open = false;
+    }),
+    ("warnings-others-off-tornado-list", |s| warnings::others_off(s, |kind| kind == Kind::Tornado)),
     ("warnings-half", |s| {
         warnings::scene(s);
         s.warnings.others.link = Link::Offline;

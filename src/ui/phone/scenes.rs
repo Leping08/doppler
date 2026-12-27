@@ -115,6 +115,20 @@ pub const SCENES: &[Scene] = &[
         warned(s);
         s.places.clear();
     }),
+    ("phone-others-off", |s| {
+        warnings::others_off(s, |_| false);
+        on_the_phone(s);
+        s.list_open = false;
+    }),
+    ("phone-others-off-tornado", |s| {
+        warnings::others_off(s, |kind| kind == Kind::Tornado);
+        on_the_phone(s);
+        s.list_open = false;
+    }),
+    ("phone-others-off-list", |s| {
+        warnings::others_off(s, |kind| kind == Kind::Tornado);
+        on_the_phone(s);
+    }),
     ("phone-warning", |s| {
         super::super::scenes::stage_storm(s, &[(-28.0, -6.0)]);
         on_the_phone(s);

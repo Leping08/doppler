@@ -25,7 +25,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .children(names_radar(s).then(|| site_button(s)))
         .child(spacer())
         .child(menus::buttons(s))
-        .child(warnings::button(s))
+        .children(warnings::button(s))
 }
 
 /// Where the radar's button is, for the search that opens under it.
