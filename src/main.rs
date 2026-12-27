@@ -335,7 +335,7 @@ impl State {
     }
 
     fn site_at(&self, at: [f32; 2]) -> Option<&'static Site> {
-        // A forecast isn't any radar's, and with the radar off there's none to choose between.
+        // A forecast isn't any radar's, and in the satellite's view there's none to choose between.
         if self.forecast.on || !self.layers.radar {
             return None;
         }
@@ -597,6 +597,7 @@ fn main() {
             // Without a network there is nothing to wait for.
             !s.online()
                 || s.warnings.link() == Link::Live
+                    && (!s.layers.radar || (!s.national || !s.mosaics.list.is_empty()) && s.radar_settled())
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()
                     && s.forecast_settled()

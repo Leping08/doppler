@@ -11,8 +11,8 @@ pub fn view(s: &State) -> El {
     if let Some(period) = s.rainfall.shown {
         return docked(s, rainfall::dock(s, period));
     }
-    if s.radar_off() {
-        return docked(s, radar_off::dock(s));
+    if s.is_satellite_view() {
+        return docked(s, satellite::dock(s));
     }
     let smooth = switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth);
     let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(smooth);
@@ -111,7 +111,7 @@ pub fn scrubber(s: &State, width: f32) -> El {
         });
     let note = match s.history() {
         // The clouds' own words are under it.
-        History::Failed if s.radar_off() => None,
+        History::Failed if s.is_satellite_view() => None,
         History::Failed => Some(("Past scans unavailable. Trying again.", t.amber())),
         History::Loading => Some(("Loading the past hour", t.soft())),
         History::Complete => None,

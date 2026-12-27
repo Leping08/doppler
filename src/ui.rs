@@ -14,7 +14,6 @@ mod names;
 mod picker;
 mod places;
 mod playing;
-mod radar_off;
 mod rainfall;
 mod satellite;
 mod scenes;
@@ -77,9 +76,9 @@ const DOCK_W: f32 = 806.0;
 const DOCK_H: f32 = 76.0;
 const DOCK_PAD: f32 = 8.0;
 const LEGEND_W: f32 = 190.0;
-/// How far down the top bar's buttons reach, and about how far across those at the left do.
+/// How far down the top bar's buttons reach, and about how far across those at the left do, without the radar's name and with it.
 const TOP_H: f32 = 44.0;
-const TOP_LEFT_W: f32 = 596.0;
+const TOP_LEFT_W: [f32; 2] = [400.0, 680.0];
 /// Below this much window, the top bar has to say less.
 const ROOMY_W: f32 = 1080.0;
 
@@ -91,7 +90,6 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 fn dock_h(s: &State) -> f32 {
     match () {
         _ if s.forecast.on => forecast::H,
-        _ if s.radar_off() && !s.layers.satellite => radar_off::BARE_H,
         _ => DOCK_H,
     }
 }
@@ -211,7 +209,7 @@ fn notes(s: &State) -> Vec<(El, f32)> {
         (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0).inert(), NOTE_H)
     };
     // By themselves the clouds have the bar for this.
-    let clouds = (!s.radar_off()).then_some(s);
+    let clouds = (!s.is_satellite_view()).then_some(s);
     let key = clouds.and_then(satellite::key).map(|key| (key.inert(), satellite::KEY_H + 6.0));
     let notes = [hurricanes::list(s), hurricanes::note(s).map(|n| line("hurricanes", n)), cells::note(s).map(|n| line("cells", n)), key, clouds.and_then(satellite::note).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)), streets::note(s).map(|n| line("streets", n))];
     let ahead = forecast::map_notes(s).into_iter().zip(["forecast-warnings", "forecast-area"]).map(|(words, key)| line(key, (words, false)));
@@ -278,7 +276,7 @@ fn map(s: &State, side: Side) -> El {
     };
     effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
         .key("map")
-        .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else if s.radar_off() { "Live map, radar off".to_owned() } else { "Radar map".to_owned() })
+        .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else if s.is_satellite_view() { "Satellite map".to_owned() } else { "Radar map".to_owned() })
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -302,11 +300,12 @@ fn map(s: &State, side: Side) -> El {
 /// that a name shows in both or in neither.
 fn covered(s: &State) -> Vec<[f32; 4]> {
     let strip = [0.0, 0.0, s.size[0], TOP_H];
+    let left = TOP_LEFT_W[top_bar::names_radar(s) as usize];
     let mut hidden = match s.is_split() {
         true => vec![strip, compare::HEADER],
         // Until it's laid out, the menus could be anywhere.
-        false if s.menus_at <= TOP_LEFT_W => vec![strip],
-        false => vec![[0.0, 0.0, TOP_LEFT_W, TOP_H], [s.menus_at, 0.0, s.size[0], TOP_H]],
+        false if s.menus_at <= left => vec![strip],
+        false => vec![[0.0, 0.0, left, TOP_H], [s.menus_at, 0.0, s.size[0], TOP_H]],
     };
     hidden.extend(streets::credits_room(s));
     hidden
@@ -657,20 +656,24 @@ mod tests {
         found.iter().find(|(k, _)| k == key).unwrap_or_else(|| panic!("no {key}")).1
     }
 
+    /// Every kind that stands out, and a windy day's others.
+    fn many_warnings(s: &mut State) {
+        scenes::watches(s);
+        crate::recovery::outage(s);
+        scenes::watches(s);
+        let mut all: Vec<_> = s.warnings.list.to_vec();
+        warnings::scene(s);
+        let gale = s.warnings.list.iter().find(|w| w.event == "Gale Warning").unwrap().clone();
+        all.extend((0..175).map(|i| crate::alerts::Warning { key: format!("KAKQ.GL.W.{i:04}"), ..gale.clone() }));
+        s.warnings.stage(all);
+    }
+
     #[test]
     fn the_warnings_button_stays_in_the_window() {
         let mut cut = Vec::new();
         for id in ["KTLX", "KJAX", "KDGX"] {
             let (_, found) = placed([920.0, 560.0], move |s| {
-                scenes::watches(s);
-                crate::recovery::outage(s);
-                scenes::watches(s);
-                // Every kind that stands out, and a windy day's others.
-                let mut all: Vec<_> = s.warnings.list.to_vec();
-                warnings::scene(s);
-                let gale = s.warnings.list.iter().find(|w| w.event == "Gale Warning").unwrap().clone();
-                all.extend((0..175).map(|i| crate::alerts::Warning { key: format!("KAKQ.GL.W.{i:04}"), ..gale.clone() }));
-                s.warnings.stage(all);
+                many_warnings(s);
                 (s.radar.link, s.site, s.national) = (Link::Connecting, geo::site(id).unwrap(), false);
             });
             let [x, _, w, _] = bounds(&found, "warnings");
@@ -679,6 +682,60 @@ mod tests {
             }
         }
         assert!(cut.is_empty(), "the window is 920 wide: {cut:?}");
+    }
+
+    /// The names of the views, the radar's and the menus' as they're drawn, against the room they have.
+    #[test]
+    fn the_four_views_the_menus_and_the_warnings_fit_in_the_smallest_window() {
+        const TITLEBAR: f32 = 84.0;
+        let views = [State::show_radar as fn(&mut State), State::show_satellite, |s| s.show_rainfall(crate::rainfall::Period::Day), State::show_forecast];
+        for (view, show) in views.into_iter().enumerate() {
+            for (radar, link) in [("KIND", Link::Live), ("TADW", Link::Live), ("TADW", Link::Offline)] {
+                let (mut rt, _) = placed([920.0, 560.0], move |s| {
+                    many_warnings(s);
+                    s.follow(geo::site(radar).unwrap());
+                    s.radar.link = link;
+                    show(s);
+                });
+                rt.set_titlebar_inset(TITLEBAR);
+                (6..10).for_each(|i| {
+                    rt.frame(i as f64 / 60.0);
+                });
+                let found: Vec<_> = rt.elements().into_iter().filter_map(|e| Some((e.key?.to_string(), e.rect))).collect();
+                let across = |key: &str| {
+                    let [x, _, w, _] = bounds(&found, key);
+                    [x, x + w]
+                };
+                let seen = format!("view {view}, {radar}, {link:?}");
+                let views = ["Radar", "Satellite", "Rainfall", "Forecast"].map(across);
+                let menus = ["Layers", "Tools", "Go to", "Map"].map(across);
+                let radar = found.iter().any(|(key, _)| key == "site").then(|| across("site"));
+                assert_eq!(radar.is_some(), view == 0 || view == 2, "{seen}: only these are of a radar");
+                let line: Vec<_> = views.into_iter().chain(radar).chain(menus).chain([across("warnings")]).collect();
+                assert!(line[0][0] >= TITLEBAR && line.windows(2).all(|pair| pair[0][1] <= pair[1][0] + 0.5) && line.last().unwrap()[1] <= 920.0 - MARGIN + 0.5, "{seen}: {line:?}");
+                assert!(views.iter().all(|[from, to]| to - from >= 50.0), "{seen}: {views:?}");
+                assert!(radar.is_none_or(|[from, to]| to - from >= 80.0), "{seen}: it can still be read, if not all of it. {radar:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_in_the_satellites_bar_fits_and_ends_at_its_right() {
+        for kind in Clouds::ALL {
+            let (_, found) = placed([920.0, 560.0], move |s| {
+                crate::satellite::example_of(s, kind, false);
+                s.show_satellite();
+            });
+            let edges = |key: &str| {
+                let [x, y, w, h] = bounds(&found, key);
+                [x, y, x + w, y + h]
+            };
+            let (bar, track, time, kinds, about) = (edges("dock-surface"), edges("scrubber"), edges("time"), edges("cloud-pictures"), edges("about-clouds"));
+            assert!(track[2] <= time[0] && kinds[2] <= about[0], "{kind:?}: {track:?} {time:?} {kinds:?} {about:?}");
+            assert!((bar[2] - time[2] - DOCK_PAD).abs() < 1.0 && (time[2] - about[2] - 8.0).abs() < 1.0, "{kind:?}: {bar:?} {time:?} {about:?}");
+            assert!(time[0] - track[2] < 40.0, "{kind:?}: nothing's left empty before the time either");
+            assert!(about[3] <= bar[3], "{kind:?}: {about:?}");
+        }
     }
 
     /// Whatever is chosen from, the warnings' button and list stay in sight.

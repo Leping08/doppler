@@ -430,8 +430,8 @@ impl Engine {
             pen.pick(pass, &Stroke { width, color, round: true });
             pass.draw(0..4, range);
         };
-        // The airports' come last. They'd crowd the whole country. A forecast isn't any radar's, and with the radar off
-        // there's none to choose between.
+        // The airports' come last. They'd crowd the whole country. A forecast isn't any radar's, and in the satellite's
+        // view there's none to choose between.
         let dotted = scene.radar && !scene.ahead;
         let count = if !dotted { 0 } else { SITES.partition_point(|s| !s.is_airport()) as u32 };
         if !scene.national && dotted {

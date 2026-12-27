@@ -11,7 +11,6 @@ use crate::{State, cells, fires, hurricanes, satellite, stations};
 /// asks for the rest, and tests ask for its place in the menus and the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
-    Radar,
     Warnings,
     Cells,
     Satellite,
@@ -26,11 +25,10 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 12] = [Layer::Radar, Layer::Warnings, Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Fires, Layer::Hurricanes, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
+    pub const ALL: [Layer; 11] = [Layer::Warnings, Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Fires, Layer::Hurricanes, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
 
     pub fn name(self) -> &'static str {
         match self {
-            Layer::Radar => "Radar",
             Layer::Warnings => "Winter, wind and other warnings",
             Layer::Cells => "Storm cells",
             Layer::Satellite => "Satellite clouds",
@@ -55,7 +53,7 @@ impl Layer {
             Layer::Sun => Some("u"),
             Layer::Names => Some("h"),
             Layer::Values => Some("z"),
-            Layer::Radar | Layer::Warnings | Layer::SunCard | Layer::SunRing => None,
+            Layer::Warnings | Layer::SunCard | Layer::SunRing => None,
         }
     }
 
@@ -67,8 +65,8 @@ impl Layer {
             Layer::Stations => stations::start(app),
             Layer::Fires => fires::start(app),
             Layer::Hurricanes => hurricanes::start(app),
-            // The radar's and the warnings' feeds are always there.
-            Layer::Radar | Layer::Warnings | Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
+            // The warnings' feed is always there.
+            Layer::Warnings | Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => {}
         }
     }
 }
@@ -76,14 +74,15 @@ impl Layer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layers {
-    /// The radar on the live map. Rainfall and forecasts take its place either way.
+    /// The radar's view, or the satellite's. Rainfall and forecasts take the place of either, and leave this as it was.
     pub radar: bool,
     /// Every warning but those for tornadoes, severe thunderstorms and flash floods, which always show. The list has them
     /// all the same.
     pub warnings: bool,
     pub cells: bool,
+    /// Clouds under the radar or rainfall. The satellite's own view has them either way.
     pub satellite: bool,
-    /// The kind of picture the satellite layer shows.
+    /// The kind of picture, in both.
     pub clouds: Kind,
     pub stations: bool,
     /// Wildfires burning now, and the ground they've burned.
@@ -111,7 +110,6 @@ impl Default for Layers {
 impl Layers {
     fn switch(&mut self, layer: Layer) -> &mut bool {
         match layer {
-            Layer::Radar => &mut self.radar,
             Layer::Warnings => &mut self.warnings,
             Layer::Cells => &mut self.cells,
             Layer::Satellite => &mut self.satellite,
@@ -136,14 +134,12 @@ impl State {
         let on = self.layers.switch(layer);
         *on = !*on;
         match layer {
-            Layer::Radar => self.heed_radar_switch(),
             Layer::Cells => {
                 self.cells.selected = None;
                 self.follow_cells(false);
             }
             Layer::Satellite => {
                 self.steer_satellite();
-                self.leave_empty_loop();
             }
             Layer::Stations => self.tend_stations(),
             Layer::Fires => {
@@ -161,17 +157,18 @@ impl State {
     pub fn is_layer_on(&self, layer: Layer) -> bool {
         match layer {
             Layer::SunCard | Layer::SunRing => self.layers.sun && self.layers.has(layer),
-            Layer::Radar | Layer::Warnings | Layer::Cells | Layer::Satellite | Layer::Stations | Layer::Fires | Layer::Hurricanes | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
+            Layer::Satellite => self.is_satellite_view() || self.layers.satellite,
+            Layer::Warnings | Layer::Cells | Layer::Stations | Layer::Fires | Layer::Hurricanes | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
         }
     }
 
     pub fn can_toggle_layer(&self, layer: Layer) -> bool {
         match layer {
-            // Rainfall or a forecast is in its place.
-            Layer::Radar => !self.is_replaced(),
             // These are of now, or of the past. Cells are of one radar too, but can be turned off anywhere it's on.
-            Layer::Cells => !self.forecast.on && !self.radar_off() && (!self.national || self.layers.cells),
-            Layer::Satellite | Layer::Stations => !self.forecast.on,
+            Layer::Cells => !self.forecast.on && !self.is_satellite_view() && (!self.national || self.layers.cells),
+            // By themselves the clouds are what's on show, not a layer over it.
+            Layer::Satellite => !self.forecast.on && !self.is_satellite_view(),
+            Layer::Stations => !self.forecast.on,
             // They add to what the sun's layer shows.
             Layer::SunCard | Layer::SunRing => self.layers.sun,
             Layer::Values => self.forecast.on,
@@ -183,8 +180,6 @@ impl State {
     /// Has its feed try now, after time or the network was lost.
     pub fn retry_layer(&mut self, layer: Layer) {
         match layer {
-            // It has its own way of catching up.
-            Layer::Radar => {}
             Layer::Cells => self.retry_cells(),
             Layer::Satellite => self.retry_satellite(),
             Layer::Stations => self.stations.tell(Show::Again),
@@ -197,7 +192,6 @@ impl State {
     /// There's nothing more of it to wait for, for a snapshot.
     pub fn is_layer_settled(&self, layer: Layer) -> bool {
         match layer {
-            Layer::Radar => !self.layers.radar || (!self.national || !self.mosaics.list.is_empty()) && self.radar_settled(),
             Layer::Cells => self.cells_settled(),
             Layer::Satellite => self.satellite_settled(),
             Layer::Stations => !self.layers.stations || self.stations.settled(),

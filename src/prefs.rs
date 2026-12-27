@@ -333,10 +333,40 @@ mod tests {
         assert!(serde_json::from_str::<crate::layers::Layers>(r#"{"cells":true}"#).unwrap().warnings);
     }
 
+    /// The app as it opens with these settings.
+    fn opened(saved: &str) -> State {
+        let mut s = State::new();
+        s.layers = parse(saved).unwrap().layers;
+        s
+    }
+
     #[test]
-    fn the_radar_is_on_for_someone_whose_settings_are_from_before_its_switch() {
-        assert!(parse(r#"{"layers": {"satellite": true}}"#).unwrap().layers.radar);
-        assert!(!parse(r#"{"layers": {"radar": false}}"#).unwrap().layers.radar, "and stays off once it's turned off");
+    fn settings_from_older_versions_open_where_they_say() {
+        assert!(!opened(r#"{"layers": {"cells": true}}"#).radar_hidden(), "from before the satellite had a view");
+        let s = opened(r#"{"layers": {"satellite": true, "clouds": "visible"}}"#);
+        assert!(!s.radar_hidden() && s.layers.satellite && s.layers.clouds == crate::satellite::kind::Kind::Visible, "clouds under the radar stay there");
+        // The radar could be turned off by itself, with or without clouds.
+        for clouds in [false, true] {
+            let mut s = opened(&format!(r#"{{"layers": {{"radar": false, "satellite": {clouds}}}}}"#));
+            assert!(s.is_satellite_view() && s.is_layer_on(crate::layers::Layer::Satellite));
+            s.show_radar();
+            assert_eq!(s.layers.satellite, clouds);
+        }
+    }
+
+    #[test]
+    fn the_app_reopens_with_the_radar_or_the_satellite_whichever_was_on_last() {
+        let views = [State::show_radar as fn(&mut State), State::show_satellite];
+        let over = [(|_| {}) as fn(&mut State), |s| s.show_rainfall(crate::rainfall::Period::Day), State::show_forecast];
+        for (satellite, show) in [false, true].into_iter().zip(views) {
+            for cover in over {
+                let mut s = State::new();
+                show(&mut s);
+                cover(&mut s);
+                let again = opened(&to_json(&s.prefs(), None));
+                assert_eq!((again.is_satellite_view(), again.is_replaced(), again.layers.satellite), (satellite, false, false));
+            }
+        }
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub enum Command {
     Smooth,
     Compare,
     Layer(Layer),
+    Satellite,
     Clouds(Kind),
     NextClouds,
     Measure,
@@ -91,10 +92,10 @@ impl Command {
         Command::Dealias,
         Command::Smooth,
         Command::Compare,
-        Command::Layer(Layer::Radar),
         Command::Layer(Layer::Warnings),
         Command::Layer(Layer::Cells),
         Command::Layer(Layer::Satellite),
+        Command::Satellite,
         Command::Clouds(Kind::Infrared),
         Command::Clouds(Kind::WaterVapor),
         Command::Clouds(Kind::StormTops),
@@ -150,6 +151,8 @@ impl Command {
             Command::Smooth => "Smooth radar bins",
             Command::Compare => "Two maps side by side",
             Command::Layer(layer) => layer.name(),
+            // The clouds under the radar are a layer.
+            Command::Satellite => "Satellite view",
             Command::Clouds(kind) => kind.name(),
             Command::NextClouds => "Next cloud picture",
             Command::Measure => "Measure a distance",
@@ -213,6 +216,8 @@ impl Command {
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
             // The card that chooses a run has buttons for them.
             Command::PlayRuns | Command::OlderRun | Command::NewerRun | Command::NewestRun => return None,
+            // It's one of the views at the top.
+            Command::Satellite => return None,
             // `NextClouds` goes through the kinds, and the menus and bars have the rest.
             Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::Sounding => return None,
         })
@@ -253,6 +258,7 @@ impl State {
             Command::Smooth => self.smooth = !self.smooth,
             Command::Compare => self.toggle_compare(),
             Command::Layer(layer) => self.toggle_layer(layer),
+            Command::Satellite => self.toggle_satellite(),
             Command::Clouds(kind) => self.show_clouds(kind),
             Command::NextClouds => self.next_clouds(),
             Command::Measure => self.toggle_measure(),
@@ -281,14 +287,15 @@ impl State {
         }
     }
 
-    /// Runs a command from its key. One that would change something of a radar that's off says so instead: a menu shows it's
-    /// dim, or that it's ticked, but a key shows nothing.
+    /// Runs a command from its key. One that the satellite's view has no use for says so instead: a menu shows it's dim, but
+    /// a key shows nothing.
     pub fn run_or_explain(&mut self, command: Command, tx: &mut Tx) {
         let reads_radar = matches!(command, Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells));
-        if reads_radar && self.radar_off() {
-            self.say("That needs the radar, which is off. Turn it on at the top left");
-        } else {
-            self.run(command, tx);
+        match command {
+            _ if !self.is_satellite_view() => self.run(command, tx),
+            _ if reads_radar => self.say("That needs the radar. Choose Radar at the top left"),
+            Command::Layer(Layer::Satellite) => self.say("This view is the clouds. Choose Radar at the top left to leave it"),
+            _ => self.run(command, tx),
         }
     }
 
@@ -306,7 +313,8 @@ impl State {
             Command::Smooth => self.smooth,
             Command::Compare => self.is_split(),
             Command::Layer(layer) => self.is_layer_on(layer),
-            Command::Clouds(kind) => self.layers.satellite && self.layers.clouds == kind,
+            Command::Satellite => self.is_satellite_view(),
+            Command::Clouds(kind) => (self.layers.satellite || self.is_satellite_view()) && self.layers.clouds == kind,
             Command::Measure => self.measure.is_some(),
             Command::Rotation => self.metering().is_some(),
             Command::Section => self.sectioning().is_some(),

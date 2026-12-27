@@ -1,4 +1,4 @@
-//! The layers menu: the radar, and what's drawn on the map besides it and the warnings that stand out.
+//! The layers menu: what's drawn on the map besides the radar and the warnings that stand out.
 
 use super::menus::{divider, toggle};
 use super::*;
@@ -9,14 +9,14 @@ const ON_THE_MAP: [Layer; 3] = [Layer::Names, Layer::Sun, Layer::Values];
 /// What adds to the sun's layer, listed under it.
 const SUN: [Layer; 2] = [Layer::SunCard, Layer::SunRing];
 
-/// How many of the layers are on the map now, besides the radar: that's what they're drawn over.
+/// How many of the layers are on the map now, besides the radar or the clouds that the view is of.
 pub fn how_many_on(s: &State) -> usize {
     WEATHER.into_iter().chain(ON_THE_MAP).filter(|layer| s.is_layer_on(*layer) && s.can_toggle_layer(*layer)).count()
 }
 
 pub fn rows(s: &State) -> El {
     let t = s.theme;
-    let mut rows = col().w_full().child(layer_row(s, Layer::Radar)).child(divider(t)).child(heading(t, "Weather"));
+    let mut rows = col().w_full().child(heading(t, "Weather"));
     for layer in WEATHER {
         rows = rows.child(layer_row(s, layer)).children((layer == Layer::Satellite && has_options_open(s, layer)).then(|| satellite::kinds(s)));
     }
@@ -43,9 +43,9 @@ fn has_options_open(s: &State, layer: Layer) -> bool {
 fn layer_row(s: &State, layer: Layer) -> El {
     let command = Command::Layer(layer);
     let why_not = match layer {
-        _ if s.radar_off() => "Needs the radar",
+        Layer::Satellite if s.is_satellite_view() => "In this view",
+        _ if s.is_satellite_view() => "Needs the radar",
         _ if s.forecast.on => "Live only",
-        Layer::Radar => "Live only",
         _ => "Zoom in to use",
     };
     let row = toggle(s, command, (!s.can(command)).then_some(why_not)).on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx));
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn every_layer_has_its_place_in_the_menu() {
         for layer in Layer::ALL {
-            let places = [Layer::Radar].iter().chain(&WEATHER).chain(&ON_THE_MAP).chain(&SUN).filter(|listed| **listed == layer).count();
+            let places = WEATHER.iter().chain(&ON_THE_MAP).chain(&SUN).filter(|listed| **listed == layer).count();
             assert_eq!(places, 1, "{layer:?}");
         }
     }
@@ -95,8 +95,9 @@ mod tests {
             }
         }
         assert_eq!(how_many_on(&s), 0);
-        s.toggle_layer(Layer::Radar);
-        assert_eq!(how_many_on(&s), 0, "it counts what's over the radar");
+        s.show_satellite();
+        assert_eq!(how_many_on(&s), 0, "the clouds are the view, not something on it");
+        s.show_radar();
         (s.layers.stations, s.layers.names) = (true, true);
         assert_eq!(how_many_on(&s), 2);
         s.show_forecast();

@@ -611,7 +611,7 @@ mod tests {
         s.warnings.stage(crate::alerts::examples());
         let key = s.warnings.list[0].key.clone();
         s.toggle_section();
-        s.toggle_layer(crate::layers::Layer::Radar);
+        s.show_satellite();
         s.playback.at = Some(5);
         s.show_rainfall(crate::rainfall::Period::Day);
         s.notifications.clicked = Some(key.clone());

@@ -9,6 +9,15 @@ const TICK_W: f32 = 14.0;
 /// White is legible on it, on every map.
 const BADGE: u32 = 0x1f66e0;
 
+/// In a narrow window the radar's name, or a forecast's longer words on the warnings, leave the menus no room for arrows.
+fn is_tight(s: &State) -> bool {
+    is_narrow(s) && !s.is_satellite_view()
+}
+
+fn button_w(s: &State, width: f32) -> f32 {
+    if is_tight(s) { width - 16.0 } else { width }
+}
+
 pub fn buttons(s: &State) -> El {
     let t = s.theme;
     let group = BUTTONS.into_iter().fold(row().key("menus"), |group, (menu, name, width)| {
@@ -23,7 +32,7 @@ pub fn buttons(s: &State) -> El {
                 .key(name)
                 .role("button")
                 .label(if count > 0 { format!("{name}, {count} on") } else { name.to_owned() })
-                .size(width, 34.0)
+                .size(button_w(s, width), 34.0)
                 .gap(6.0)
                 .items_center()
                 .justify_center()
@@ -36,7 +45,7 @@ pub fn buttons(s: &State) -> El {
                 .on_press(move |s: &mut State| if open { s.open = None } else { s.toggle(menu) })
                 .child(text(name).font(STRONG).color(t.ink()))
                 .children(badge)
-                .child(chevron(t)),
+                .children((!is_tight(s)).then(|| chevron(t))),
         )
     });
     glass(t, group).radius(17.0).on_layout(|s: &mut State, [x, ..]| s.menus_at = x)
@@ -44,7 +53,7 @@ pub fn buttons(s: &State) -> El {
 
 /// Puts a menu under its button, and beside the warnings rather than over them.
 pub fn under(s: &State, menu: Open, width: f32, rows: El) -> El {
-    let before: f32 = BUTTONS.iter().take_while(|button| button.0 != menu).map(|button| button.2).sum();
+    let before: f32 = BUTTONS.iter().take_while(|button| button.0 != menu).map(|button| button_w(s, button.2)).sum();
     let left = (s.menus_at + before).min(beside_list(s) - width).max(MARGIN);
     let list = col().key("menu-list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default()).child(rows);
     let menu = solid(glass(s.theme, col().child(list))).key("menu").w(width).max_h(side_h(s)).clip_rounded(13.0);
@@ -96,7 +105,7 @@ pub fn toggle(s: &State, command: Command, note: Option<&'static str>) -> El {
 
 fn tools(s: &State) -> El {
     // A tool that reads the radar brings it back.
-    let reads_radar = s.radar_hidden().then_some(if s.layers.radar { "Shows the radar" } else { "Turns the radar on" });
+    let reads_radar = s.radar_hidden().then_some("Shows the radar");
     let far_out = (!s.can(Command::Section)).then_some("Zoom in to use");
     let tool = |command: Command, note| {
         toggle(s, command, note).on_press(move |s: &mut State, tx: &mut Tx| {
@@ -106,7 +115,7 @@ fn tools(s: &State) -> El {
     };
     col()
         .w_full()
-        .child(tool(Command::Measure, s.radar_off().then_some("Without beam height")))
+        .child(tool(Command::Measure, s.is_satellite_view().then_some("Without beam height")))
         .child(tool(Command::Rotation, reads_radar))
         .child(tool(Command::Section, far_out.or(reads_radar)))
         .child(tool(Command::Sounding, (!s.can(Command::Sounding)).then_some("In a forecast")))

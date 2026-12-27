@@ -42,8 +42,8 @@ pub fn panel(s: &State, cx: &mut Cx<State>) -> El {
     let panel = glass(t, col().w(PANEL_W).child(field).child(rule(t)).child(rows).children(another.then(|| rule(t))).children(another.then_some(next)))
         .key("picker")
         .clip_rounded(13.0);
-    // Under the radar's button, or over a forecast, near the menu it opens from.
-    let left = if s.forecast.on { beside_list(s) - PANEL_W } else { top_bar::site_at(cx) };
+    // Under the radar's button, or without one, near the menu it opens from.
+    let left = if top_bar::names_radar(s) { top_bar::site_at(s, cx) } else { beside_list(s) - PANEL_W };
     el().key("picker-layer")
         .absolute(0.0, 0.0)
         .w_full()

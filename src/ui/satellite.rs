@@ -1,5 +1,5 @@
-//! What the satellite clouds on show are, or why there are none, the key to their colours, and the
-//! choice of picture.
+//! What the satellite clouds on show are, or why there are none, the key to their colours, the choice of picture, and
+//! the bar of the satellite's own view.
 
 use super::*;
 use crate::satellite::kind::Kind;
@@ -58,6 +58,33 @@ fn remarks(kind: Kind, partial: bool, dark: Dark, origin: Origin) -> impl Iterat
     all.into_iter().filter(|remark| remark.0).map(|remark| remark.1)
 }
 
+/// The bar of the satellite's view: the clouds' hour, then which picture they are, what its colours mean and what to know
+/// about it.
+pub fn dock(s: &State) -> El {
+    const GAP: f32 = 10.0;
+    const TIME_W: f32 = 148.0;
+    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - 2.0 * GAP;
+    let time = row().w(TIME_W).justify_end().children(taken(s));
+    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(dock::scrubber(s, track)).child(time);
+    let kinds = Kind::ALL.into_iter().fold(segments(s.theme, "cloud-pictures", "Cloud picture"), |group, kind| group.child(choice(s, kind).px(8.0)));
+    let (words, trouble) = about(s);
+    let words = text(words).key("about-clouds").font(SMALL).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
+    // It ends where the time above it does.
+    let words = row().grow(1.0).shrink().min_w(0.0).pr(8.0).justify_end().child(words);
+    let about = row().w_full().h(34.0).gap(14.0).items_center().child(kinds).children(scale(s)).child(words);
+    col().key("dock").role("group").label("Satellite clouds").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(hour).child(about)
+}
+
+/// When the picture on show was taken, and how long ago. Press it to return to the newest.
+fn taken(s: &State) -> Option<El> {
+    /// The satellites' slowest pictures can be a little past 20 minutes old when the next comes.
+    const OLD_SECONDS: i64 = 30 * 60;
+    let Some(Status::Shown { ms, .. }) = s.satellite_status() else { return None };
+    let age = (crate::recovery::now_ms() - ms).max(0) / 1000;
+    let color = if s.at_newest() && age < OLD_SECONDS { s.theme.soft() } else { s.theme.amber() };
+    Some(dock::time_button(s, ms, ago(age), color, "picture"))
+}
+
 /// The words for a bar that already has the picture's name and time, and whether they tell of trouble.
 pub fn about(s: &State) -> (String, bool) {
     let kind = s.layers.clouds;
@@ -75,7 +102,7 @@ pub fn about(s: &State) -> (String, bool) {
 
 fn meaning(kind: Kind) -> &'static str {
     match kind {
-        Kind::Infrared | Kind::StormTops => "Temperature of cloud tops",
+        Kind::Infrared | Kind::StormTops => "Temperature of cloud tops, not rain",
         Kind::WaterVapor => "Moisture a few miles up",
         Kind::TrueColor | Kind::Visible => "Clouds in sunlight, as seen from space",
     }

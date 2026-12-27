@@ -2,8 +2,10 @@
 
 use super::*;
 
-/// The room the three words take.
-const SHOWING_W: f32 = 212.0;
+/// The room the views' names take.
+fn showing_w(s: &State) -> f32 {
+    if is_narrow(s) { 264.0 } else { 288.0 }
+}
 const GAP: f32 = 8.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -18,19 +20,23 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .window_drag()
         .gap(GAP)
         .child(showing(s))
-        // A forecast isn't any radar's.
-        .children((!s.forecast.on).then(|| if s.layers.radar { site_button(s) } else { radar_off::button(s) }))
+        .children(names_radar(s).then(|| site_button(s)))
         .child(spacer())
         .child(menus::buttons(s))
         .child(warnings::button(s))
 }
 
 /// Where the radar's button is, for the search that opens under it.
-pub fn site_at(cx: &Cx<State>) -> f32 {
-    lead(cx) + SHOWING_W + GAP
+pub fn site_at(s: &State, cx: &Cx<State>) -> f32 {
+    lead(cx) + showing_w(s) + GAP
 }
 
-/// The three things the map can show, one at a time.
+/// The radar's name is of use in its own view, and over rainfall seen from there. A forecast and the clouds aren't any radar's.
+pub fn names_radar(s: &State) -> bool {
+    s.layers.radar && !s.forecast.on
+}
+
+/// The four things the map can show, one at a time.
 fn showing(s: &State) -> El {
     let t = s.theme;
     let raining = s.rainfall.shown.is_some();
@@ -41,7 +47,7 @@ fn showing(s: &State) -> El {
             .label(name)
             .checked(on)
             .h(28.0)
-            .px(11.0)
+            .px(if is_narrow(s) { 8.0 } else { 11.0 })
             .grow(1.0)
             .items_center()
             .justify_center()
@@ -57,17 +63,16 @@ fn showing(s: &State) -> El {
             })
             .child(text(name).font(STRONG).color(if on { words } else { t.soft() }))
     };
-    // Without the radar it's still the way back from the other two, but it mustn't promise one.
-    let live = if s.layers.radar { "Radar" } else { "Live" };
     let words = row()
         .key("showing")
         .role("radiogroup")
         .label("What the map shows")
-        .w(SHOWING_W)
+        .w(showing_w(s))
         .h(34.0)
         .px(3.0)
         .items_center()
-        .child(choice(live, !s.is_replaced(), t.tint(0.13), t.ink(), State::show_live))
+        .child(choice("Radar", !s.radar_hidden(), t.tint(0.13), t.ink(), State::show_radar))
+        .child(choice("Satellite", s.is_satellite_view(), t.tint(0.13), t.ink(), State::show_satellite))
         .child(choice("Rainfall", raining, t.tint(0.13), t.ink(), State::show_last_rainfall))
         .child(choice("Forecast", s.forecast.on, t.forecast(), Color::srgb(0xffffff), State::show_forecast));
     glass(t, words).radius(17.0)

@@ -343,19 +343,20 @@ fn choose<'a>(pictures: &'a [Arc<Picture>], kind: Kind, ms: i64, view: Area, pla
 impl State {
     /// Shows a kind of picture, turning the clouds on.
     pub fn show_clouds(&mut self, kind: Kind) {
-        (self.layers.satellite, self.layers.clouds) = (true, kind);
+        self.layers.clouds = kind;
+        self.layers.satellite |= !self.is_satellite_view();
         self.steer_satellite();
     }
 
     /// Goes on to the next kind of picture. With the clouds off, it brings back the last one.
     pub fn next_clouds(&mut self) {
         let kind = self.layers.clouds;
-        self.show_clouds(if self.layers.satellite { kind.next() } else { kind });
+        self.show_clouds(if self.layers.satellite || self.is_satellite_view() { kind.next() } else { kind });
     }
 
     /// The layer is on. Over a forecast it stays hidden: no satellite has seen the hours to come.
     fn clouds_wanted(&self) -> bool {
-        self.layers.satellite && !self.forecast.on
+        self.is_satellite_view() || self.layers.satellite && !self.forecast.on
     }
 
     /// The time the clouds should match.
@@ -459,7 +460,8 @@ impl State {
 
     fn satellite_ask(&mut self) -> Ask {
         if !self.clouds_wanted() {
-            return Ask::Off;
+            // Behind rainfall or a forecast they wait, to be back at once.
+            return if self.layers.radar { Ask::Off } else { Ask::Paused };
         }
         if self.resting() || !self.online() || self.size[0] == 0.0 {
             return Ask::Paused;
@@ -497,7 +499,7 @@ impl State {
 
     fn hear_satellite(&mut self, update: Update) {
         // One sent before the layer went off.
-        if !self.layers.satellite || self.staged {
+        if !(self.layers.satellite || self.clouds_lead()) || self.staged {
             return;
         }
         match update {

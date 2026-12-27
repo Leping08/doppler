@@ -72,7 +72,7 @@ impl State {
         self.site = site;
         self.fit_products();
         self.radar = Radar { tilt: LOWEST_TILT, feed: self.radar.feed.take(), ..Radar::default() };
-        // With the radar off the loop is the clouds', which go on as they were.
+        // In the satellite's view the loop is the clouds', which go on as they were.
         if self.layers.radar {
             (self.playback.at, self.playback.next_frame) = (None, None);
             self.aside.forget_radar();
@@ -183,7 +183,7 @@ impl State {
     }
 
     pub fn tell_radar(&self, want: Want) {
-        // Nothing else needs its scans, so it rests while the radar is off.
+        // Nothing else needs its scans, so it rests in the satellite's view.
         let want = if self.layers.radar { want } else { Want::Nothing };
         if let Some(feed) = &self.radar.feed {
             feed.ask(Ask { site: self.site, tilt: self.radar.tilt, want });
@@ -218,7 +218,7 @@ impl State {
             Update::Skipped(id) => {
                 self.radar.doubt_offline();
                 if !self.layers.radar {
-                    // It was just turned off, so the gap won't be filled. Turning it on then starts afresh.
+                    // It has just left the map, so the gap won't be filled. Coming back then starts afresh.
                     self.radar.scans.clear();
                     return;
                 }

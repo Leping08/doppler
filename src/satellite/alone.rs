@@ -1,4 +1,4 @@
-//! The clouds' own hour, for when the radar is off and no scan says which pictures to show.
+//! The clouds' own hour, for the satellite's own view, where no scan says which pictures to show.
 
 use super::{Area, Ask, NO_DATA, Picture, State};
 use crate::History;
@@ -11,9 +11,9 @@ const STEP_MS: i64 = 5 * 60_000;
 const STEPS: i64 = 12;
 
 impl State {
-    /// The clouds are on and the radar isn't, so the loop is theirs.
+    /// The clouds aren't there to go with the radar, so the loop is theirs.
     pub(super) fn clouds_lead(&self) -> bool {
-        self.layers.satellite && !self.layers.radar
+        !self.layers.radar
     }
 
     /// When each picture of the past hour was taken, oldest first. Like the radar's, the loop fills in as they come.
@@ -97,7 +97,6 @@ mod tests {
 
     use super::*;
     use crate::command::Command;
-    use crate::layers::Layer;
     use crate::satellite::Status;
     use crate::satellite::feed::{Update, Want};
     use crate::satellite::kind::Kind;
@@ -107,8 +106,8 @@ mod tests {
     fn alone() -> (State, i64) {
         let mut s = State::new();
         (s.size, s.camera, s.now) = ([1280.0, 820.0], over(35.3, -97.3, 16.0), 10.0);
-        (s.layers.radar, s.radar.link) = (false, crate::Link::Offline);
-        s.toggle_layer(Layer::Satellite);
+        s.radar.link = crate::Link::Offline;
+        s.show_satellite();
         let minute = now_ms() / MINUTE - 6;
         hear(&mut s, &[minute]);
         (s, minute)

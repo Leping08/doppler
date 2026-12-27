@@ -124,7 +124,7 @@ pub struct Playback {
 }
 
 impl State {
-    /// When each frame of the loop began, oldest first, in Unix milliseconds. With the radar off it's the clouds' loop.
+    /// When each frame of the loop began, oldest first, in Unix milliseconds. In the satellite's view it's the clouds' loop.
     pub fn times(&self) -> Vec<i64> {
         if !self.layers.radar {
             return self.cloud_times();

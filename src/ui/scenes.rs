@@ -87,10 +87,18 @@ pub const SCENES: &[Scene] = &[
         crate::satellite::example_of(s, Clouds::WaterVapor, false);
         (s.open, s.options_of) = (Some(Open::Layers), Some(crate::layers::Layer::Satellite));
     }),
-    ("clouds-alone", |s| radar_off::scene(s, Clouds::Infrared)),
-    ("radar-off", |s| s.layers.radar = false),
+    ("satellite-view", |s| satellite_view(s, Clouds::Infrared)),
+    ("satellite-view-many", |s| {
+        satellite_view(s, Clouds::Visible);
+        let camera = s.camera;
+        warnings::scene(s);
+        (s.list_open, s.camera) = (false, camera);
+    }),
     // The rest wait for the feed's own.
     ("satellite", |s| s.layers.satellite = true),
+    ("satellite-view-live", |s| (s.layers.radar, s.layers.clouds) = (false, Clouds::Infrared)),
+    ("satellite-view-live-visible", |s| (s.layers.radar, s.layers.clouds) = (false, Clouds::Visible)),
+    ("satellite-view-live-color", |s| (s.layers.radar, s.layers.clouds) = (false, Clouds::TrueColor)),
     ("satellite-visible", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::Visible)),
     ("satellite-vapor", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::WaterVapor)),
     ("satellite-tops", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::StormTops)),
@@ -421,6 +429,12 @@ fn streets(s: &mut State) {
 }
 
 /// A made-up storm southwest of the radar, with the rotation meter on its couplet.
+/// Made-up clouds in their own view.
+fn satellite_view(s: &mut State, kind: Clouds) {
+    crate::satellite::example_of(s, kind, false);
+    (s.layers.radar, s.layers.satellite) = (false, false);
+}
+
 pub fn example_rotation(s: &mut State) {
     let spot = rotation::Spot { ground_m: 62_000.0, bearing: 228.0 };
     let at = geo::destination(s.site.at, spot.ground_m, spot.bearing);

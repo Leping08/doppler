@@ -103,7 +103,7 @@ impl State {
     }
 
     pub fn tell_national(&self, show: Show) {
-        // With the radar off it rests, and keeps what it has for when that's on again.
+        // In the satellite's view it rests, and keeps what it has for when the radar is back.
         let show = if self.layers.radar || show == Show::Off { show } else { Show::Paused };
         if let Some(feed) = &self.mosaics.feed {
             feed.send(show).ok();
