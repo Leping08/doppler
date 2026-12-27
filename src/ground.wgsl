@@ -24,7 +24,7 @@ var<immediate> view: View;
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var smoothly: sampler;
 
-fn clip(px: vec2<f32>) -> vec4<f32> {
+fn clip_space(px: vec2<f32>) -> vec4<f32> {
     let at = px / view.target_size * 2.0 - 1.0;
     return vec4<f32>(at.x, -at.y, 0.0, 1.0);
 }
@@ -41,7 +41,7 @@ fn place(p: vec2<i32>) -> vec2<f32> {
 
 @vertex
 fn shape_vs(@location(0) p: vec2<i32>) -> @builtin(position) vec4<f32> {
-    return clip(place(p));
+    return clip_space(place(p));
 }
 
 @fragment
@@ -64,7 +64,7 @@ fn line_vs(@builtin(vertex_index) i: u32, @location(0) s: vec4<i32>) -> Line {
     let reach = view.line.x * 0.5 + 1.0;
     let ends = select(0.0, reach, view.line.y > 0.5);
     let corner = vec2<f32>(select(-ends, length + ends, (i & 1u) == 1u), select(-reach, reach, (i >> 1u) == 1u));
-    return Line(clip(a + dir * corner.x + vec2<f32>(-dir.y, dir.x) * corner.y), corner, length);
+    return Line(clip_space(a + dir * corner.x + vec2<f32>(-dir.y, dir.x) * corner.y), corner, length);
 }
 
 @fragment
@@ -82,7 +82,7 @@ struct Corner {
 
 fn corner(i: u32) -> Corner {
     let at = vec2<f32>(f32(i & 1u), f32(i >> 1u));
-    return Corner(clip(mix(view.within.xy, view.within.zw, at)), mix(view.part.xy, view.part.zw, at));
+    return Corner(clip_space(mix(view.within.xy, view.within.zw, at)), mix(view.part.xy, view.part.zw, at));
 }
 
 @vertex

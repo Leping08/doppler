@@ -168,7 +168,8 @@ fn sample(cell: vec2<f32>) -> Sample {
         weight += w;
         least = min(least, along);
         most = max(most, along);
-        kinds[code >> 14u] += w;
+        // Adding to `kinds[code >> 14u]` would have Direct3D unroll the loop.
+        kinds += select(vec4<f32>(0.0), vec4<f32>(w), vec4<u32>(0u, 1u, 2u, 3u) == vec4<u32>(code >> 14u));
     }
     // Where nothing falls there's no kind to have, so any other cell's counts for more.
     var kind = 0u;

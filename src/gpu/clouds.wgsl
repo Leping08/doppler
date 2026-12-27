@@ -206,20 +206,27 @@ fn share(code: f32, last: f32) -> f32 {
     return clamp((code - 2.0) / (last - 2.0), 0.0, 1.0);
 }
 
-fn read(main: texture_2d<u32>, tops: texture_2d<u32>, tint: texture_2d<u32>, places: array<vec4<f32>, 3>, spot: Spot, day: f32) -> Found {
+// Where a satellite's three pictures lie. An array would do, but Direct3D's functions can't return one.
+struct Places {
+    main: vec4<f32>,
+    tops: vec4<f32>,
+    tint: vec4<f32>,
+}
+
+fn read(main: texture_2d<u32>, tops: texture_2d<u32>, tint: texture_2d<u32>, places: Places, spot: Spot, day: f32) -> Found {
     var found = nothing();
     if spot.kind < 0.5 { return found; }
     let drawn = placed.kinds.z;
-    let place = places[0];
+    let place = places.main;
     let code = sample(main, cell(spot, place), pixels(spot, place));
     if code.z >= 2.0 { found.main = share(code.x, select(LAST_COLD, LAST_LIGHT, drawn > 0.5)); } else if code.z > 0.0 { found.main = -0.5; }
     if drawn > 2.5 && found.main >= 0.0 {
-        let place = places[2];
+        let place = places.tint;
         let code = sample(tint, cell(spot, place), pixels(spot, place));
         if code.z >= 2.0 { found.tint = ((code.xy - 2.0) / 126.5 - 1.0) * 1.6; }
     }
     if has_tops(day) {
-        let place = places[1];
+        let place = places.tops;
         let code = sample(tops, cell(spot, place), pixels(spot, place));
         if code.z >= 2.0 { found.tops = share(code.x, LAST_COLD); }
     }
@@ -290,10 +297,10 @@ fn day_at(sun: f32) -> f32 {
     return select(1.0, smoothstep(DUSK.x, DUSK.y, sun), placed.kinds.z > 1.5);
 }
 
-fn first_places() -> array<vec4<f32>, 3> { return array<vec4<f32>, 3>(placed.places[0], placed.places[1], placed.places[2]); }
-fn second_places() -> array<vec4<f32>, 3> { return array<vec4<f32>, 3>(placed.places[3], placed.places[4], placed.places[5]); }
-fn next_first_places() -> array<vec4<f32>, 3> { return array<vec4<f32>, 3>(next_placed.places[0], next_placed.places[1], next_placed.places[2]); }
-fn next_second_places() -> array<vec4<f32>, 3> { return array<vec4<f32>, 3>(next_placed.places[3], next_placed.places[4], next_placed.places[5]); }
+fn first_places() -> Places { return Places(placed.places[0], placed.places[1], placed.places[2]); }
+fn second_places() -> Places { return Places(placed.places[3], placed.places[4], placed.places[5]); }
+fn next_first_places() -> Places { return Places(next_placed.places[0], next_placed.places[1], next_placed.places[2]); }
+fn next_second_places() -> Places { return Places(next_placed.places[3], next_placed.places[4], next_placed.places[5]); }
 
 @fragment
 fn clouds_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {

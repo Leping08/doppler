@@ -24,7 +24,7 @@ const TAU = 6.283185307;
 const EARTH = 6371000.0;
 const BEAM_EARTH = 8494666.667;
 
-fn clip(px: vec2<f32>) -> vec4<f32> {
+fn clip_space(px: vec2<f32>) -> vec4<f32> {
     let at = px / view.target_size * 2.0 - 1.0;
     return vec4<f32>(at.x, -at.y, 0.0, 1.0);
 }
@@ -43,7 +43,7 @@ fn output(c: vec4<f32>) -> vec4<f32> {
 
 @vertex
 fn fill_vs(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> {
-    return clip(place(p));
+    return clip_space(place(p));
 }
 
 @fragment
@@ -69,7 +69,7 @@ fn line_vs(@builtin(vertex_index) i: u32, @location(0) s: vec4<f32>) -> Line {
     let reach = view.a.x * 0.5 + 1.0;
     let ends = select(0.0, reach, view.a.y > 0.5);
     let corner = vec2<f32>(select(-ends, length + ends, (i & 1u) == 1u), select(-reach, reach, (i >> 1u) == 1u));
-    return Line(clip(a + dir * corner.x + vec2<f32>(-dir.y, dir.x) * corner.y), corner, length);
+    return Line(clip_space(a + dir * corner.x + vec2<f32>(-dir.y, dir.x) * corner.y), corner, length);
 }
 
 // How far a point is outside a flame of this half height: a circle that tapers to a tip.
@@ -115,7 +115,7 @@ fn line_fs(in: Line) -> @location(0) vec4<f32> {
 const RANGE_FOLDED = vec4<f32>(0.184, 0.132, 0.28, 0.51);
 
 fn radar_corner(i: u32) -> vec4<f32> {
-    return clip(view.slot.xy + view.slot.zw * vec2<f32>(f32(i & 1u), f32(i >> 1u)));
+    return clip_space(view.slot.xy + view.slot.zw * vec2<f32>(f32(i & 1u), f32(i >> 1u)));
 }
 
 @vertex
