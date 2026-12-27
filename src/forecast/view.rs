@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::feed::{Feed, Frame, Listed, Update, is_late};
+use super::feed::{Feed, Frame, Listed, Looked, Update, is_late};
 use super::field::Field;
 use super::picture::Picture;
 use super::{HOUR_MS, Lead, MODELS, Model, Run};
@@ -111,6 +111,8 @@ pub struct Forecast {
     pub links: Vec<Link>,
     /// Each model's runs, newest first.
     runs: Vec<Vec<Listed>>,
+    /// How far the look for each model's has come.
+    looked: Vec<Looked>,
     held: Vec<(Frame, Arc<Picture>)>,
     /// Those that couldn't be read, and when.
     bad: Vec<(Frame, i64)>,
@@ -139,6 +141,7 @@ impl Forecast {
             chosen: kept.field,
             links: vec![Link::Connecting; MODELS.len()],
             runs: vec![Vec::new(); MODELS.len()],
+            looked: vec![Looked::Through; MODELS.len()],
             held: Vec::new(),
             bad: Vec::new(),
             at: None,
@@ -380,7 +383,7 @@ impl Forecast {
             _ => {}
         }
         match self.sources(self.model_in(side), now_ms).last_key_value() {
-            None if link == Link::Live => Status::NoRuns,
+            None if link == Link::Live && self.looked[self.model_in(side)] == Looked::Through => Status::NoRuns,
             None => waiting,
             Some((last, _)) if step.is_some() => Status::Ended(*last),
             Some(_) if self.is_matched() => Status::Unmatched,
@@ -477,8 +480,8 @@ impl Forecast {
 
     fn hear(&mut self, update: Update, now_ms: i64, pace: Pace) {
         match update {
-            Update::Runs(model, runs) => {
-                self.runs[model] = runs;
+            Update::Runs(model, runs, looked) => {
+                (self.runs[model], self.looked[model]) = (runs, looked);
                 self.links[model] = Link::Live;
             }
             Update::Matched(pair) => self.matched = Some(pair),
@@ -840,7 +843,7 @@ mod tests {
         let mut f = forecast(vec![Listed { run: run(-6), leads: hours(1..=48) }]);
         assert_eq!(f.step(NOON).unwrap().ms, NOON + HOUR_MS, "it opens on the next hour");
         f.at = Some(NOON + 10 * HOUR_MS);
-        f.hear(Update::Runs(0, vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-6), leads: hours(1..=48) }]), NOON, ONCE);
+        f.hear(Update::Runs(0, vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-6), leads: hours(1..=48) }], Looked::Through), NOON, ONCE);
         assert_eq!(f.step(NOON), Some(step(run(-6), 16)));
         f.model = model("ifs");
         assert_eq!(f.step(NOON), None);
@@ -1184,7 +1187,7 @@ mod tests {
         assert!(s.forecast.following.is_empty());
         s.show_forecast();
         assert_eq!(s.forecast.following, [s.forecast.model]);
-        s.hear_forecast(Update::Runs(s.forecast.model, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), leads: hours([1, 2]) }]));
+        s.hear_forecast(Update::Runs(s.forecast.model, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), leads: hours([1, 2]) }], Looked::Through));
         assert_eq!(s.forecast.wanted.len(), 2);
         s.hide_forecast();
         assert!(s.forecast.following.is_empty() && s.forecast.wanted.is_empty());
@@ -1196,16 +1199,34 @@ mod tests {
         s.show_forecast();
         let id = s.forecast.model;
         assert_eq!(s.forecast.status_in(Side::Left, now_ms()), Status::Loading);
-        s.hear_forecast(Update::Runs(id, Vec::new()));
+        s.hear_forecast(Update::Runs(id, Vec::new(), Looked::Through));
         assert_eq!(s.forecast.status_in(Side::Left, now_ms()), Status::NoRuns);
         s.hear_forecast(Update::Offline(id));
         assert_eq!(s.forecast.status_in(Side::Left, now_ms()), Status::Offline);
         s.hear_forecast(Update::Offline(id + 1));
-        s.hear_forecast(Update::Runs(id, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), leads: hours([1, 2]) }]));
+        s.hear_forecast(Update::Runs(id, vec![Listed { run: Run::new(now_ms() / HOUR_MS * HOUR_MS), leads: hours([1, 2]) }], Looked::Through));
         assert_eq!(s.forecast.status_in(Side::Left, now_ms()), Status::Loading);
         let mut shown = shown(&[1]);
         shown.forecast.links.fill(Link::Offline);
         assert_eq!(shown.forecast.status_in(Side::Left, now_ms()), Status::Shown, "what's here stays on show");
+    }
+
+    #[test]
+    fn older_runs_may_be_out_until_they_have_been_looked_for() {
+        let mut s = State::new();
+        s.show_forecast();
+        let id = s.forecast.model;
+        let start = now_ms() / HOUR_MS * HOUR_MS;
+        let mut hear = |runs, looked| {
+            s.hear_forecast(Update::Runs(id, runs, looked));
+            s.forecast.status_in(Side::Left, now_ms())
+        };
+        // A new run's first files are for hours that have come already.
+        let past = Listed { run: Run::new(start - 2 * HOUR_MS), leads: hours([1, 2]) };
+        assert_eq!(hear(vec![past.clone()], Looked::SoFar), Status::Loading);
+        assert_eq!(hear(vec![past.clone()], Looked::Through), Status::NoRuns, "now it's true");
+        let before = Listed { run: Run::new(start - 6 * HOUR_MS), leads: hours(1..=48) };
+        assert_eq!(hear(vec![past, before], Looked::Through), Status::Loading, "its hours are on their way");
     }
 
     // ---- two models side by side

@@ -43,9 +43,17 @@ pub struct Listed {
     pub leads: Vec<Lead>,
 }
 
+/// How far a look for runs has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Looked {
+    /// There may be older ones yet.
+    SoFar,
+    Through,
+}
+
 pub enum Update {
-    /// Every run of a model worth showing, newest first.
-    Runs(usize, Vec<Listed>),
+    /// The runs of a model worth showing, newest first, and whether that's all of them.
+    Runs(usize, Vec<Listed>, Looked),
     /// Both models' runs have been looked through for those that started together.
     Matched([usize; 2]),
     /// A model's servers can't be reached. The feed keeps trying.
@@ -303,7 +311,7 @@ fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
 /// Where a run has finer files, those come before its others, which fill in until they're all out.
 /// `known` holds those found before, and `also` starts of more that are wanted if they're there. Says how long until it's worth
 /// looking again.
-fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<Lead>>, mut tell: impl FnMut(&[Listed])) -> Result<Duration> {
+fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<Lead>>, mut tell: impl FnMut(&[Listed], Looked)) -> Result<Duration> {
     const FURTHEST: usize = 16;
     const MOST_ASKED: usize = 8;
     let first_time = known.is_empty();
@@ -343,12 +351,10 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
         }
         // Told of together, as the finer files may lack a field that the others have.
         if first_time && found.len() > before {
-            tell(&found);
+            tell(&found, Looked::SoFar);
         }
     }
-    if !first_time || found.is_empty() {
-        tell(&found);
-    }
+    tell(&found, Looked::Through);
     *known = found;
     Ok(if waiting || known.is_empty() { LOOK } else { LOOK_LATER })
 }
@@ -381,7 +387,7 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
                     Ok(pages(&first, |url| connection.client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, run, key)).collect())
                 })
             };
-            let pause = match look(model, &mut known[id], &started, now_ms(), list, |found| publish(Update::Runs(id, found.to_vec()))) {
+            let pause = match look(model, &mut known[id], &started, now_ms(), list, |found, looked| publish(Update::Runs(id, found.to_vec(), looked))) {
                 Ok(pause) => {
                     (failures[id], sought[id]) = (0, started);
                     pause
@@ -554,7 +560,7 @@ mod tests {
             asked.set(asked.get() + 1);
             Ok(hrrr.leads(run).into_iter().take(out(run)).collect())
         };
-        let pause = look(hrrr, known, &[], now_ms, list, |found| *told.borrow_mut() = found.to_vec()).unwrap();
+        let pause = look(hrrr, known, &[], now_ms, list, |found, _| *told.borrow_mut() = found.to_vec()).unwrap();
         (told.into_inner(), pause, asked.get())
     }
 
@@ -584,7 +590,7 @@ mod tests {
         // The run of 12Z is out to 30 hours, that of 06Z ends after six days, and that of 00Z goes on to fifteen. The finer
         // files of both are out too, and their others are there in case one of those is damaged.
         let list = |r: Run| Ok(euro.leads(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
-        let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
+        let pause = look(euro, &mut Vec::new(), &[], now, list, |found, _| told = found.to_vec()).unwrap();
         assert_eq!(told.iter().map(|l| (l.run, l.leads.last().unwrap().in_hours())).collect::<Vec<_>>(), [(run(12), 30), (run(6).finer(), 144), (run(6), 144), (run(0).finer(), 360), (run(0), 360)]);
         assert_eq!(pause, LOOK, "the rest is on its way");
         assert!(!is_late(euro, run(12), now));
@@ -595,7 +601,7 @@ mod tests {
         let (hrrr, now) = (MODELS[model("hrrr")], run(23).ms);
         let listed = |also: &[Run]| {
             let mut told = Vec::new();
-            look(hrrr, &mut Vec::new(), also, now, |r| Ok(hrrr.leads(r)), |found| told = found.iter().map(|l| l.run).collect()).unwrap();
+            look(hrrr, &mut Vec::new(), also, now, |r| Ok(hrrr.leads(r)), |found, _| told = found.iter().map(|l| l.run).collect()).unwrap();
             told
         };
         assert!(!listed(&[]).contains(&run(6)));
@@ -613,7 +619,7 @@ mod tests {
                 asked.push(r);
                 Ok(euro.leads(r).into_iter().take(if r == run(12).finer() { fine } else if r > run(12) { 0 } else { 99 }).collect())
             };
-            let pause = look(euro, &mut Vec::new(), &[], now, list, |found| told = found.to_vec()).unwrap();
+            let pause = look(euro, &mut Vec::new(), &[], now, list, |found, _| told = found.to_vec()).unwrap();
             (told.iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), pause, asked)
         };
         let (runs, _, asked) = look_at(470, 0);
@@ -634,7 +640,7 @@ mod tests {
         let (mut told, now) = (Vec::new(), run(12).ms + 225 * 60_000);
         // The last finer hour that's out is one behind.
         let list = |r: Run| Ok(gfs.leads(r).into_iter().take(if r == run(12).finer() { 19 } else if r == run(12) { 20 } else { 999 }).collect());
-        let tell = |found: &[Listed]| {
+        let tell = |found: &[Listed], _| {
             assert!(found.iter().filter(|l| l.run.fine).all(|fine| found.iter().any(|l| l.run == Run::new(fine.run.ms))), "radar is only in the others");
             told = found.to_vec();
         };
@@ -651,7 +657,17 @@ mod tests {
         let (runs, pause, asked) = found(&mut Vec::new(), now, |_| 0);
         assert!(runs.is_empty() && pause == LOOK && asked <= 8, "asked {asked} times");
         let hrrr = MODELS[model("hrrr")];
-        assert!(look(hrrr, &mut Vec::new(), &[], now, |_| Err("no answer".into()), |_| panic!("there's nothing to tell")).is_err());
+        assert!(look(hrrr, &mut Vec::new(), &[], now, |_| Err("no answer".into()), |_, _| panic!("there's nothing to tell")).is_err());
+    }
+
+    #[test]
+    fn a_new_run_with_only_past_hours_out_is_not_the_last_word() {
+        // At 14:55 only the first quarters of 14Z are out, and they've all come.
+        let (hrrr, now) = (MODELS[model("hrrr")], run(14).ms + 55 * 60_000);
+        let mut told = Vec::new();
+        let list = |r: Run| Ok(hrrr.leads(r).into_iter().take(if r == run(14) { 3 } else { 999 }).collect());
+        look(hrrr, &mut Vec::new(), &[], now, list, |found, looked| told.push((found.iter().any(|l| l.leads.iter().any(|lead| l.run.at(*lead) > now)), looked))).unwrap();
+        assert_eq!((told[0], told[told.len() - 1]), ((false, Looked::SoFar), (true, Looked::Through)));
     }
 
     #[test]
