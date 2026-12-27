@@ -137,6 +137,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(forecast::frame(s));
     }
     root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
+    if let Some(header) = forecast::run_header(s) {
+        root = root.child(header);
+    }
     if let Some(panel) = section::panel(s) {
         root = root.child(panel);
     }
@@ -574,7 +577,7 @@ fn knob(t: Theme, on: bool) -> El {
 fn notice_pill(s: &State, notice: &'static str) -> El {
     let t = s.theme;
     let pill = glass(t, row().role("status").px(15.0).h(34.0).items_center().child(text(notice).font(BODY).color(t.ink()))).radius(17.0);
-    row().key("notice").absolute(0.0, clear_top(s) + 2.0).w_full().justify_center().inert().child(pill)
+    row().key("notice").absolute(0.0, clear_top(s) + 2.0 + forecast::run_header_h(s)).w_full().justify_center().inert().child(pill)
 }
 
 fn chevron(t: Theme) -> El {
@@ -688,6 +691,42 @@ mod tests {
             let (card, dock) = (edges(key), edges("dock-surface"));
             assert!(!overlap(card, edges("warnings")) && !overlap(card, edges("warning-panel")), "{open:?} at {card:?} in {size:?}");
             assert!(card[0] >= 0.0 && card[1] >= 0.0 && card[2] <= size[0] && !overlap(card, dock), "{open:?} at {card:?} in {size:?}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_run_fits_in_any_window_and_leaves_the_warnings_in_sight() {
+        type Scene = (&'static str, fn(&mut State));
+        let scenes: [Scene; 5] = [("list", forecast::scene_list), ("older", forecast::scene_older), ("playing", forecast::scene_playing), ("missing", forecast::scene_missing), ("total", forecast::scene_total)];
+        for size in [[920.0, 560.0], [1280.0, 820.0]] {
+            for (what, scene) in scenes {
+                for warned in [false, true] {
+                    let (rt, found) = placed(size, move |s| {
+                        if warned {
+                            scenes::watches(s);
+                        }
+                        scene(s);
+                        s.list_open = warned;
+                    });
+                    let edges = |key: &str| {
+                        let [x, y, w, h] = bounds(&found, key);
+                        [x, y, x + w, y + h]
+                    };
+                    let seen = format!("{what} at {size:?}, warned: {warned}");
+                    if rt.state.is_open(Open::Models) {
+                        let (card, part) = (edges("models-card"), edges("run"));
+                        assert!(card[1] >= TOP_H && !overlap(card, edges("dock-surface")) && part[3] <= card[3] && part[2] <= card[2], "{seen}: {part:?} in {card:?}");
+                        assert!(!warned || !overlap(card, edges("warning-panel")) && edges("warning-panel")[3] - edges("warning-panel")[1] > 100.0, "{seen}");
+                    }
+                    if rt.state.forecast.chosen_run().is_some() {
+                        let header = edges("run-header");
+                        assert!(header[0] >= 0.0 && header[2] <= size[0] && !overlap(header, edges("warnings")), "{seen}: {header:?}");
+                        assert!(!warned || !overlap(header, edges("warning-panel")), "{seen}: {header:?}");
+                        let (back, model) = (edges("run-newest"), edges("model"));
+                        assert!(back[2] <= model[0] && back[2] - back[0] > 60.0 && model[2] <= edges("strip")[2], "{seen}: {back:?} beside {model:?}");
+                    }
+                }
+            }
         }
     }
 

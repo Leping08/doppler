@@ -6,8 +6,10 @@
 
 mod choose;
 pub mod marks;
+mod runs;
 
 pub use choose::{card as choices, height as choices_h};
+pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_playing, scene_total};
 
 use jiff::{Timestamp, ToSpan, Zoned};
 
@@ -109,7 +111,9 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
         return (format!("{left} and {right} forecasts \u{b7} {words}"), bad);
     }
     let (words, bad) = match (statuses[0], time) {
-        (Status::Shown, Some((time, ahead))) => (format!("{time} \u{b7} {ahead}"), false),
+        (Status::Shown, Some((time, ahead))) => (format!("{time} \u{b7} {}", runs::instead_of_ahead(s).unwrap_or(ahead)), false),
+        (Status::Cannot(_), Some((time, _))) => (format!("{time} \u{b7} Nothing from this run"), true),
+        (Status::Cannot(_), None) => ("This run has no hours left".to_owned(), true),
         (Status::Offline, Some((time, _))) => (format!("{time} isn\u{2019}t loaded \u{b7} {}", trouble(s)), true),
         (Status::Offline, None) => (trouble(s).to_owned(), true),
         (Status::NoRuns, _) => ("No recent run has been published".to_owned(), true),
@@ -121,7 +125,12 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
 
 /// The run that a half's hour on show comes from.
 fn run_in(s: &State, side: Side, now: &Zoned) -> Option<Run> {
-    Some(s.forecast.source_in(side, &s.forecast.step(now.timestamp().as_millisecond())?)?.run)
+    s.forecast.run_in(side, &s.forecast.step(now.timestamp().as_millisecond())?)
+}
+
+/// Whether the newest run is older than it should be. One that was chosen is old on purpose.
+fn is_overdue(s: &State, side: Side, now: &Zoned) -> bool {
+    s.forecast.chosen_run().is_none() && s.forecast.is_late(side, now.timestamp().as_millisecond())
 }
 
 /// Which run that is and how old, and whether that's older than it should be.
@@ -130,7 +139,7 @@ fn source(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
     let words = run_words(run.ms, now);
     Some(match s.forecast.link_in(side) {
         Link::Offline => (format!("{words} \u{b7} not updating"), true),
-        _ => (format!("{words} \u{b7} {}", ago((now_ms - run.ms) / 1000)), s.forecast.is_late(side, now_ms)),
+        _ => (format!("{words} \u{b7} {}", ago((now_ms - run.ms) / 1000)), is_overdue(s, side, now)),
     })
 }
 
@@ -151,7 +160,7 @@ pub fn km(km: f64) -> String {
 fn finer_to_come(s: &State, side: Side, now: &Zoned) -> Option<String> {
     let model = model_in(s, side);
     let from = s.forecast.source_in(side, &s.forecast.step(now.timestamp().as_millisecond())?)?;
-    if from.run.fine || !model.has(from.run.finer(), from.lead, s.forecast.field()) {
+    if from.run.fine || s.forecast.chosen_run().is_some() || !model.has(from.run.finer(), from.lead, s.forecast.field()) {
         return None;
     }
     let hours = (model.fine_minutes(from.run)? + 30) / 60;
@@ -190,7 +199,8 @@ fn strip(s: &State, now: &Zoned) -> El {
     let (words, bad) = headline(s, now);
     // The halves can't say this for themselves.
     let words = if let Some(why) = instead(s).filter(|_| s.forecast.is_split()) { format!("{words} \u{b7} {why}") } else { words };
-    let color = if bad { Color::srgb(WARNING) } else { white };
+    let color = |bad: bool| if bad { Color::srgb(WARNING) } else { white };
+    let run = runs::in_strip(s, now.timestamp().as_millisecond()).map(|(words, bad)| text(words).key("strip-run").role("status").font(HEAD).color(color(bad)));
     row()
         .key("strip")
         .w_full()
@@ -201,7 +211,9 @@ fn strip(s: &State, now: &Zoned) -> El {
         .items_center()
         .radius(8.0)
         .fill(s.theme.forecast())
-        .child(row().role("status").shrink().min_w(0.0).child(text(words).font(HEAD).color(color).truncate()))
+        .child(row().role("status").shrink().min_w(0.0).child(text(words).font(HEAD).color(color(bad)).truncate()))
+        .children(run)
+        .children(runs::back_button(s))
         .child(spacer())
         .child(choose::model_button(s, now))
 }
@@ -210,7 +222,7 @@ fn strip(s: &State, now: &Zoned) -> El {
 
 fn timeline(s: &State, now: &Zoned) -> El {
     const GAP: f32 = 10.0;
-    let steps = s.forecast.steps(now.timestamp().as_millisecond());
+    let steps = s.forecast.timeline(now.timestamp().as_millisecond());
     let track = WIDE - playing::W - GAP;
     row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(playing::buttons(s)).child(scrubber(s, &steps, track, now))
 }
@@ -406,7 +418,7 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
         Field::Rate => Some(averaged(s, side, from, now)),
         Field::Smoke => Some(smoke_words(s, side)),
         Field::SmokeOverhead => Some("The air at the ground can still be clear".to_owned()),
-        _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.ms, now).strftime("%a"), hour_of(&at(from.run.ms, now)))),
+        _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.at(from.since), now).strftime("%a"), hour_of(&at(from.run.at(from.since), now)))),
         _ => None,
     });
     let model = model_in(s, side);
@@ -582,6 +594,7 @@ fn missing(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
         (Status::NoRuns, _) => ("No recent run has been published".to_owned(), true),
         (Status::Ended(last), Some(time)) => (format!("No forecast for {time}. It ends {}", when(last, now)), true),
         (Status::Ended(last), None) => (format!("It ends {}", when(last, now)), true),
+        (Status::Cannot(why), _) => (runs::cannot(s, why, now), true),
         (Status::Unmatched, _) => (format!("No total that started with {}\u{2019}s", model_in(s, side.across()).name()), true),
     })
 }

@@ -14,16 +14,19 @@ use rune::AppHandle;
 use super::downloads::{Contents, Downloads, Files, Read, Totals, starts_at};
 use super::field::Field;
 use super::picture::{Picture, assemble_since};
+use super::runs::Fault;
 use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
 use crate::State;
 use crate::feed::tags;
-use crate::net::{Client, Result, is_passing};
+use crate::net::{Client, Result, is_missing, is_passing};
 use crate::recovery::{Connection, Woke, now_ms, retry_after};
 
 const FETCHERS: usize = 5;
 /// Between looks for hours of a run that's still coming out, and for the next run once it's all out.
 const LOOK: Duration = Duration::from_secs(60);
 const LOOK_LATER: Duration = Duration::from_secs(5 * 60);
+/// One of the runs before isn't listed again within this. The map may ask twice while an answer is on its way.
+const JUST_LISTED: Duration = Duration::from_secs(60);
 /// More than any field takes, so that a bad list of contents can't ask for the whole file.
 const MOST_BYTES: u64 = 24 << 20;
 
@@ -61,8 +64,10 @@ pub enum Update {
     /// A model's servers can't be reached. The feed keeps trying.
     Offline(usize),
     Got(Frame, Arc<Picture>),
+    /// What there is of a run that was asked about by itself, which may be nothing.
+    Past(usize, Listed),
     /// It's missing or damaged on every server.
-    Bad(Frame),
+    Bad(Frame, Fault),
 }
 
 /// What the feed's threads share.
@@ -159,6 +164,8 @@ impl Shared {
 enum Ask {
     /// Keep up with a model's runs, two models' or none.
     Follow(Vec<usize>),
+    /// See what there is of these runs, each of a model, instead of any asked about before.
+    Past(Vec<(usize, Run)>),
     Again,
 }
 
@@ -186,6 +193,11 @@ impl Feed {
         self.shared.changed.notify_all();
     }
 
+    /// Looks for these runs in turn, whichever are kept up with.
+    pub fn look_back(&self, runs: Vec<(usize, Run)>) {
+        self.asks.send(Ask::Past(runs)).ok();
+    }
+
     /// A frame has been heard of, so it won't be asked for again by mistake.
     pub fn heard(&self, frame: &Frame) {
         self.shared.finish(frame);
@@ -195,6 +207,14 @@ impl Feed {
     #[cfg(test)]
     pub fn silent() -> Self {
         Self { asks: mpsc::channel().0, shared: Arc::default() }
+    }
+
+    /// One that only notes which runs it's to look for.
+    #[cfg(test)]
+    pub fn noting() -> (Self, impl Fn() -> Vec<Vec<(usize, Run)>>) {
+        let (asks, heard) = mpsc::channel();
+        let looks = move || heard.try_iter().filter_map(|ask| if let Ask::Past(runs) = ask { Some(runs) } else { None }).collect();
+        (Self { asks, shared: Arc::default() }, looks)
     }
 
     /// Time or the network was lost: try now.
@@ -274,7 +294,7 @@ fn escaped(text: &str) -> String {
 // ---- runs
 
 /// A model's runs that have started, newest first.
-fn started(model: &dyn Model, now_ms: i64) -> impl Iterator<Item = Run> {
+pub fn started(model: &dyn Model, now_ms: i64) -> impl Iterator<Item = Run> {
     const DAY_MS: i64 = 24 * HOUR_MS;
     let today = now_ms.div_euclid(DAY_MS);
     let starts = model.runs();
@@ -297,7 +317,7 @@ pub fn is_late(model: &dyn Model, newest: Run, now_ms: i64) -> bool {
 }
 
 /// Whether nothing of a run's files is out yet.
-fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
+pub fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
     /// Finer files that come after the rest come out all at once, and rarely this much sooner than usual.
     const EARLY_MINUTES: i64 = 60;
     let ready = model.ready_minutes(run);
@@ -307,6 +327,15 @@ fn is_too_soon(model: &dyn Model, run: Run, now_ms: i64) -> bool {
         _ => ready / 3,
     };
     (now_ms - run.ms) / 60_000 < soonest
+}
+
+/// Puts what a listing shows of a run in order, without what the model never has.
+fn known_of(model: &dyn Model, run: Run, mut leads: Vec<Lead>) -> Listed {
+    let all = model.leads(run);
+    leads.retain(|lead| all.contains(lead));
+    leads.sort();
+    leads.dedup();
+    Listed { run, leads }
 }
 
 /// Finds the runs worth showing: the newest, those that cover hours it doesn't yet, and always one more to fall back on.
@@ -338,12 +367,9 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
                 None if asked == MOST_ASKED => break,
                 None => {
                     asked += 1;
-                    let mut out = list(run)?;
-                    out.retain(|lead| leads.contains(lead));
-                    out.sort();
-                    out.dedup();
-                    waiting |= out.len() < leads.len() && is_newest;
-                    Listed { run, leads: out }
+                    let listed = known_of(model, run, list(run)?);
+                    waiting |= listed.leads.len() < leads.len() && is_newest;
+                    listed
                 }
             };
             if listed.leads.is_empty() {
@@ -361,6 +387,14 @@ fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, m
     Ok(if waiting || known.is_empty() { LOOK } else { LOOK_LATER })
 }
 
+/// The times of a run that are out.
+fn list(client: &Client, model: usize, run: Run) -> Result<Vec<Lead>> {
+    from_hosts(model, |host| {
+        let (first, model) = (address(host, &MODELS[model].listing(run)), MODELS[model]);
+        Ok(pages(&first, |url| client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, run, key)).collect())
+    })
+}
+
 fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update)) {
     const IDLE: Duration = Duration::from_secs(3600);
     let mut connection = Connection::patient_unnamed();
@@ -372,6 +406,10 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
     let mut due: Vec<Option<Instant>> = vec![None; MODELS.len()];
     let mut failures = vec![0; MODELS.len()];
     let mut matched = false;
+    // The runs to look for by themselves, those that were a moment ago, and how that's going.
+    let mut past: Vec<(usize, Run)> = Vec::new();
+    let mut just_listed: Vec<((usize, Run), Instant)> = Vec::new();
+    let mut trouble = Trouble::default();
     loop {
         // The first of a pair takes another turn, once it's known when the second's runs started.
         let turns: Vec<usize> = following.iter().chain(following.get(1).and(following.first())).copied().collect();
@@ -383,13 +421,7 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
             if due[id].is_some_and(|at| at > Instant::now()) && (!more || failures[id] > 0) {
                 continue;
             }
-            let list = |run| {
-                from_hosts(id, |host| {
-                    let first = address(host, &model.listing(run));
-                    Ok(pages(&first, |url| connection.client.text(url))?.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, run, key)).collect())
-                })
-            };
-            let pause = match look(model, &mut known[id], &started, now_ms(), list, |found, looked| publish(Update::Runs(id, found.to_vec(), looked))) {
+            let pause = match look(model, &mut known[id], &started, now_ms(), |run| list(&connection.client, id, run), |found, looked| publish(Update::Runs(id, found.to_vec(), looked))) {
                 Ok(pause) => {
                     (failures[id], sought[id]) = (0, started);
                     pause
@@ -410,7 +442,26 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
             matched = true;
             publish(Update::Matched([*a, *b]));
         }
-        let pause = following.iter().filter_map(|id| due[*id]).map(|at| at.saturating_duration_since(Instant::now())).min().unwrap_or(IDLE);
+        just_listed.retain(|listed| listed.1.elapsed() < JUST_LISTED);
+        past.retain(|asked| !just_listed.iter().any(|listed| listed.0 == *asked));
+        // One at a time, so that another choice is heard in between.
+        if let Some(&(id, run)) = past.first().filter(|_| trouble.resume.is_none_or(|at| at <= Instant::now())) {
+            match list(&connection.client, id, run) {
+                Ok(leads) => {
+                    trouble = Trouble::default();
+                    just_listed.push((past.remove(0), Instant::now()));
+                    publish(Update::Past(id, known_of(MODELS[id], run, leads)));
+                }
+                Err(error) => {
+                    eprintln!("forecast: {} run {}: {error}", MODELS[id].name(), run.stamp("%Y%m%d%H"));
+                    trouble.failures += 1;
+                    trouble.resume = Some(Instant::now() + retry_after(trouble.failures));
+                    publish(Update::Offline(id));
+                }
+            }
+        }
+        let next_past = (!past.is_empty()).then(|| trouble.resume.unwrap_or_else(Instant::now));
+        let pause = following.iter().filter_map(|id| due[*id]).chain(next_past).map(|at| at.saturating_duration_since(Instant::now())).min().unwrap_or(IDLE);
         let asked = match connection.wait(asks, pause) {
             Woke::Asked(asked) => asked,
             Woke::Slept => {
@@ -431,10 +482,12 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
                     }
                     (following, matched) = (models, false);
                 }
+                Ask::Past(runs) => past = runs,
                 Ask::Again => {
                     connection.reconnect();
                     failures.fill(0);
                     due.fill(None);
+                    trouble = Trouble::default();
                 }
             }
         }
@@ -464,7 +517,7 @@ fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
                     shared.finish(&frame);
                     publish(Update::Offline(frame.model));
                 } else {
-                    publish(Update::Bad(frame));
+                    publish(Update::Bad(frame, if is_missing(&*error) { Fault::Missing } else { Fault::Damaged }));
                 }
             }
         }
@@ -754,8 +807,7 @@ mod tests {
         let wanted: Vec<Lead> = var("HOURS").split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let (client, shared, model) = (Client::patient_unnamed(), Shared::default(), MODELS[id]);
         let out = |run: &Run| {
-            let list = from_hosts(id, |host| pages(&address(host, &model.listing(*run)), |url| client.text(url))).unwrap();
-            let out: Vec<Lead> = list.iter().flat_map(|xml| tags(xml, "Key")).flat_map(|key| leads(model, *run, key)).collect();
+            let out = list(&client, id, *run).unwrap();
             wanted.iter().all(|lead| out.contains(lead))
         };
         let fine = std::env::var("FINE").is_ok();

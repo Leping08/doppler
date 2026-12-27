@@ -28,6 +28,10 @@ Everything can be done with the mouse:
   maps and the settings.
 - The bar at the bottom goes with what the map shows. Over a forecast, the button at its lower left chooses what to show, and the one
   on the violet strip chooses the model and says which run it's from.
+- The card that button opens also changes the run. Click the run's name for a list of those before it, or the arrows beside it to
+  step to the run before or after. The time on show stays put. *Play the runs* goes through them from the oldest to the newest, to
+  show how the forecast for that time changed. While an older one is on show the bar and the map say *Older run*, the timeline has
+  only that run's hours, and *Back to newest* in the bar ends it. Older runs are for a single map, not two side by side.
 
 Keys do the same things, and the menu bar lists them:
 
@@ -100,6 +104,10 @@ left.
   `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
   come out one by one, so later ones may be from the run before. Where a model has every 15 minutes, those have shorter
   marks, and playing goes through time at one speed as steps change from 15 minutes to an hour.
+- `forecast/runs.rs` puts an older run on show, steps from run to run and plays them, up to ten that reach the time on show. They're
+  looked for only once someone asks, one at a time. A run that has nothing for the time is passed over and says why. Totals of
+  every run begin when the newest one did, so a longer run doesn't look wetter: what fell before is taken away, and a run
+  without that hour says it can't be compared. `ui/forecast/runs.rs` has the controls, and what says that it's an older run.
 - Two models side by side always show the same field at the same time, and each half names its model, run and cell size.
   The timeline has only the times both have, until one of them ends. Rain and snow add up from the start of a run, so
   those come from the newest runs that started together. Two models that agree can still both be wrong.
@@ -112,7 +120,7 @@ left.
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Over spin, lines of equal
   height do the same at 6, 3 and 1 decametres. Smoothing rounds off the cells and never goes past the values around it.
   Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/forecast/choose.rs` has the cards that choose
-  the field and the model. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
+  the field, the model and the run. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
 - Higher up there are four fields. The jet stream is the wind at 250 mb, about 6 miles up. Spin aloft shades relative
   vorticity at 500 mb, about 18,000 feet up, with lines of how high that level is: they dip south in a trough and bulge north in
   a ridge. Yellow to purple turns counterclockwise, and storms get their push just ahead of it. Blue turns the other way.
@@ -157,8 +165,8 @@ left.
   `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
   them, and `ui/streets.rs` writes the names and credits. Without them the embedded map still works.
 - `radar.rs` holds what has come from the radar on show, and changes to another one or another tilt.
-- `sounding.rs` is the air above one spot in a forecast. It follows the timeline once that rests, never fetches while it
-  plays, and keeps the last few files in memory. `sounding/source.rs` starts from the run on the map and chooses the model: the GFS for itself, the RAP
+- `sounding.rs` is the air above one spot in a forecast. It follows the timeline and the run once those rest, never fetches while they
+  play, and keeps the last few files in memory. `sounding/source.rs` starts from the run on the map and chooses the model: the GFS for itself, the RAP
   under the HRRR and RRFS, which are read at only a few heights, and the GFS wherever neither will do. The panel says which, and why.
   NOAA's [NOMADS](https://nomads.ncep.noaa.gov) cuts out the piece of the file, two degrees across, so it's never told the
   exact spot. `sounding/feed.rs` asks for one at a time, ten seconds apart as NOAA wishes, and waits longer if it's turned

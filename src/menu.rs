@@ -48,6 +48,7 @@ const MENUS: &[(&str, &[&[Command]])] = &[
     ("Playback", &[
         &[Command::Play],
         &[Command::StepBack, Command::StepForward],
+        &[Command::PlayRuns, Command::OlderRun, Command::NewerRun, Command::NewestRun],
         &[Command::Speed(Speed::Half), Command::Speed(Speed::Normal), Command::Speed(Speed::Double), Command::Speed(Speed::Quadruple)],
         &[Command::Ending(Ending::Stop), Command::Ending(Ending::StartOver), Command::Ending(Ending::Rock)],
     ]),
@@ -200,7 +201,7 @@ mod tests {
         for &command in Command::ALL {
             assert!(listed.contains(&command), "{command:?} is in no menu");
             // Kinds of cloud picture share one that goes through them, and the rest are seldom changed.
-            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::Sounding | Command::Layer(Layer::SunCard | Layer::SunRing)), "{command:?} shows no key");
+            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::PlayRuns | Command::OlderRun | Command::NewerRun | Command::NewestRun | Command::Sounding | Command::Layer(Layer::SunCard | Layer::SunRing)), "{command:?} shows no key");
         }
         assert_eq!(shortcut(Command::PreviousRadar).unwrap().to_string(), "shift+b");
         assert_eq!(shortcut(Command::Play).unwrap().to_string(), "space");

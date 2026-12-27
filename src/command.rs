@@ -22,6 +22,10 @@ pub enum Command {
     Play,
     StepBack,
     StepForward,
+    PlayRuns,
+    OlderRun,
+    NewerRun,
+    NewestRun,
     Speed(Speed),
     Ending(Ending),
     HigherTilt,
@@ -71,6 +75,10 @@ impl Command {
         Command::Play,
         Command::StepBack,
         Command::StepForward,
+        Command::PlayRuns,
+        Command::OlderRun,
+        Command::NewerRun,
+        Command::NewestRun,
         Command::Speed(Speed::Half),
         Command::Speed(Speed::Normal),
         Command::Speed(Speed::Double),
@@ -128,6 +136,10 @@ impl Command {
             Command::Play => "Play",
             Command::StepBack => "Step back",
             Command::StepForward => "Step forward",
+            Command::PlayRuns => "Play the forecast's runs",
+            Command::OlderRun => "The run before, for the same time",
+            Command::NewerRun => "The run after, for the same time",
+            Command::NewestRun => "Back to the newest run",
             Command::Speed(speed) => speed.name(),
             Command::Ending(ending) => ending.name(),
             Command::HigherTilt => "Higher tilt",
@@ -197,6 +209,8 @@ impl Command {
             Command::Theme => "t",
             // Arrows and shortcuts with ⌘ have no text of their own.
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
+            // The card that chooses a run has buttons for them.
+            Command::PlayRuns | Command::OlderRun | Command::NewerRun | Command::NewestRun => return None,
             // `NextClouds` goes through the kinds, and the menus and bars have the rest.
             Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::Sounding => return None,
         })
@@ -225,6 +239,10 @@ impl State {
             Command::Play => self.toggle_play(tx),
             Command::StepBack => self.step(-1),
             Command::StepForward => self.step(1),
+            Command::PlayRuns => self.play_runs(),
+            Command::OlderRun => self.step_run(-1),
+            Command::NewerRun => self.step_run(1),
+            Command::NewestRun => self.show_newest_run(),
             Command::Speed(speed) => self.set_speed(speed),
             Command::Ending(ending) => self.set_ending(ending),
             Command::HigherTilt => self.step_tilt(1),
@@ -266,6 +284,7 @@ impl State {
             Command::Rainfall(period) => self.rainfall.shown == Some(period),
             Command::Forecast => self.forecast.on,
             Command::Play => self.is_playing() || self.forecast.is_playing(),
+            Command::PlayRuns => self.forecast.plays_runs(),
             Command::Speed(speed) => self.playback.pace.speed == speed,
             Command::Ending(ending) => self.playback.pace.ending == ending,
             Command::Dealias => self.unfold,
@@ -294,6 +313,10 @@ impl State {
             // These are of now, or of the past.
             Command::Clouds(_) | Command::NextClouds if self.forecast.on => false,
             Command::Play | Command::StepBack | Command::StepForward if self.forecast.on => self.forecast.steps(now_ms()).len() > 1,
+            Command::PlayRuns => self.can_change_run(),
+            Command::OlderRun => self.can_change_run() && self.forecast.may_have_older(now_ms()),
+            Command::NewerRun => self.can_change_run() && self.forecast.older_run(now_ms()).is_some(),
+            Command::NewestRun => self.forecast.chosen_run().is_some(),
             // The radar and its loop are out of sight.
             Command::Play | Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::NextRadar | Command::PreviousRadar
                 if self.radar_hidden() => false,

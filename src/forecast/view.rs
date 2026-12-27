@@ -6,6 +6,8 @@
 //! Two models can go side by side, one in each half of the map, always with the same field at the same time. Only what
 //! both have is on offer, except that past where one ends, the other goes on alone and the first says so. A total counts
 //! from its run's start, so two of them are only set side by side from runs that started together.
+//!
+//! `runs.rs` puts an older run on show instead.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::feed::{Feed, Frame, Listed, Looked, Update, is_late};
 use super::field::Field;
 use super::picture::Picture;
+use super::runs::{Fault, Older, RUN_SECONDS, Through, Why};
 use super::{HOUR_MS, Lead, MODELS, Model, Run};
 use crate::compare::Side;
 use crate::playback::{Ending, LOOP_REST_SECONDS, Pace, Way};
@@ -86,7 +89,7 @@ impl Step {
 
 /// The model in the half that the bar and the keys don't act on.
 #[derive(Clone, Copy)]
-struct Beside {
+pub(super) struct Beside {
     focus: Side,
     model: usize,
 }
@@ -104,6 +107,8 @@ pub enum Status {
     Ended(i64),
     /// No run of it started with one of the model beside it, so their totals can't be compared.
     Unmatched,
+    /// The older run that was chosen has nothing for this time.
+    Cannot(Why),
 }
 
 pub struct Forecast {
@@ -111,27 +116,29 @@ pub struct Forecast {
     pub on: bool,
     /// Its place in [`MODELS`]. In a split map, the one in the half in focus.
     pub model: usize,
-    beside: Option<Beside>,
+    pub(super) beside: Option<Beside>,
     /// The pair whose runs have been looked through for those that started together.
     matched: Option<[usize; 2]>,
     /// What the user chose, which not every model has.
-    chosen: Field,
+    pub(super) chosen: Field,
     /// Whether each model's servers answer.
     pub links: Vec<Link>,
     /// Each model's runs, newest first.
-    runs: Vec<Vec<Listed>>,
+    pub(super) runs: Vec<Vec<Listed>>,
+    /// The run chosen in place of the newest, and playing through them.
+    pub older: Older,
     /// How far the look for each model's has come.
     looked: Vec<Looked>,
-    held: Vec<(Frame, Arc<Picture>)>,
-    /// Those that couldn't be read, and when.
-    bad: Vec<(Frame, i64)>,
+    pub(super) held: Vec<(Frame, Arc<Picture>)>,
+    /// Those that couldn't be read, why, and when that was.
+    bad: Vec<(Frame, Fault, i64)>,
     /// The time chosen, in Unix milliseconds; `None` is the next there is.
-    at: Option<i64>,
+    pub(super) at: Option<i64>,
     /// When a playing forecast moves on.
     pub next_frame: Option<f64>,
     pub way: Way,
     /// How many times a playing forecast has been through to its end.
-    rounds: u32,
+    pub(super) rounds: u32,
     pub credit_open: bool,
     pub feed: Option<Feed>,
     /// What the feed was last told.
@@ -150,6 +157,7 @@ impl Forecast {
             chosen: kept.field,
             links: vec![Link::Connecting; MODELS.len()],
             runs: vec![Vec::new(); MODELS.len()],
+            older: Older::default(),
             looked: vec![Looked::Through; MODELS.len()],
             held: Vec::new(),
             bad: Vec::new(),
@@ -268,8 +276,12 @@ impl Forecast {
 
     /// Every time to come that one model has the field for, each from the newest run that does.
     fn sources(&self, model: usize, now_ms: i64) -> BTreeMap<i64, Source> {
+        self.newest_of(model, &self.runs[model], now_ms)
+    }
+
+    pub(super) fn newest_of(&self, model: usize, runs: &[Listed], now_ms: i64) -> BTreeMap<i64, Source> {
         let mut sources = BTreeMap::new();
-        for listed in &self.runs[model] {
+        for listed in runs {
             fill_in(&mut sources, self.usable(model, listed, now_ms));
         }
         sources
@@ -292,6 +304,9 @@ impl Forecast {
     /// Every time there is to show, in order. Of two models, those that both have, and then where one ends, the rest of the
     /// other's.
     pub fn steps(&self, now_ms: i64) -> Vec<Step> {
+        if let Some(run) = self.chosen_run() {
+            return self.own_steps(run, now_ms);
+        }
         let alone = |side: Side, (ms, from): (i64, Source)| Step { ms, from: side.pick([Some(from), None], [None, Some(from)]) };
         let left = self.sources(self.model_in(Side::Left), now_ms);
         if self.beside.is_none() {
@@ -331,46 +346,54 @@ impl Forecast {
         steps.get(self.index(&steps)).copied()
     }
 
-    fn frame(&self, model: usize, from: Source) -> Frame {
+    pub(super) fn frame(&self, model: usize, from: Source) -> Frame {
         Frame { model, field: self.field(), run: from.run, lead: from.lead, since: from.since }
     }
 
     fn is_bad(&self, frame: &Frame) -> bool {
-        self.bad.iter().any(|bad| bad.0 == *frame)
+        self.fault(frame).is_some()
+    }
+
+    pub(super) fn fault(&self, frame: &Frame) -> Option<Fault> {
+        self.bad.iter().find(|bad| bad.0 == *frame).map(|bad| bad.1)
     }
 
     /// The picture in a half for a step: its own, or while that's on its way, an older run's for the same time. Totals side
-    /// by side must be from the runs that match.
+    /// by side must be from the runs that match, and one of a run that was chosen from that run.
     pub fn picture_in(&self, side: Side, step: &Step) -> Option<&Arc<Picture>> {
+        self.held_in(side, step).map(|held| &held.1)
+    }
+
+    fn held_in(&self, side: Side, step: &Step) -> Option<&(Frame, Arc<Picture>)> {
         let (from, model, field) = (step.source(side)?, self.model_in(side), self.field());
-        let exact = self.beside.is_some() && field.is_total();
+        let exact = self.is_exact() || self.beside.is_some() && field.is_total();
         let fits = |(frame, _): &&(Frame, Arc<Picture>)| {
-            frame.model == model && frame.field == field && frame.run.at(frame.lead) == step.ms && (!exact || frame.run.ms == from.run.ms)
+            frame.model == model && frame.field == field && frame.run.at(frame.lead) == step.ms && frame.since == from.since && (!exact || frame.run.ms == from.run.ms)
         };
-        self.held.iter().filter(fits).max_by_key(|(frame, _)| frame.run).map(|held| &held.1)
+        self.held.iter().filter(fits).max_by_key(|(frame, _)| frame.run)
     }
 
     /// The run and time that a half's picture is from, or will be.
     pub fn source_in(&self, side: Side, step: &Step) -> Option<Source> {
-        let picture = self.picture_in(side, step).map(|picture| Source::new(picture.run, picture.lead));
-        picture.or(step.source(side))
+        let held = self.held_in(side, step).map(|(frame, _)| Source { run: frame.run, lead: frame.lead, since: frame.since });
+        held.or(step.source(side))
     }
 
     fn frames<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = Frame> + 'a {
         self.sides().iter().filter_map(|side| Some(self.frame(self.model_in(*side), step.source(*side)?)))
     }
 
-    fn holds(&self, frame: &Frame) -> bool {
+    pub(super) fn holds(&self, frame: &Frame) -> bool {
         self.held.iter().any(|held| held.0 == *frame)
     }
 
     /// Everything a step has to show is here.
     pub fn has(&self, step: &Step) -> bool {
-        self.frames(step).all(|frame| self.holds(&frame))
+        step.from != [None; 2] && self.frames(step).all(|frame| self.holds(&frame))
     }
 
     /// There's a picture for every half that will have one.
-    fn can_show(&self, step: &Step) -> bool {
+    pub(super) fn can_show(&self, step: &Step) -> bool {
         self.sides().iter().all(|side| step.source(*side).is_none() || self.picture_in(*side, step).is_some())
     }
 
@@ -390,6 +413,13 @@ impl Forecast {
             Some(step) if self.picture_in(side, &step).is_some() => return Status::Shown,
             Some(step) if step.source(side).is_some() => return waiting,
             _ => {}
+        }
+        if let Some(run) = self.chosen_run() {
+            return match step.map(|step| self.stand(run, step.ms, now_ms)) {
+                Some(Some(Err(why))) => Status::Cannot(why),
+                Some(_) => waiting,
+                None => Status::Cannot(Why::Over),
+            };
         }
         match self.sources(self.model_in(side), now_ms).last_key_value() {
             None if link == Link::Live && self.looked[self.model_in(side)] == Looked::Through => Status::NoRuns,
@@ -412,16 +442,20 @@ impl Forecast {
     // ---- what to fetch
 
     /// The frames to have at hand that aren't yet, most wanted first.
-    fn to_fetch(&self, now_ms: i64, pace: Pace) -> Vec<Frame> {
+    pub(super) fn to_fetch(&self, now_ms: i64, pace: Pace) -> Vec<Frame> {
         self.near(now_ms, pace).into_iter().filter(|frame| !self.holds(frame)).collect()
     }
 
     /// The frames to have at hand, most wanted first: as many as there's room for, or those fetched last would push out others
     /// that are then fetched again. How large one is shows once another like it is here.
     fn near(&self, now_ms: i64, pace: Pace) -> Vec<Frame> {
-        let steps = self.steps(now_ms);
-        let index = self.index(&steps);
-        let ahead = if self.is_playing() { ((AHEAD_SECONDS / self.rest(&steps, index, pace)).ceil() as usize).min(MOST_AHEAD) } else { AHEAD };
+        let (steps, index) = self.reel(now_ms);
+        let ahead = match self.older.through {
+            _ if self.is_playing() => ((AHEAD_SECONDS / self.rest(&steps, index, pace)).ceil() as usize).min(MOST_AHEAD),
+            Through::Hours => AHEAD,
+            // The next step may as well be to the run before.
+            Through::Runs => 1,
+        };
         let coming = if self.is_playing() { self.coming(index, steps.len(), pace) } else { (index..steps.len()).collect() };
         let behind = match self.way {
             Way::Onward => index.checked_sub(1),
@@ -437,7 +471,15 @@ impl Forecast {
             room = left.unwrap_or(0);
             left.is_some()
         };
-        near.into_iter().flat_map(|i| self.frames(&steps[i])).take_while(fits).collect()
+        // What's on show stays up until the oldest run is here to start from.
+        let shown = self.step(now_ms).filter(|_| self.older.starting);
+        let mut frames: Vec<Frame> = shown.iter().flat_map(|step| self.frames(step)).collect();
+        for frame in near.into_iter().flat_map(|i| self.frames(&steps[i])) {
+            if !frames.contains(&frame) {
+                frames.push(frame);
+            }
+        }
+        frames.into_iter().take_while(fits).collect()
     }
 
     /// The steps in the order that playing will show them from here, each where it first comes up.
@@ -457,7 +499,10 @@ impl Forecast {
 
     /// How long to stay on a step while playing, in seconds. Where some hours come in quarters, every step gets as long as the time to
     /// the one it's going to.
-    fn rest(&self, steps: &[Step], index: usize, pace: Pace) -> f64 {
+    pub(super) fn rest(&self, steps: &[Step], index: usize, pace: Pace) -> f64 {
+        if self.older.through == Through::Runs {
+            return RUN_SECONDS / pace.speed.times();
+        }
         let hours = |pair: &[Step]| (pair[1].ms - pair[0].ms) as f64 / HOUR_MS as f64;
         if !steps.windows(2).any(|pair| hours(pair) < 1.0) {
             return FRAME_SECONDS / pace.speed.times();
@@ -466,20 +511,28 @@ impl Forecast {
         self.sides().len() as f64 * HOUR_SECONDS * steps[from..].windows(2).next().map_or(1.0, hours).min(1.0) / pace.speed.times()
     }
 
-    fn keep(&mut self, frame: Frame, picture: Arc<Picture>, now_ms: i64, pace: Pace) {
+    pub(super) fn keep(&mut self, frame: Frame, picture: Arc<Picture>, now_ms: i64, pace: Pace) {
         self.held.retain(|held| held.0 != frame);
         self.held.push((frame, picture));
         let (models, field, shown) = (self.models().collect::<Vec<_>>(), self.field(), self.step(now_ms).map_or(now_ms, |step| step.ms));
         let near = self.near(now_ms, pace);
-        let steps = self.steps(now_ms);
-        let coming: Vec<i64> = if self.is_playing() { self.coming(self.index(&steps), steps.len(), pace).into_iter().map(|i| steps[i].ms).collect() } else { Vec::new() };
+        let (steps, index) = self.reel(now_ms);
+        let through = self.older.through;
+        let coming = if self.is_playing() { self.coming(index, steps.len(), pace) } else { Vec::new() };
+        let coming: Vec<(i64, Vec<Frame>)> = coming.into_iter().map(|i| (steps[i].ms, self.frames(&steps[i]).collect())).collect();
+        // Hours go by with whichever run's pictures are here, but the runs for one hour each need their own.
+        let comes = |(ms, frames): &(i64, Vec<Frame>), frame: &Frame| match through {
+            Through::Hours => *ms == frame.run.at(frame.lead),
+            Through::Runs => frames.contains(frame),
+        };
+        let run_shown = self.chosen_run().or(self.newest_at(shown).map(|newest| newest.run.ms)).unwrap_or(shown);
         // Those wanted now stay. Another field's go first, then those that playing will come to last, or that are furthest from the one
         // on show.
         let use_of = |frame: &Frame| {
             let ms = frame.run.at(frame.lead);
-            let turns = coming.iter().position(|coming| *coming == ms).unwrap_or(coming.len());
+            let turns = coming.iter().position(|step| comes(step, frame)).unwrap_or(coming.len());
             let (away, behind) = ((ms - shown).abs(), ms < shown);
-            (!near.contains(frame), !models.contains(&frame.model) || frame.field != field, turns, away * if behind { 3 } else { 1 })
+            (!near.contains(frame), !models.contains(&frame.model) || frame.field != field, turns, away * if behind { 3 } else { 1 }, (frame.run.ms - run_shown).abs())
         };
         while self.held.iter().map(|held| held.1.bytes()).sum::<usize>() > MOST_BYTES && self.held.len() > 1 {
             let least = (0..self.held.len()).max_by_key(|&i| use_of(&self.held[i].0)).expect("there's more than one");
@@ -487,10 +540,15 @@ impl Forecast {
         }
     }
 
-    fn hear(&mut self, update: Update, now_ms: i64, pace: Pace) {
+    pub(super) fn hear(&mut self, update: Update, now_ms: i64, pace: Pace) {
         match update {
             Update::Runs(model, runs, looked) => {
+                runs.iter().for_each(|listed| self.hear_of_run(model, listed, now_ms));
                 (self.runs[model], self.looked[model]) = (runs, looked);
+                self.links[model] = Link::Live;
+            }
+            Update::Past(model, listed) => {
+                self.hear_of_run(model, &listed, now_ms);
                 self.links[model] = Link::Live;
             }
             Update::Matched(pair) => self.matched = Some(pair),
@@ -502,8 +560,8 @@ impl Forecast {
                     feed.heard(&frame);
                 }
             }
-            Update::Bad(frame) => {
-                self.bad.push((frame, now_ms));
+            Update::Bad(frame, fault) => {
+                self.bad.push((frame, fault, now_ms));
                 if let Some(feed) = &self.feed {
                     feed.heard(&frame);
                 }
@@ -513,7 +571,8 @@ impl Forecast {
 
     /// Follows the clock: hours pass, damaged files are worth another try, and what nobody looks at is dropped.
     fn tidy(&mut self, now_ms: i64) {
-        self.bad.retain(|bad| now_ms - bad.1 < BAD_MS);
+        self.bad.retain(|bad| now_ms - bad.2 < BAD_MS);
+        self.tidy_runs(now_ms);
         self.held.retain(|(frame, _)| frame.run.at(frame.lead) > now_ms - HOUR_MS);
         if !self.on && self.closed_ms.is_some_and(|at| now_ms - at > LINGER_MS) {
             self.held.clear();
@@ -538,6 +597,7 @@ impl State {
         self.forecast.on = true;
         (self.forecast.at, self.forecast.next_frame, self.forecast.closed_ms) = (None, None, None);
         self.forecast.way = Way::Onward;
+        self.forecast.forget_run(now_ms());
         self.await_forecast();
         self.steer_forecast();
     }
@@ -563,6 +623,8 @@ impl State {
         let was_on = std::mem::take(&mut self.forecast.on);
         if was_on {
             self.forecast.beside = None;
+            self.forecast.forget_run(now_ms());
+            self.forecast.older.listing = false;
             (self.forecast.next_frame, self.forecast.credit_open, self.forecast.closed_ms) = (None, false, Some(now_ms()));
             self.close_sounding();
             self.steer_forecast();
@@ -576,6 +638,7 @@ impl State {
         if model == self.forecast.model {
             return;
         }
+        self.leave_runs();
         if let Some(beside) = self.forecast.beside.as_mut().filter(|beside| beside.model == model) {
             beside.model = self.forecast.model;
         }
@@ -596,6 +659,7 @@ impl State {
     /// Splits the map for a second model beside the one on show, or goes back to the one in focus.
     pub fn toggle_beside(&mut self) {
         self.forecast.credit_open = false;
+        self.leave_runs();
         self.forecast.beside = match self.forecast.beside {
             Some(_) => None,
             None => Some(Beside { focus: Side::Left, model: self.forecast.best_beside(now_ms()) }),
@@ -638,21 +702,45 @@ impl State {
         self.steer_forecast();
     }
 
+    /// Shows one of the hours or runs that are gone through.
+    pub(super) fn show_reel(&mut self, reel: &[Step], index: usize) {
+        match reel.get(index).and_then(|step| Some((step.ms, step.source(Side::Left)?.run.ms))) {
+            Some((at, run)) if self.forecast.older.through == Through::Runs => {
+                self.forecast.show_run(run, at, now_ms());
+                self.steer_forecast();
+            }
+            _ => self.show_step(index),
+        }
+    }
+
+    /// Stops playing, whichever it is.
+    fn pause_forecast(&mut self) {
+        if self.forecast.next_frame.take().is_some() && self.forecast.older.through == Through::Runs {
+            self.forecast.rest_on_run(now_ms());
+        }
+    }
+
     /// Shows the hour nearest a time, once there's one.
     pub fn show_forecast_at(&mut self, ms: i64) {
         self.forecast.at = Some(ms);
         self.steer_forecast();
     }
 
+    fn go_by_hours(&mut self) {
+        self.pause_forecast();
+        self.forecast.way = Way::Onward;
+        self.forecast.go_by_hours(now_ms());
+    }
+
     pub fn step_forecast(&mut self, by: i32) {
-        (self.forecast.next_frame, self.forecast.way) = (None, Way::Onward);
+        self.go_by_hours();
         let steps = self.forecast.steps(now_ms());
         self.show_step(self.forecast.index(&steps).saturating_add_signed(by as isize));
     }
 
     /// Pauses on the hour nearest a point along the timeline, from 0 at the first to 1 at the last.
     pub fn scrub_forecast(&mut self, along: f32) {
-        (self.forecast.next_frame, self.forecast.way) = (None, Way::Onward);
+        self.go_by_hours();
         let steps = self.forecast.steps(now_ms());
         let away = |step: &Step| (along_steps(&steps, step.ms) - along).abs();
         let nearest = (0..steps.len()).min_by(|&a, &b| away(&steps[a]).total_cmp(&away(&steps[b])));
@@ -661,7 +749,10 @@ impl State {
 
     /// Plays on from the step on show, or pauses. From the last it starts over, unless it's to rock back from there.
     pub fn play_forecast(&mut self) {
-        if self.forecast.next_frame.take().is_none() {
+        if self.forecast.is_playing() {
+            self.pause_forecast();
+        } else {
+            self.forecast.go_by_hours(now_ms());
             let steps = self.forecast.steps(now_ms());
             if self.forecast.index(&steps) + 1 >= steps.len() && self.playback.pace.ending != Ending::Rock {
                 self.show_step(0);
@@ -673,13 +764,16 @@ impl State {
     }
 
     /// Has a playing forecast stay on the step on show for as long as it should, or stop if there's nothing after it.
-    fn rest_on_step(&mut self, steps: &[Step]) {
-        let (pace, index) = (self.playback.pace, self.forecast.index(steps));
+    pub(super) fn rest_on_step(&mut self) {
+        let (pace, (steps, index)) = (self.playback.pace, self.forecast.reel(now_ms()));
         let is_last = index + 1 >= steps.len();
         self.forecast.rounds += is_last as u32;
         let goes_on = pace.ending.after(index, steps.len(), self.forecast.way).is_some() && !(is_last && self.forecast.rounds >= MOST_ROUNDS);
-        let rest = self.forecast.rest(steps, index, pace);
-        self.forecast.next_frame = goes_on.then_some(self.now + if is_last { rest.max(LOOP_REST_SECONDS) } else { rest });
+        if !goes_on {
+            return self.pause_forecast();
+        }
+        let rest = self.forecast.rest(&steps, index, pace);
+        self.forecast.next_frame = Some(self.now + if is_last { rest.max(LOOP_REST_SECONDS) } else { rest });
     }
 
     /// Moves a playing forecast on when it's time, once the next step is here. Says whether it moved.
@@ -687,14 +781,17 @@ impl State {
         if self.forecast.next_frame.is_none_or(|at| self.now < at) {
             return false;
         }
-        let steps = self.forecast.steps(now_ms());
-        let next = self.playback.pace.ending.after(self.forecast.index(&steps), steps.len(), self.forecast.way);
+        if self.forecast.older.starting {
+            return self.start_runs();
+        }
+        let (steps, index) = self.forecast.reel(now_ms());
+        let next = self.playback.pace.ending.after(index, steps.len(), self.forecast.way);
         match next.and_then(|(next, way)| Some((next, way, steps.get(next)?))) {
-            None => self.forecast.next_frame = None,
+            None => self.pause_forecast(),
             Some((next, way, step)) if self.forecast.can_show(step) => {
                 self.forecast.way = way;
-                self.show_step(next);
-                self.rest_on_step(&steps);
+                self.show_reel(&steps, next);
+                self.rest_on_step();
             }
             // It's told when a picture lands.
             Some(_) => return false,
@@ -710,6 +807,7 @@ impl State {
         self.forecast.tidy(now);
         // A snapshot's made-up pictures stand in for the feed's.
         let looking = self.forecast.on && self.in_sight() && self.online() && !self.staged;
+        self.steer_runs(looking);
         let following: Vec<usize> = if looking { self.forecast.models().collect() } else { Vec::new() };
         let wanted = if looking { self.forecast.to_fetch(now, self.playback.pace) } else { Vec::new() };
         let Some(feed) = &self.forecast.feed else { return };
@@ -733,7 +831,8 @@ impl State {
 
     /// There's nothing more to wait for.
     pub fn forecast_settled(&self) -> bool {
-        !self.forecast.on || self.forecast.sides().iter().all(|side| self.forecast.status_in(*side, now_ms()) != Status::Loading)
+        let is_busy = (self.forecast.older.is_waiting() || self.forecast.older.is_looking()) && self.forecast.link_in(Side::Left) != Link::Offline;
+        !self.forecast.on || !is_busy && self.forecast.sides().iter().all(|side| self.forecast.status_in(*side, now_ms()) != Status::Loading)
     }
 
     /// Puts made-up pictures on the map, for a scene.
@@ -840,8 +939,8 @@ mod tests {
         assert_eq!(from(&f, NOON + 1), [(1, true), (2, true), (3, false), (4, false)]);
         assert_eq!(from(&f, NOON + HOUR_MS), [(2, true), (3, false), (4, false)], "an hour that has come isn't a forecast");
         // A damaged file gives way to the run before, and an hour no run has is left out.
-        f.hear(Update::Bad(f.frame(0, hour(run(0), 2))), NOON, ONCE);
-        f.hear(Update::Bad(f.frame(0, hour(run(-1), 5))), NOON, ONCE);
+        f.hear(Update::Bad(f.frame(0, hour(run(0), 2)), Fault::Damaged), NOON, ONCE);
+        f.hear(Update::Bad(f.frame(0, hour(run(-1), 5)), Fault::Damaged), NOON, ONCE);
         assert_eq!(from(&f, NOON + 1), [(1, true), (2, false), (3, false)]);
         f.tidy(NOON + BAD_MS);
         assert_eq!(from(&f, NOON + 1).len(), 4, "it's worth another try later");
@@ -936,7 +1035,7 @@ mod tests {
         let from = |f: &Forecast| f.steps(NOON).iter().map(|s| s.source(Side::Left).unwrap()).collect::<Vec<_>>();
         assert_eq!(from(&f), [hour(run(0), 1), hour(run(0), 2), hour(run(-1).finer(), 4), hour(run(-1), 5)]);
         // A damaged finer file gives way to the same run's other.
-        f.hear(Update::Bad(f.frame(0, hour(run(-1).finer(), 4))), NOON, ONCE);
+        f.hear(Update::Bad(f.frame(0, hour(run(-1).finer(), 4)), Fault::Damaged), NOON, ONCE);
         assert_eq!(from(&f)[2], hour(run(-1), 4));
         // The coarser picture stays up until the finer one is here.
         f.runs[0].insert(0, Listed { run: run(0).finer(), leads: hours([1, 2]) });

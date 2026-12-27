@@ -66,6 +66,9 @@ pub enum Status {
     NoHour,
 }
 
+/// A time, and the run it's from if one has it.
+type Moment = (i64, Option<i64>);
+
 /// The tool, while it's on.
 #[derive(Default)]
 pub struct Sounding {
@@ -76,8 +79,8 @@ pub struct Sounding {
     pub shown: Option<Shown>,
     /// How far down the diagram the pointer is, from 0 at the top to 1 at the bottom.
     pub hover: Option<f32>,
-    /// The time on the timeline, and when that will have rested there long enough.
-    due: Option<(i64, f64)>,
+    /// The time and run on the map, and when they'll have rested there long enough.
+    due: Option<(Moment, f64)>,
     status: Option<Status>,
 }
 
@@ -199,7 +202,9 @@ impl State {
         let Some(step) = step else { return (Fetch::Nothing, Status::NoHour) };
         let side = side_of(on, &self.forecast);
         let map = MODELS[self.forecast.model_in(side)].id();
-        let all = choices(map, step.source(side).map(|from| from.run), step.ms, at, now_ms);
+        let run = self.forecast.run_meant(side, &step);
+        let all = choices(map, run, step.ms, at, now_ms);
+        let moment = (step.ms, run.map(|run| run.ms));
         self.soundings.gone.retain(|gone| gone.2 > now_ms);
         let gone = |choice: &&Choice| self.soundings.gone.iter().find(|gone| gone.0 == choice.ask).map(|gone| gone.1);
         let Some(choice) = all.iter().find(|choice| gone(choice).is_none()) else {
@@ -207,7 +212,7 @@ impl State {
             return (Fetch::Nothing, if damaged { Status::Damaged } else { Status::NotOut });
         };
         if let Some(block) = self.soundings.held.iter().find(|held| held.0 == choice.ask).map(|held| held.1.clone()) {
-            on.due = Some((step.ms, self.now));
+            on.due = Some((moment, self.now));
             if on.shown.as_ref().is_none_or(|shown| shown.choice != *choice) {
                 on.shown = block.column(at).map(|column| Shown::new(*choice, column));
             }
@@ -216,11 +221,11 @@ impl State {
         }
         // A click is answered right away. The timeline has to come to rest.
         let due = match on.due {
-            Some((ms, due)) if ms == step.ms => due,
+            Some((before, due)) if before == moment => due,
             Some(_) => self.now + SETTLE_SECONDS,
             None => self.now,
         };
-        on.due = Some((step.ms, due));
+        on.due = Some((moment, due));
         let status = match self.soundings.line {
             _ if !online => Status::Offline,
             Line::Offline => Status::Offline,
@@ -500,5 +505,71 @@ mod tests {
         s.soundings.hear(Update::Here(ask, Arc::new(Block::made_up([60, 10], &Example::Icy.profile()))), now);
         s.steer_sounding_at(now);
         assert_eq!((s.sounding_status(), hour_shown(&s)), (Status::Nothing, None));
+    }
+
+    /// The same with the runs before it out too, and one of them on show.
+    fn over_an_older_run(back: i64) -> (State, Receiver<Tell>, i64, i64) {
+        let (mut s, tells, now) = over_a_forecast();
+        let newest = s.forecast.newest(Side::Left).unwrap().ms;
+        let runs = (0..12).map(|back| Run::new(newest - back * HOUR_MS)).map(|run| crate::forecast::feed::Listed { run, leads: MODELS[0].leads(run) });
+        s.step_forecast(1);
+        s.show_example_runs(runs.collect());
+        s.step_run(-back as i32);
+        assert_eq!(s.forecast.older_run(now), Some(newest - back * HOUR_MS));
+        (s, tells, now, newest)
+    }
+
+    #[test]
+    fn a_sounding_is_from_the_older_run_on_show_or_says_why_not() {
+        let (mut s, _tells, now, newest) = over_an_older_run(2);
+        let at = s.forecast_ms().unwrap();
+        s.sound(norman());
+        let ask = s.soundings.told.unwrap();
+        assert_eq!((ask.maker, ask.run.ms, ask.valid_ms()), (Maker::Rap, newest - 2 * HOUR_MS, at));
+        answer(&mut s, now);
+        assert_eq!(s.sounding_status(), Status::Current);
+        // It goes on following it back.
+        s.step_run(-1);
+        rest(&mut s, now);
+        let ask = s.soundings.told.unwrap();
+        assert_eq!((ask.run.ms, ask.valid_ms()), (newest - 3 * HOUR_MS, at));
+        // Where that run's file is gone, another's says that it's not the one on the map.
+        s.soundings.hear(Update::Gone(ask, Gone::Missing), now);
+        s.steer_sounding_at(now);
+        answer(&mut s, now);
+        let choice = s.soundings.on.as_ref().unwrap().shown.as_ref().unwrap().choice;
+        assert!(choice.ask.run.ms != newest - 3 * HOUR_MS && choice.older == source::Older::NotOut);
+    }
+
+    #[test]
+    fn no_sounding_is_fetched_while_the_runs_play_or_are_stepped_through() {
+        let (mut s, tells, now, newest) = over_an_older_run(1);
+        s.sound(norman());
+        answer(&mut s, now);
+        asked(&tells);
+        for _ in 0..4 {
+            s.step_run(-1);
+            s.now += 0.1;
+            s.steer_sounding_at(now);
+        }
+        assert!(asked(&tells).is_empty() && s.sounding_status() == Status::Loading);
+        s.now += SETTLE_SECONDS;
+        s.steer_sounding_at(now);
+        assert_eq!(s.soundings.told.unwrap().run.ms, newest - 5 * HOUR_MS, "only the one it rests on");
+        answer(&mut s, now);
+        asked(&tells);
+        s.set_ending(crate::playback::Ending::Stop);
+        s.play_runs();
+        for _ in 0..12 {
+            s.now += 2.0;
+            s.play_on();
+            if s.forecast.is_playing() {
+                s.steer_sounding_at(now);
+                assert!(asked(&tells).is_empty());
+            }
+        }
+        assert!(!s.forecast.is_playing(), "it's through them all");
+        rest(&mut s, now);
+        assert_eq!(s.soundings.told.unwrap().run.ms, newest);
     }
 }

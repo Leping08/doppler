@@ -1,11 +1,11 @@
-//! The two buttons in a forecast's bar and the cards that rise from them: what to show, and which model it's from.
+//! The two buttons in a forecast's bar and the cards that rise from them: what to show, and which model and run it's from.
 
 use super::*;
 use crate::forecast::field::Group;
 
 const FIELDS_W: f32 = 752.0;
-const MODELS_W: f32 = 610.0;
-const PAD: f32 = 8.0;
+const MODELS_W: f32 = 412.0 + runs::W;
+pub(super) const PAD: f32 = 8.0;
 const HEAD_H: f32 = 22.0;
 const FIELD_H: f32 = 27.0;
 const CELL_H: f32 = 44.0;
@@ -43,17 +43,18 @@ pub fn model_button(s: &State, now: &Zoned) -> El {
     // Side by side, each half says which run it's from.
     let run = run_in(s, side, now).filter(|_| !s.forecast.is_split());
     let (run, old) = match run {
-        Some(run) => (format!(" \u{b7} {}", run_words(run.ms, now)), s.forecast.is_late(side, now.timestamp().as_millisecond())),
+        Some(run) => (format!(" \u{b7} {}", run_words(run.ms, now)), is_overdue(s, side, now)),
         None => (String::new(), false),
     };
     let cut_off = !s.forecast.is_split() && s.forecast.link_in(side) == Link::Offline;
     let words = format!("{whose}{model}{run}{}", if cut_off { " \u{b7} not updating" } else { "" });
-    let color = if old || cut_off { Color::srgb(WARNING) } else { white };
+    let is_older = s.forecast.older_run(now.timestamp().as_millisecond()).is_some();
+    let color = if old || cut_off || is_older { Color::srgb(WARNING) } else { white };
     let arrow = Shape::new().stroke(vec![[1.5, 6.0], [4.5, 3.0], [7.5, 6.0]], 1.4, white);
     row()
         .key("model")
         .role("button")
-        .label(format!("{words}. Choose the model"))
+        .label(format!("{words}. Choose the model and the run"))
         .help(if old || cut_off { OLD_RUN.to_owned() } else { about_run(s, side, now) })
         .h(22.0)
         .px(9.0)
@@ -63,7 +64,10 @@ pub fn model_button(s: &State, now: &Zoned) -> El {
         .fill(white.alpha(if open { 0.28 } else { 0.17 }))
         .hover(white.alpha(0.1))
         .focusable(true)
-        .on_press(|s: &mut State| s.toggle(Open::Models))
+        .on_press(|s: &mut State| {
+            s.forecast.older.listing = false;
+            s.toggle(Open::Models);
+        })
         .child(text(words).font(CLOCK).color(color))
         .child(canvas(arrow).size(9.0, 9.0))
 }
@@ -81,7 +85,7 @@ pub fn height(s: &State) -> Option<f32> {
         Open::Fields => HEAD_H + groups(s).iter().map(|g| g.1.len()).max().unwrap_or(0) as f32 * FIELD_H,
         Open::Models => {
             let rows = MODELS.len().div_ceil(ACROSS) as f32;
-            HEAD_H + rows * (CELL_H + CELL_GAP) + if s.forecast.is_split() { HALVES_H } else { 0.0 }
+            (HEAD_H + rows * (CELL_H + CELL_GAP) + if s.forecast.is_split() { HALVES_H } else { 0.0 }).max(runs::height(s))
         }
         _ => return None,
     };
@@ -145,7 +149,7 @@ fn models(s: &State) -> El {
         choices = choices.child(row().w_full().pb(CELL_GAP).gap(CELL_GAP).children(cells.by_ref().take(ACROSS)));
     }
     let line = el().w(1.0).h_full().fill(t.tint(0.09));
-    row().w(MODELS_W).padding(PAD).gap(12.0).child(choices).child(line).child(run_words_on_show(s, &now).w(198.0))
+    row().w(MODELS_W).padding(PAD).gap(12.0).child(choices).child(line).child(runs::part(s, &now))
 }
 
 fn model_cell(s: &State, i: usize, model: &'static dyn Model) -> El {
@@ -177,14 +181,4 @@ fn model_cell(s: &State, i: usize, model: &'static dyn Model) -> El {
         .child(text(format!("{cells}, {reach}")).font(TICK).color(detail));
     // The one in the half that isn't being chosen for.
     if across { cell.border(1.5, t.forecast()) } else { cell }
-}
-
-/// Which run the hour on show is from, and what to know about it.
-fn run_words_on_show(s: &State, now: &Zoned) -> El {
-    let (t, side) = (s.theme, s.forecast.focus());
-    let small = |words: String, color: Color| text(words).font(SMALL).color(color).wrap().w_full();
-    let words = col().key("run").gap(3.0).child(head(t, "Run on show").px(0.0));
-    let Some((run, old)) = source(s, side, now) else { return words.child(small("None has been found yet".to_owned(), t.soft())) };
-    let words = words.child(text(run).font(CLOCK).color(if old { t.amber() } else { t.ink() })).child(small(format!("Its points are {} apart", detail(s, side, now)), t.soft()));
-    if old { words.child(small(OLD_RUN.to_owned(), t.amber())) } else { words.children(finer_to_come(s, side, now).map(|finer| small(finer, t.soft()))) }
 }

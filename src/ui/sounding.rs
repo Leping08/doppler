@@ -58,6 +58,12 @@ pub fn left(s: &State) -> Option<f32> {
     place(s).map(|[x, ..]| x).filter(|x| *x > MARGIN)
 }
 
+/// The left and right edges of the map that's clear of every panel.
+pub fn between(s: &State) -> [f32; 2] {
+    let left = place(s).filter(|[x, ..]| *x <= MARGIN).map_or(MARGIN, |[x, _, w, _]| x + w + BESIDE);
+    [left, beside_panels(s)]
+}
+
 pub fn panel(s: &State) -> Option<El> {
     let [x, y, w, most] = place(s)?;
     let surface = solid(glass(s.theme, content(s, [w, most]))).key("sounding-panel").on_wheel(|_: &mut State, _, tx: &mut Tx| {
@@ -164,11 +170,12 @@ fn reasons(s: &State, shown: &Shown, now: &Zoned) -> Vec<String> {
         Other::PastRap => reasons.push(format!("The RAP doesn\u{2019}t go this far ahead, so it\u{2019}s from the {maker}")),
         Other::NoRap => reasons.push(format!("The RAP doesn\u{2019}t have this hour yet, so it\u{2019}s from the {maker}")),
     }
-    let map_run = s.forecast.step(now_ms()).and_then(|step| step.source(side)).map(|from| forecast::run_words(from.run.ms, now));
+    let map_run = s.forecast.step(now_ms()).and_then(|step| s.forecast.run_meant(side, &step)).map(|run| forecast::run_words(run.ms, now));
     let run = map_run.map_or_else(|| "same run".to_owned(), |run| format!("{run} on the map"));
     match choice.older {
         Older::No => {}
-        Older::NotOut => reasons.push(format!("The {maker} doesn\u{2019}t have this hour from the {run} yet")),
+        // An older run's files are more likely gone than still to come.
+        Older::NotOut => reasons.push(format!("The {maker} doesn\u{2019}t have this hour from the {run}{}", if s.forecast.chosen_run().is_some() { "" } else { " yet" })),
         Older::TooShort => reasons.push(format!("In the {maker}, the {run} stops short of this hour")),
     }
     reasons
@@ -179,8 +186,13 @@ fn standing(s: &State, now: &Zoned) -> Option<(String, bool)> {
     let map_ms = s.forecast_ms();
     let shown_ms = s.soundings.on.as_ref()?.shown.as_ref().map(|shown| shown.choice.ask.valid_ms());
     let wanted = map_ms.map_or_else(|| "this hour".to_owned(), |ms| forecast::when(ms, now));
-    // What's on show isn't for the time on the map, which must never go unsaid.
-    let still = shown_ms.map_or_else(String::new, |ms| format!(". This is still {}", forecast::when(ms, now)));
+    // What's on show isn't for the time or the run on the map, which must never go unsaid.
+    let shown_run = s.soundings.on.as_ref()?.shown.as_ref().map(|shown| forecast::run_words(shown.choice.ask.run.ms, now));
+    let still = match (shown_ms, shown_run) {
+        (Some(ms), Some(run)) if Some(ms) == map_ms => format!(". This is still the {run}"),
+        (Some(ms), _) => format!(". This is still {}", forecast::when(ms, now)),
+        _ => String::new(),
+    };
     Some(match s.sounding_status() {
         Status::Unplaced => return None,
         Status::Current => {

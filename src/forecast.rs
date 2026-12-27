@@ -59,6 +59,7 @@ mod nbm;
 mod noaa;
 pub mod picture;
 mod rrfs;
+pub mod runs;
 mod spin;
 pub mod view;
 

@@ -11,7 +11,9 @@ pub const HEADER: [f32; 4] = [MARGIN, 54.0, MARGIN + HEADER_W, 134.0];
 pub fn maps(s: &State) -> El {
     let layer = el().key("maps").absolute(0.0, 0.0).w_full().h_full();
     if !s.is_split() {
-        return layer.child(ground(s, Side::Left));
+        // A run that has nothing for the time must never look like a dry forecast.
+        let empty = forecast::is_shaded(s).then(|| forecast::shade(s, Side::Left));
+        return layer.child(ground(s, Side::Left).children(empty));
     }
     let [w, _] = s.map_size();
     let half = |side: Side| {
