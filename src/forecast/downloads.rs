@@ -130,7 +130,7 @@ fn add(before: Option<Message>, (part, mut message): (Part, Message), share: Opt
     let Part::Value(convert) = part else { return Err("a total with something else in it".into()) };
     message.values.iter_mut().for_each(|value| *value = convert(*value));
     if let Some(share) = share {
-        let whole = |m: &Message| (m.grid, m.reference_ms, m.from_ms, m.to_ms);
+        let whole = |m: &Message| (m.grid, m.reference_ms, m.from_ms, m.to_ms, m.made);
         if whole(&share) != whole(&message) {
             return Err("a share of another total".into());
         }
@@ -141,7 +141,7 @@ fn add(before: Option<Message>, (part, mut message): (Part, Message), share: Opt
         return Err("a total in parts that don't fit together".into());
     }
     message.values.iter_mut().zip(&before.values).for_each(|(value, before)| *value += before);
-    message.from_ms = before.from_ms;
+    (message.from_ms, message.made) = (before.from_ms, before.made.with(message.made)?);
     Ok(message)
 }
 
@@ -288,6 +288,7 @@ mod tests {
 
     use super::*;
     use crate::forecast::field::{Field, Kind};
+    use crate::forecast::grib::Made;
     use crate::forecast::grid::Grid;
     use crate::forecast::picture::assemble;
     use crate::forecast::{HOUR_MS, Run};
@@ -372,7 +373,7 @@ mod tests {
 
     fn between(from: Lead, to: Lead, value: f32) -> Message {
         let grid = Grid::lat_lon(2, 2, [30.0, -100.0], [31.0, -99.0], false).unwrap();
-        Message { grid, reference_ms: run(12).ms, from_ms: run(12).at(from), to_ms: run(12).at(to), winds_follow_grid: false, values: vec![value; 4] }
+        Message { grid, reference_ms: run(12).ms, from_ms: run(12).at(from), to_ms: run(12).at(to), made: Made::Alone, winds_follow_grid: false, values: vec![value; 4] }
     }
 
     /// Files each with what fell in the six hours before, an inch for every hour of the day it ends on.

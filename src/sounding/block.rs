@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::profile::{Level, Profile, dew_from_humidity, dew_from_moisture};
-use crate::forecast::grib::{self, Label, Message};
+use crate::forecast::grib::{self, Label, Made, Message};
 use crate::forecast::grid::Grid;
 use crate::geo::{Point, distance_bearing};
 use crate::net::Result;
@@ -84,7 +84,10 @@ impl Block {
         for message in grib::split(bytes).take(MOST_FIELDS) {
             for (label, message) in grib::read_labelled(message?)? {
                 let Some(name) = What::of(label.what).zip(Place::of(&label)) else { continue };
-                let Message { grid, reference_ms, from_ms, to_ms, winds_follow_grid, values } = message;
+                let Message { grid, reference_ms, from_ms, to_ms, made, winds_follow_grid, values } = message;
+                if made != Made::Alone {
+                    return Err("a sounding's file isn't one forecast's".into());
+                }
                 if [reference_ms, from_ms, to_ms] != [run_ms, valid_ms, valid_ms] {
                     return Err("a sounding's file is for another time".into());
                 }

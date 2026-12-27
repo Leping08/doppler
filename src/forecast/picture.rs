@@ -424,6 +424,7 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::grib::Made;
     use crate::forecast::HOUR_MS;
 
     const RUN: Run = Run::new(1_798_297_200_000);
@@ -439,7 +440,7 @@ mod tests {
     /// Values from one hour of the run to another.
     fn message(grid: Grid, from: i64, to: i64, values: &[f32]) -> Message {
         let values = if values.len() == 1 { vec![values[0]; grid.len()] } else { values.to_vec() };
-        Message { grid, reference_ms: RUN.ms, from_ms: RUN.ms + from * HOUR_MS, to_ms: RUN.ms + to * HOUR_MS, winds_follow_grid: true, values }
+        Message { grid, reference_ms: RUN.ms, from_ms: RUN.ms + from * HOUR_MS, to_ms: RUN.ms + to * HOUR_MS, made: Made::Alone, winds_follow_grid: true, values }
     }
 
     const AS_IS: Part = Part::Value(|v| v);

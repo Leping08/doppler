@@ -22,10 +22,43 @@ pub struct Message {
     /// for anything else, the same time twice.
     pub from_ms: i64,
     pub to_ms: i64,
+    /// Which forecasts it's from. An average must never pass for one of them.
+    pub made: Made,
     /// Winds are along the grid's own rows and columns, not toward true east and north.
     pub winds_follow_grid: bool,
     /// One for each of the grid's cells, in its own order, in the file's units. Missing ones are NaN.
     pub values: Vec<f32>,
+}
+
+/// Which forecasts a field's values are from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Made {
+    /// One alone, or a blend that's given as one.
+    Alone,
+    /// So many made side by side, and their average.
+    Average(u8),
+    /// How far those are apart: their standard deviation.
+    Spread(u8),
+    /// How many in a hundred of them pass a limit, in the file's units.
+    Chance(u8, Limit),
+}
+
+impl Made {
+    /// What a total is, from two parts of it. The count is what every part has at least, since some of an ensemble may stop sooner.
+    pub fn with(self, other: Self) -> Result<Self> {
+        match (self, other) {
+            (Made::Alone, Made::Alone) => Ok(Made::Alone),
+            (Made::Average(a), Made::Average(b)) => Ok(Made::Average(a.min(b))),
+            // Spreads and chances don't add up.
+            _ => Err("a total from forecasts of different kinds".into()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Limit {
+    Over(f64),
+    Under(f64),
 }
 
 /// What a field measures and where, by the numbers in GRIB2's own tables.
@@ -107,9 +140,7 @@ impl Sections<'_> {
         let section = self.held[4].ok_or("a GRIB2 message without section 4")?;
         // Templates for smoke and dust first say which, and how fine, in two dozen octets.
         let more = if section.u16(7)? == 48 { 24 } else { 0 };
-        let scale = section.u8(23 + more)?;
-        let scale = if scale & 0x80 == 0 { scale as i32 } else { -((scale & 0x7f) as i32) };
-        let level = (section.u8(22 + more)?, section.i32(24 + more)? as f64 * 10f64.powi(-scale));
+        let level = (section.u8(22 + more)?, section.scaled(23 + more)?);
         Ok(Label { what: [discipline, section.u8(9)?, section.u8(10)?], level, is_layer: section.u8(28 + more)? != 255 })
     }
 
@@ -117,6 +148,7 @@ impl Sections<'_> {
         let section = |n: usize| self.held[n].ok_or_else(|| format!("a GRIB2 message without section {n}"));
         let reference_ms = section(1)?.time(12)?;
         let (from_ms, to_ms) = period(section(4)?, reference_ms)?;
+        let made = made(section(4)?)?;
         let (grid, winds_follow_grid, turns) = grid(section(3)?)?;
         let present = match section(6)?.u8(5)? {
             255 => None,
@@ -129,7 +161,7 @@ impl Sections<'_> {
             values.chunks_exact_mut(grid.cols).skip(1).step_by(2).for_each(<[f32]>::reverse);
         }
         self.bitmap = present.or(self.bitmap);
-        Ok(Message { grid, reference_ms, from_ms, to_ms, winds_follow_grid, values })
+        Ok(Message { grid, reference_ms, from_ms, to_ms, made, winds_follow_grid, values })
     }
 }
 
@@ -168,6 +200,14 @@ impl<'a> Section<'a> {
         Ok(if raw & 0x8000_0000 == 0 { size } else { -size })
     }
 
+    /// A number after the power of ten it's to be divided by.
+    fn scaled(self, at: usize) -> Result<f64> {
+        let (power, value) = (self.u8(at)?, self.i32(at + 1)? as f64);
+        let ten = 10f64.powi((power & 0x7f) as i32);
+        // Dividing gives 12.7 just as it's written.
+        Ok(if power & 0x80 == 0 { value / ten } else { value * ten })
+    }
+
     /// Millionths of a degree.
     fn degrees(self, at: usize) -> Result<f64> {
         Ok(self.i32(at)? as f64 / 1e6)
@@ -188,12 +228,14 @@ impl<'a> Section<'a> {
 
 /// The time a field is for, or the period.
 fn period(section: Section<'_>, reference_ms: i64) -> Result<(i64, i64)> {
-    // Ensembles' templates have a few more octets before their period's end.
+    // Ensembles' templates have a few more octets before their period's end, and those for chances have their limits there.
     // Those for smoke and dust first say which, and how fine, in two dozen octets.
     let (end, more) = match section.u16(7)? {
-        0 | 1 => (None, 0),
+        0 | 1 | 2 | 5 => (None, 0),
         8 => (Some(34), 0),
+        9 => (Some(47), 0),
         11 => (Some(37), 0),
+        12 => (Some(36), 0),
         48 => (None, 24),
         other => return Err(format!("can't read GRIB2 product template 4.{other}").into()),
     };
@@ -210,6 +252,31 @@ fn period(section: Section<'_>, reference_ms: i64) -> Result<(i64, i64)> {
     let from = reference_ms + section.i32(18 + more)? * unit;
     let to = end.map_or(Ok(from), |at| section.time(at))?;
     if to < from { Err("a GRIB2 period ends before it begins".into()) } else { Ok((from, to)) }
+}
+
+/// Which forecasts a field is from. Statistics of a kind this doesn't know are refused, since any could pass for another.
+fn made(section: Section<'_>) -> Result<Made> {
+    match section.u16(7)? {
+        2 | 12 => match (section.u8(34)?, section.u8(35)?) {
+            // Weighted or not.
+            (0 | 1, of) => Ok(Made::Average(of)),
+            // NOAA's global ensemble and ECMWF's call it the spread around a cluster's average, and all are in the one cluster.
+            (2 | 4, of) => Ok(Made::Spread(of)),
+            (other, _) => Err(format!("can't read GRIB2 derived forecast {other}").into()),
+        },
+        5 | 9 => {
+            let of = section.u8(35)?;
+            let limit = match section.u8(36)? {
+                0 => Limit::Under(section.scaled(37)?),
+                1 => Limit::Over(section.scaled(42)?),
+                3 => Limit::Over(section.scaled(37)?),
+                4 => Limit::Under(section.scaled(42)?),
+                other => return Err(format!("can't read GRIB2 probability type {other}").into()),
+            };
+            Ok(Made::Chance(of, limit))
+        }
+        _ => Ok(Made::Alone),
+    }
 }
 
 /// The grid, whether winds follow it, and whether every second row runs back the other way.
@@ -709,6 +776,76 @@ mod tests {
         assert_eq!((read.from_ms, read.to_ms), (RUN_MS + 5 * HOUR_MS, RUN_MS + 6 * HOUR_MS));
         body[33] = 19;
         assert!(one(&[small_grid(), section(4, &body), five, no_bitmap(), seven]).is_err(), "it ends before it begins");
+    }
+
+    /// The section that says what a message is, from files of NOAA's and ECMWF's of 26 and 27 December 2026.
+    const EAS_RAIN: &str = "0000004704000000090108c500880000000100000024010000000000ff00000000000006010000000000030000319c07ea0c1d0c00000100000000010201000000180100000000";
+    const EURO_GUSTS: &str = "000000470400000009021605ffa1000000010000000067000000000affffffffffff000003000000000fffffffffff07ea0c1b0c00000100000000020201000000180d000001c2";
+    const EURO_SPREAD: &str = "000000240400000002030004ffa1000000010000001865ffffffffffffffffffffff0233";
+    const REFS_SPREAD: &str = "0000002404000000020201040088000000010000003c67000000000aff00000000000406";
+    const REFS_AVERAGE: &str = "0000002404000000020000040088000000010000003c670000000002ff00000000000106";
+    const GEFS_RAIN: &str = "0000003c040000000c010804006b0000000100000012010000000000ff0000000000001e07ea0c1b120000010000000001020100000006ff00000000";
+    const FREEZING: &str = "0000002f040000000500000400880000000100000018670000000002ff0000000000000e000300042afe0300000000";
+
+    /// Reads a small message with that section in it.
+    fn of(section_4: &[u8]) -> Result<Message> {
+        let [five, seven] = plain(12);
+        one(&[small_grid(), section_4.to_vec(), five, no_bitmap(), seven])
+    }
+
+    fn bytes(hex: &str) -> Vec<u8> {
+        (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
+    }
+
+    #[test]
+    fn averages_spreads_and_chances_say_so_and_of_how_many() {
+        let made = |hex| of(&bytes(hex)).unwrap().made;
+        assert_eq!(made(REFS_AVERAGE), Made::Average(6));
+        assert_eq!(made(GEFS_RAIN), Made::Average(30));
+        assert_eq!(made(REFS_SPREAD), Made::Spread(6));
+        assert_eq!(made(EURO_SPREAD), Made::Spread(51));
+        assert_eq!(made(EAS_RAIN), Made::Chance(6, Limit::Over(12.7)));
+        assert_eq!(made(FREEZING), Made::Chance(14, Limit::Under(273.15)));
+        // ECMWF gives the same kind of limit in the other place, and doesn't count its forecasts.
+        assert_eq!(made(EURO_GUSTS), Made::Chance(0, Limit::Over(15.0)));
+        assert_eq!(one(&[small_grid(), six_hours_on(), packing(0, 12, 0, &[]), no_bitmap(), section(7, &[])]).unwrap().made, Made::Alone);
+    }
+
+    #[test]
+    fn a_period_of_many_forecasts_ends_when_it_says() {
+        let ends = |hex| of(&bytes(hex)).unwrap().to_ms - RUN_MS;
+        assert_eq!(ends(GEFS_RAIN), 27 * HOUR_MS);
+        assert_eq!(ends(EAS_RAIN), 69 * HOUR_MS);
+        assert_eq!(ends(EURO_GUSTS), 21 * HOUR_MS);
+    }
+
+    #[test]
+    fn statistics_of_other_kinds_are_refused() {
+        let with = |hex, at: usize, value| {
+            let mut section = bytes(hex);
+            section[at] = value;
+            of(&section)
+        };
+        for kind in [3, 5, 6, 7, 200, 255] {
+            assert!(with(REFS_AVERAGE, 34, kind).is_err(), "derived forecast {kind}");
+        }
+        for kind in [2, 5, 255] {
+            assert!(with(EAS_RAIN, 36, kind).is_err(), "probability type {kind}");
+        }
+        // The largest and smallest of many, a percentile, and one that's for a circle rather than a place.
+        for template in [3, 4, 6, 10, 13, 43] {
+            assert!(with(REFS_AVERAGE, 8, template).is_err(), "template 4.{template}");
+        }
+        assert!(of(&bytes(REFS_AVERAGE)[..34]).is_err() && of(&bytes(EAS_RAIN)[..40]).is_err(), "cut short");
+    }
+
+    #[test]
+    fn a_total_is_of_as_many_as_its_smallest_part_and_never_of_two_kinds() {
+        assert_eq!(Made::Average(14).with(Made::Average(6)).unwrap(), Made::Average(6));
+        assert_eq!(Made::Alone.with(Made::Alone).unwrap(), Made::Alone);
+        for (a, b) in [(Made::Alone, Made::Average(14)), (Made::Spread(6), Made::Spread(6)), (Made::Average(6), Made::Spread(6))] {
+            assert!(a.with(b).is_err() && b.with(a).is_err());
+        }
     }
 
     /// Where HRRR has freezing rain, cut from its file for 6 hours after 15 UTC on 2026-12-26.
