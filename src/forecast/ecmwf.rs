@@ -3,7 +3,7 @@
 //! Each run has a folder with one GRIB2 file for each hour it forecasts, about 100 MB of the whole
 //! world. An index beside each file says where every field starts, so that one can be fetched alone.
 //! About two hours later IFS has another folder with the same in cells of a tenth of a degree rather
-//! than a quarter, where what's at the ground has files of its own.
+//! than a quarter, where what's at the ground and what's on levels above it have files of their own.
 //! The two models give the same names to their fields, but not always the same units.
 
 use serde::Deserialize;
@@ -42,9 +42,16 @@ impl Ecmwf {
         format!("{}/{}/{grid}/oper/{}-", run.stamp("%Y%m%d/%Hz"), self.folder(), run.stamp("%Y%m%d%H0000"))
     }
 
-    /// What comes after the hour, up to the dot.
+    /// What comes after the hour in the names of files with what's at the ground, up to the dot. Of a run in larger cells that's
+    /// all of them.
     fn suffix(run: Run) -> &'static str {
         if run.fine { "h-oper-fc-sfc" } else { "h-oper-fc" }
+    }
+
+    /// Which hour's file has a field, up to the dot.
+    fn stem(self, run: Run, lead: Lead, field: Field) -> String {
+        let suffix = if run.fine && field.level_mb().is_some() { "h-oper-fc-pl" } else { Self::suffix(run) };
+        format!("{}{}{suffix}", self.prefix(run), lead.in_hours())
     }
 
     /// The hour before one of a run's, or its start.
@@ -99,7 +106,7 @@ impl Model for Ecmwf {
         Some(Credit {
             short: "Based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF)",
             full: "This service is based on data and products of the European Centre for Medium-Range Weather Forecasts (ECMWF), www.ecmwf.int. \
-             Doppler converts units, works out rates and snow depths, and smooths between points. This ECMWF data is published under a \
+             Doppler converts units, works out rates, snow depths and spin, and smooths between points. This ECMWF data is published under a \
              Creative Commons Attribution 4.0 International (CC BY 4.0) licence, creativecommons.org/licenses/by/4.0. ECMWF does not accept any \
              liability whatsoever for any error or omission in the data, their availability, or for any loss or damage arising from their use.",
         })
@@ -108,8 +115,9 @@ impl Model for Ecmwf {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         match self {
-            Ecmwf::Ifs => &[Rate, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape],
-            Ecmwf::Aifs => &[Rate, Precipitation, Snowfall, Temperature, DewPoint, Wind, Pressure],
+            Ecmwf::Ifs => &[Rate, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, JetStream, Spin, TemperatureAloft, Moisture],
+            // It has all the water in the sky too, but only with the clouds' own.
+            Ecmwf::Aifs => &[Rate, Precipitation, Snowfall, Temperature, DewPoint, Wind, Pressure, JetStream, Spin, TemperatureAloft],
         }
     }
 
@@ -165,37 +173,43 @@ impl Model for Ecmwf {
         key.strip_prefix(&self.prefix(run))?.strip_suffix(".index")?.strip_suffix(Self::suffix(run))?.parse().ok()
     }
 
-    fn file(&self, run: Run, lead: Lead, _: Field) -> String {
-        format!("{}{}{}.grib2", self.prefix(run), lead.in_hours(), Self::suffix(run))
+    fn file(&self, run: Run, lead: Lead, field: Field) -> String {
+        self.stem(run, lead, field) + ".grib2"
     }
 
-    fn contents(&self, run: Run, lead: Lead, _: Field) -> String {
-        format!("{}{}{}.index", self.prefix(run), lead.in_hours(), Self::suffix(run))
+    fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
+        self.stem(run, lead, field) + ".index"
     }
 
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         const ICE: Part = Part::Falling(|code| ice(code).then_some(Kind::Mix));
         let (as_is, celsius) = (Part::Value(|value| value), Part::Value(|kelvin| kelvin - 273.15));
-        let (rain, snow) = (("tp", Part::Value(self.water())), ("sf", Part::Snow(self.water())));
-        let wanted: &[(&str, Part)] = match (field, self) {
-            (Field::Rate, Ecmwf::Ifs) => &[rain, snow, ("ptype", ICE)],
+        let (rain, snow) = (("tp", "", Part::Value(self.water())), ("sf", "", Part::Snow(self.water())));
+        // Each one's name, its level if it's on one, and what it's for.
+        let wanted: &[(&str, &str, Part)] = match (field, self) {
+            (Field::Rate, Ecmwf::Ifs) => &[rain, snow, ("ptype", "", ICE)],
             (Field::Rate, Ecmwf::Aifs) => &[rain, snow],
             (Field::Precipitation, _) => &[rain],
-            (Field::Snowfall, Ecmwf::Ifs) => &[("sf", Part::Value(|metres| metres * 1000.0 * SNOW_RATIO))],
-            (Field::Snowfall, Ecmwf::Aifs) => &[("sf", Part::Value(|mm| mm * SNOW_RATIO))],
-            (Field::Temperature, _) => &[("2t", celsius)],
-            (Field::DewPoint, _) => &[("2d", celsius)],
-            (Field::Wind, _) => &[("10u", Part::East), ("10v", Part::North)],
-            (Field::Gusts, Ecmwf::Ifs) => &[("10fg", as_is)],
-            (Field::Pressure, _) => &[("msl", Part::Value(|pascals| pascals / 100.0))],
-            (Field::Cape, Ecmwf::Ifs) => &[("mucape", as_is)],
+            (Field::Snowfall, Ecmwf::Ifs) => &[("sf", "", Part::Value(|metres| metres * 1000.0 * SNOW_RATIO))],
+            (Field::Snowfall, Ecmwf::Aifs) => &[("sf", "", Part::Value(|mm| mm * SNOW_RATIO))],
+            (Field::Temperature, _) => &[("2t", "", celsius)],
+            (Field::DewPoint, _) => &[("2d", "", celsius)],
+            (Field::Wind, _) => &[("10u", "", Part::East), ("10v", "", Part::North)],
+            (Field::Gusts, Ecmwf::Ifs) => &[("10fg", "", as_is)],
+            (Field::Pressure, _) => &[("msl", "", Part::Value(|pascals| pascals / 100.0))],
+            (Field::Cape, Ecmwf::Ifs) => &[("mucape", "", as_is)],
+            (Field::JetStream, _) => &[("u", "250", Part::East), ("v", "250", Part::North)],
+            (Field::Spin, Ecmwf::Ifs) => &[("gh", "500", Part::Height), ("vo", "500", Part::Value(|a_second| a_second * 1e5))],
+            (Field::Spin, Ecmwf::Aifs) => &[("gh", "500", Part::Height), ("u", "500", Part::East), ("v", "500", Part::North)],
+            (Field::TemperatureAloft, _) => &[("sp", "", Part::GroundPressure), ("t", "850", celsius), ("u", "850", Part::East), ("v", "850", Part::North)],
+            (Field::Moisture, Ecmwf::Ifs) => &[("tcwv", "", as_is)],
             _ => return Err(format!("{} has no {}", self.name(), field.name()).into()),
         };
         let lines = lines(contents, run, lead)?;
-        let find = |(name, part): &(&str, Part)| {
+        let find = |(name, level, part): &(&str, &str, Part)| {
             // Gusts since three hours before have that in their name, from hour 93 to 144.
-            let is = |line: &&Line| line.param == *name || *name == "10fg" && line.param == "10fg3";
-            let line = lines.iter().find(is).ok_or_else(|| format!("no {name} at {lead}"))?;
+            let is = |line: &&Line| line.level == *level && (line.param == *name || *name == "10fg" && line.param == "10fg3");
+            let line = lines.iter().find(is).ok_or_else(|| format!("no {name}{level} at {lead}"))?;
             Ok(Piece { from: line.from, to: Some(line.from + line.length), nth: 0, part: *part })
         };
         let before = self.before(run, lead);
@@ -215,7 +229,15 @@ struct Line {
     date: String,
     time: String,
     step: String,
+    /// What made it: `fc` is the forecast itself.
+    #[serde(rename = "type")]
+    kind: String,
     levtype: String,
+    /// In hPa. Empty for what's at the ground or in all of the air.
+    #[serde(default, rename = "levelist")]
+    level: String,
+    /// Which of many forecasts made side by side it's from, if it's from one.
+    number: Option<String>,
     param: String,
     #[serde(rename = "_offset")]
     from: u64,
@@ -223,7 +245,7 @@ struct Line {
     length: u64,
 }
 
-/// The fields at or near the ground, or for the whole depth of the air, that an index lists for its
+/// The fields at the ground, on levels above it and for the whole depth of the air that an index lists for its
 /// hour. The first hour's file also holds the highest and lowest temperatures of the three after it,
 /// which are left out. An index for another run is refused, and so is one that was cut off.
 fn lines(index: &str, run: Run, lead: Lead) -> Result<Vec<Line>> {
@@ -234,7 +256,7 @@ fn lines(index: &str, run: Run, lead: Lead) -> Result<Vec<Line>> {
         if (&line.date, &line.time) != (&date, &time) {
             return Err("the index is for another run".into());
         }
-        if line.levtype != "sfc" || line.step != step {
+        if !matches!(line.levtype.as_str(), "sfc" | "pl") || line.step != step || line.kind != "fc" || line.number.is_some() {
             continue;
         }
         if line.length == 0 || line.length > MOST_BYTES || line.from.checked_add(line.length).is_none() {
@@ -281,11 +303,12 @@ mod tests {
         assert_eq!(Ecmwf::Ifs.listed(run.finer(), &fine.replace("-sfc", "-pl")), None, "what's above the ground");
     }
 
-    /// Lines of an index, each 1000 bytes long.
+    /// Lines of an index, each 1000 bytes long. Those on a level have it after an @.
     fn index(date: &str, step: u16, params: &[&str]) -> String {
         let line = |(i, param): (usize, &&str)| {
+            let (param, level) = param.split_once('@').map_or((*param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
             format!(
-                "{{\"domain\": \"g\", \"date\": \"{date}\", \"time\": \"0000\", \"type\": \"fc\", \"step\": \"{step}\", \"levtype\": \"sfc\", \"param\": \"{param}\", \"_offset\": {}, \"_length\": 1000}}\n",
+                "{{\"domain\": \"g\", \"date\": \"{date}\", \"time\": \"0000\", \"type\": \"fc\", \"step\": \"{step}\", \"levtype\": {level}, \"param\": \"{param}\", \"_offset\": {}, \"_length\": 1000}}\n",
                 i * 1000
             )
         };
@@ -298,8 +321,8 @@ mod tests {
         for model in [Ecmwf::Ifs, Ecmwf::Aifs] {
             for hour in model.hours(run) {
                 let gusts = if (93..=144).contains(&hour) { "10fg3" } else { "10fg" };
-                let shared = ["2t", "2d", "10u", "10v", "msl", "tp", "sf"];
-                let own: &[&str] = if model == Ecmwf::Ifs { &[gusts, "mucape", "ptype"] } else { &[] };
+                let shared = ["2t", "2d", "10u", "10v", "msl", "tp", "sf", "sp", "u@250", "v@250", "gh@500", "t@850", "u@850", "v@850"];
+                let own: &[&str] = if model == Ecmwf::Ifs { &[gusts, "mucape", "ptype", "vo@500", "tcwv"] } else { &["u@500", "v@500"] };
                 let contents = index("20261226", hour, &[&shared, own].concat());
                 for field in model.fields() {
                     let found = model.find(&contents, run, Lead::hours(hour), *field).unwrap();
@@ -312,6 +335,18 @@ mod tests {
         let found = Ecmwf::Ifs.find(&index("20261226", 150, &["tp", "sf", "ptype"]), run, Lead::hours(150), Field::Rate).unwrap();
         assert_eq!(found.earlier, Some(Earlier::Before(Lead::hours(144))));
         assert_eq!((found.pieces[1].from, found.pieces[1].to), (1000, Some(2000)));
+    }
+
+    #[test]
+    fn a_level_is_never_taken_for_another_or_for_one_of_many_forecasts() {
+        let run = run("2026-12-26T00:00:00Z");
+        let list = index("20261226", 6, &["u@850", "v@850", "u@250", "v@250", "t@925", "sp"]);
+        let find = |contents: &str, field| Ecmwf::Ifs.find(contents, run, Lead::hours(6), field);
+        assert_eq!(find(&list, Field::JetStream).unwrap().pieces.iter().map(|p| p.from).collect::<Vec<_>>(), [2000, 3000]);
+        assert_eq!(find(&list, Field::TemperatureAloft).unwrap_err().to_string(), "no t850 at 6:00", "a missing level says so");
+        for other in [list.replace("\"fc\"", "\"pf\", \"number\": \"7\""), list.replace("\"fc\"", "\"em\"")] {
+            assert!(find(&other, Field::JetStream).is_err(), "{other}");
+        }
     }
 
     #[test]
