@@ -172,6 +172,7 @@ impl State {
     /// Takes the next click on the map as a new place.
     pub fn pick_place(&mut self) {
         (self.measure, self.rotation, self.section) = (None, None, None);
+        self.close_sounding();
         self.editing = if self.is_picking() { None } else { Some(Editing::Picking) };
     }
 

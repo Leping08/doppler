@@ -255,6 +255,7 @@ impl State {
             if let Some(feed) = &self.forecast.feed {
                 feed.again();
             }
+            self.sounding_again();
         }
         self.warnings.ask_again();
     }

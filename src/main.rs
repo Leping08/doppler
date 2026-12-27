@@ -44,6 +44,7 @@ mod recovery;
 mod rotation;
 mod satellite;
 mod section;
+mod sounding;
 mod stations;
 mod sun;
 mod sweep;
@@ -160,6 +161,8 @@ pub struct State {
     pub hurricanes: hurricanes::Hurricanes,
     pub rainfall: rainfall::Rainfall,
     pub forecast: forecast::view::Forecast,
+    /// The air above a spot, as a forecast has it.
+    pub soundings: sounding::Soundings,
     /// What reads the radar, while either of those hides it.
     aside: aside::Aside,
     pub sun: sun::Layer,
@@ -257,6 +260,7 @@ impl State {
             hurricanes: Default::default(),
             rainfall: Default::default(),
             forecast: forecast::view::Forecast::kept(&prefs.forecast),
+            soundings: Default::default(),
             aside: Default::default(),
             sun: Default::default(),
             tiles: Default::default(),
@@ -316,6 +320,7 @@ impl State {
             (_, None) => Some("Click where the slice ends"),
             _ => None,
         }));
+        let hint = hint.or(self.soundings.on.as_ref().filter(|on| on.at.is_none()).map(|_| "Click the map to see the air above that spot"));
         self.notice.map(|n| n.0).or(picking).or(hint).or(unset.then_some("Click where inbound meets outbound to measure rotation"))
     }
 
@@ -337,6 +342,7 @@ impl State {
     /// Puts away whatever takes the map's clicks, since only one thing can at a time.
     pub fn end_tools(&mut self) {
         (self.picker, self.editing, self.measure, self.rotation, self.section) = (None, None, None, None, None);
+        self.close_sounding();
         self.aside.forget_tools();
     }
 
@@ -356,6 +362,8 @@ impl State {
             self.name_place(self.location.at.filter(|&p| self.away(p, at) < 10.0).unwrap_or(ground));
         } else if self.metering().is_some() {
             self.rotation = Some(Meter::at(ground));
+        } else if self.soundings.on.is_some() {
+            self.sound(ground);
         } else if let Some(m) = self.ruling_mut() {
             // With both points set, a click starts over from there.
             *m = match m.to {
@@ -432,6 +440,7 @@ impl State {
         self.steer_satellite();
         self.steer_tiles();
         self.steer_forecast();
+        self.steer_sounding();
         let mixing = self.fade_national(dt);
         let turned = self.play_loop() | self.play_on();
         self.notice = self.notice.filter(|n| now < n.1);
@@ -443,7 +452,7 @@ impl State {
         if moving || fading || mixing {
             tx.wake_after(Duration::ZERO);
         } else {
-            let due = [self.playback.next_frame, self.forecast.next_frame.filter(|at| *at > now)].into_iter().flatten();
+            let due = [self.playback.next_frame, self.forecast.next_frame.filter(|at| *at > now), self.sounding_due()].into_iter().flatten();
             tx.wake_at(due.fold(now.floor() + 1.0, f64::min));
         }
         moving || refitted || fading || mixing || ticked || turned || was_national != self.national
@@ -476,6 +485,7 @@ impl State {
             Key::Escape if self.metering().is_some() => self.rotation = None,
             Key::Escape if self.sectioning().is_some() => self.section = None,
             Key::Escape if self.measure.is_some() => self.measure = None,
+            Key::Escape if self.soundings.on.is_some() => self.close_sounding(),
             Key::Escape if self.editing.is_some() => self.editing = None,
             Key::Escape if self.is_open(Open::Places) => self.open = None,
             Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
@@ -522,6 +532,7 @@ fn start_feeds(app: AppHandle<State>) {
     Layer::ALL.into_iter().for_each(|layer| layer.start(&app));
     rainfall::start(&app);
     forecast::feed::start(&app);
+    sounding::start(&app);
     tiles::start(&app);
     let located = app.clone();
     let permitted = app.clone();
@@ -571,6 +582,7 @@ fn main() {
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()
                     && s.forecast_settled()
+                    && s.sounding_settled()
                     && s.tiles_settled()
                     && s.radar_settled()
         });

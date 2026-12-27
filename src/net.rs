@@ -217,6 +217,23 @@ impl Client {
         Ok(None)
     }
 
+    /// The status and what came with it, for a service that explains itself on a page. It takes at most `most` bytes, and gives up
+    /// as soon as `wanted` says no.
+    pub fn reply_while(&self, url: &str, most: u64, mut wanted: impl FnMut() -> bool) -> Result<Option<(u16, Vec<u8>)>> {
+        let _turn = self.turn();
+        let mut response = self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(45))).build().call()?;
+        let status = response.status().as_u16();
+        let mut body = response.body_mut().with_config().limit(most).reader();
+        let (mut bytes, mut chunk) = (Vec::new(), vec![0; 16 << 10]);
+        while wanted() {
+            match body.read(&mut chunk)? {
+                0 => return Ok(Some((status, bytes))),
+                n => bytes.extend_from_slice(&chunk[..n]),
+            }
+        }
+        Ok(None)
+    }
+
     pub fn text(&self, url: &str) -> Result<String> {
         Ok(String::from_utf8(self.bytes(url)?)?)
     }

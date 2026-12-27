@@ -51,7 +51,7 @@ mod ecmwf;
 pub mod feed;
 pub mod field;
 mod gfs;
-mod grib;
+pub mod grib;
 pub mod grid;
 mod hrrr;
 pub mod isobars;

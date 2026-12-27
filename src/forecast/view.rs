@@ -552,6 +552,7 @@ impl State {
         if was_on {
             self.forecast.beside = None;
             (self.forecast.next_frame, self.forecast.credit_open, self.forecast.closed_ms) = (None, false, Some(now_ms()));
+            self.close_sounding();
             self.steer_forecast();
         }
         was_on

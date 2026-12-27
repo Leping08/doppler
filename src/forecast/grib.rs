@@ -1,4 +1,4 @@
-//! Reads one GRIB2 message: a field on a grid, such as a model's temperatures for one hour.
+//! Reads GRIB2 messages: each a field on a grid, such as a model's temperatures for one hour.
 //!
 //! It knows latitude-longitude grids (3.0) and Lambert conformal ones (3.30), with simple packing (5.0),
 //! complex packing (5.2), complex packing of differences (5.3) and CCSDS packing (5.42). Files come from the
@@ -28,8 +28,38 @@ pub struct Message {
     pub values: Vec<f32>,
 }
 
+/// What a field measures and where, by the numbers in GRIB2's own tables.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Label {
+    /// Discipline, category and number: 0, 0 and 0 is the air's temperature.
+    pub what: [u8; 3],
+    /// What it's measured from, such as 103 for metres above the ground, and how far.
+    pub level: (u8, f64),
+    /// It's for a layer up to another level, not for one alone.
+    pub is_layer: bool,
+}
+
+/// The messages in a file, one after another. One that's cut short ends it.
+pub fn split(bytes: &[u8]) -> impl Iterator<Item = Result<&[u8]>> {
+    let mut rest = bytes;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let length = rest.get(8..16).and_then(|n| n.try_into().ok()).map(u64::from_be_bytes);
+        let message = length.and_then(|n| usize::try_from(n).ok()).filter(|n| *n > 0).and_then(|n| rest.split_at_checked(n));
+        rest = message.map_or(&[], |(_, rest)| rest);
+        Some(message.map(|(message, _)| message).ok_or_else(|| "a GRIB2 file that's cut short".into()))
+    })
+}
+
 /// Reads each field of a message, which must be whole.
 pub fn read(bytes: &[u8]) -> Result<Vec<Message>> {
+    Ok(read_labelled(bytes)?.into_iter().map(|(_, message)| message).collect())
+}
+
+/// The same with what each field is, for a file with many.
+pub fn read_labelled(bytes: &[u8]) -> Result<Vec<(Label, Message)>> {
     const START: usize = 16;
     if bytes.get(..4) != Some(b"GRIB") || bytes.get(7) != Some(&2) {
         return Err("not a GRIB2 message".into());
@@ -56,7 +86,7 @@ pub fn read(bytes: &[u8]) -> Result<Vec<Message>> {
             if fields.len() == MOST_FIELDS {
                 return Err("a GRIB2 message with too many fields".into());
             }
-            fields.push(sections.field()?);
+            fields.push((sections.label(bytes[6])?, sections.field()?));
         }
     }
     if fields.is_empty() || sections.held[LAST].is_none() { Err("a GRIB2 message without its values".into()) } else { Ok(fields) }
@@ -73,6 +103,16 @@ struct Sections<'a> {
 }
 
 impl Sections<'_> {
+    fn label(&self, discipline: u8) -> Result<Label> {
+        let section = self.held[4].ok_or("a GRIB2 message without section 4")?;
+        // Templates for smoke and dust first say which, and how fine, in two dozen octets.
+        let more = if section.u16(7)? == 48 { 24 } else { 0 };
+        let scale = section.u8(23 + more)?;
+        let scale = if scale & 0x80 == 0 { scale as i32 } else { -((scale & 0x7f) as i32) };
+        let level = (section.u8(22 + more)?, section.i32(24 + more)? as f64 * 10f64.powi(-scale));
+        Ok(Label { what: [discipline, section.u8(9)?, section.u8(10)?], level, is_layer: section.u8(28 + more)? != 255 })
+    }
+
     fn field(&mut self) -> Result<Message> {
         let section = |n: usize| self.held[n].ok_or_else(|| format!("a GRIB2 message without section {n}"));
         let reference_ms = section(1)?.time(12)?;
@@ -502,6 +542,28 @@ mod tests {
 
     fn plain(count: u32) -> [Vec<u8>; 2] {
         [packing(0, count, 5, &[]), section(7, &Writer::default().list(0..count, 5).bytes)]
+    }
+
+    #[test]
+    fn a_file_of_many_messages_says_what_each_one_is() {
+        let [five, seven] = plain(12);
+        // Relative humidity 2 m up, then the wind on a level of 92,500 Pa, given as 925 with a scale of -2.
+        let level = |what: [u8; 2], level: [u8; 6]| {
+            let mut body = vec![0; 29];
+            body[4..6].copy_from_slice(&what);
+            body[12] = 1;
+            body[17..23].copy_from_slice(&level);
+            body[23] = 255;
+            section(4, &body)
+        };
+        let whole = |four: Vec<u8>| message(&[start(), small_grid(), four, five.clone(), no_bitmap(), seven.clone()]);
+        let file = [whole(level([1, 1], [103, 0, 0, 0, 0, 2])), whole(level([2, 2], [100, 0x82, 0, 0, 3, 157]))].concat();
+        let labels: Vec<Label> = split(&file).map(|m| read_labelled(m.unwrap()).unwrap()[0].0).collect();
+        assert_eq!(labels[0], Label { what: [0, 1, 1], level: (103, 2.0), is_layer: false });
+        assert_eq!(labels[1], Label { what: [0, 2, 2], level: (100, 92_500.0), is_layer: false });
+        let cut: Vec<bool> = split(&file[..file.len() - 1]).map(|m| m.is_ok()).collect();
+        assert_eq!(cut, [true, false], "a file cut short says so");
+        assert_eq!(split(b"<html>no such file</html>").map(|m| m.is_ok()).collect::<Vec<_>>(), [false]);
     }
 
     fn one(sections: &[Vec<u8>]) -> Result<Message> {
