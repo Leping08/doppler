@@ -1,0 +1,23 @@
+Doppler: live weather radar and warnings for the United States
+
+TO START
+1. If you haven't yet, unzip this folder: right-click the zip and pick "Extract All".
+   Put the folder anywhere you like, such as Documents.
+2. Double-click Doppler.
+3. Windows may say "Windows protected your PC", because it doesn't know who
+   made Doppler. Click "More info", then "Run anyway". It asks only once.
+
+IF SOMETHING GOES WRONG
+A file called "Doppler log" is in this folder, beside the app. Send it to whoever
+gave you Doppler. It has your Windows version and graphics card in it, and what went
+wrong, but not your location or saved places.
+
+TO QUIT
+Click "Map" at the top, then "Quit Doppler". With places saved and alerts on, closing
+the window leaves Doppler watching them: its icon is by the clock, perhaps behind
+the little arrow there. Click it to open the window again.
+
+TO REMOVE IT
+Quit Doppler and delete this folder. Your settings and places are in a folder of their
+own: click Start, type %APPDATA%, open it, and delete "doppler" there. Do the same with
+%LOCALAPPDATA%, which has map pictures Doppler kept to save time.

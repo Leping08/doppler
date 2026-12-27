@@ -1,6 +1,6 @@
 # Doppler
 
-A native Mac radar app in Rust, built with [Rune](https://github.com/anomalyco/rune), plus its Nuxt
+A native radar app in Rust for the Mac and Windows, built with [Rune](https://github.com/anomalyco/rune), plus its Nuxt
 landing page in `web/`. `README.md` lists the controls and what each source file does. Keep both
 lists current when you change them.
 
@@ -32,6 +32,15 @@ target/debug/doppler --snap /tmp/out.png --settle --scene measure
 Window behaviour, cursors, location and frame rates need a real Mac: run `tools/mac-app.sh` and open
 `target/bundle/Doppler.app`.
 
+Check the Windows side from a Mac too. `tools/windows-zip.sh` says what it needs and builds the zip:
+
+```sh
+cargo clippy --all-targets --target x86_64-pc-windows-gnu
+```
+
+- The rest needs a real PC. Ask for `Doppler log.txt` when something fails there.
+- Shaders go through Microsoft's older compiler on Windows, which is stricter. A test in `src/gpu.rs` catches what it is known to refuse.
+
 ## Keep it this way
 
 - Fast and clean come first. Panning, zooming and smoothing happen in the shader and never touch the
@@ -40,6 +49,8 @@ Window behaviour, cursors, location and frame rates need a real Mac: run `tools/
   statements, so never claim there are none of those. Tornado, severe thunderstorm and flash flood warnings stand out, have a request
   of their own and never wait for the rest. Notify only when one covers a saved place.
 - A lost connection must never read as "no warnings".
+- What differs between systems is in `src/platform/`, under the same names for each. Only `memory.rs` and `menu/keys.rs`, which
+  are the Mac's own, ask which system it is elsewhere.
 - Radar data stays in memory and is never written to disk.
 - Map tiles never hold up the radar or warnings, and the embedded map works without them. Keep each source's credit
   on show, cache its tiles only as long as it says, and be gentle with it: these are free, public services.

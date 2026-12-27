@@ -6,8 +6,15 @@
 #[cfg(target_os = "macos")]
 #[path = "platform/mac.rs"]
 mod system;
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+#[path = "platform/windows.rs"]
+mod system;
+#[cfg(not(any(target_os = "macos", windows)))]
 #[path = "platform/other.rs"]
 mod system;
+
+#[cfg(any(windows, test))]
+#[path = "platform/windows/report.rs"]
+mod report;
 
 pub use system::*;

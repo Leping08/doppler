@@ -1,7 +1,7 @@
 # Doppler
 
-A native Mac app for live NEXRAD radar and National Weather Service warnings, built with
-[Rune](https://github.com/anomalyco/rune).
+A native app for live NEXRAD radar and National Weather Service warnings, on a Mac and on 64-bit Windows 10 and 11,
+built with [Rune](https://github.com/anomalyco/rune).
 
 ## Run it
 
@@ -14,6 +14,17 @@ Build `target/bundle/Doppler.app`:
 ```sh
 tools/mac-app.sh
 ```
+
+Build `target/windows/Doppler-windows-x64.zip`, on a Mac:
+
+```sh
+brew install mingw-w64
+rustup target add x86_64-pc-windows-gnu
+tools/windows-zip.sh
+```
+
+That holds a folder to unzip anywhere, with `Doppler.exe` to double-click. It isn't signed, so Windows warns the first
+time: *More info*, then *Run anyway*.
 
 To release, set the version in `Cargo.toml`, push to `main`, then push a matching tag such as
 `v0.1.0`. GitHub signs, notarizes and publishes the app.
@@ -39,7 +50,7 @@ Everything can be done with the mouse:
   show how the forecast for that time changed. While an older one is on show the bar and the map say *Older run*, the timeline has
   only that run's hours, and *Back to newest* in the bar ends it. Older runs are for a single map, not two side by side.
 
-Keys do the same things, and the menu bar lists them:
+Keys do the same things, and on a Mac the menu bar lists them. On Windows, hold Ctrl where this says ⌘:
 
 | Do this | To |
 | --- | --- |
@@ -84,14 +95,16 @@ Keys do the same things, and the menu bar lists them:
 | W | Show the warnings list |
 | T | Switch between the white and dark maps |
 | 0, +, − | Recentre, zoom in, zoom out |
-| ⌘, | Settings: the map, which can also follow macOS between dark and white, and the units for distance, rainfall, height, wind and temperature |
+| ⌘, | Settings: the map, which can also follow the system between dark and white, and the units for distance, rainfall, height, wind and temperature |
 
 The smaller dots are 45 airports' Terminal Doppler radars, which you'll see once you zoom in from the whole
 country. They show finer detail within 89 km, and the lowest tilt's reflectivity on to 417 km. They measure
 only reflectivity and velocity, so the other products are dimmed, and come back with a radar that has them.
 Doppler goes to one only when you choose it.
 
-Every command is in the menu bar too. Doppler reopens with the radar, product, tilt, layers and part of
+On a Mac every command is in the menu bar too. Windows has none, so there *Map* also has the links and *Quit Doppler*.
+
+Doppler reopens with the radar, product, tilt, layers and part of
 the map you left, showing the radar or the satellite, whichever was on last.
 
 ## How it works
@@ -282,7 +295,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
   no land there.
 - `gpu/hurricanes.rs` draws the cones, tracks and coasts, with the cone's tint under the radar so that no echo changes
   colour. `ui/hurricanes.rs` writes the marks, the list and the card.
-- `sun.rs` works out where the sun is on your Mac, with NOAA's solar equations. Rising and setting times are for
+- `sun.rs` works out where the sun is on your computer, with NOAA's solar equations. Rising and setting times are for
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
   minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
   is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
@@ -311,11 +324,15 @@ the map you left, showing the radar or the satellite, whichever was on last.
   warnings such as winter storms, floods and gales, don't, and several slow ones at once come as a single notification. What it has told
   you is kept in `told.json`, so a warning that lasts for days isn't told again each time you open Doppler.
 - `panel.rs` decides what the warnings list and its button say.
+- `platform.rs` picks the file for the system Doppler runs on, and each of those has everything that differs there:
+  `platform/mac.rs`, `platform/windows.rs`, and `platform/other.rs` for the rest, which a new system starts from.
+  `platform/windows/trouble.rs` keeps the log and says on screen what went wrong, and `platform/windows/report.rs` writes its words.
+  `build.rs` puts the icon and the version from `assets/windows/` in the exe.
 - `recovery.rs` notices sleep, a lost network and a hidden window, and has the feeds catch up. After a
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once
   the window has been out of sight for five minutes. Warnings never do.
 - `moving.rs` pans, zooms and flies the map, and drifts it on after a throw.
-- `location.rs` asks macOS where you are, only when you choose to go there.
+- `location.rs` asks the system where you are, only when you choose to go there.
 - `command.rs` lists everything you can do, with its name and key, and `menu.rs` builds the menu bar from
   it.
 - `memory.rs` hands large blocks of memory back to macOS as soon as they're done with, which macOS doesn't do itself.
@@ -332,9 +349,14 @@ the map you left, showing the radar or the satellite, whichever was on last.
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it
 uses the wind the radar measures between 1 and 6 km up, and says so.
 
-Finding your location needs the bundled app: macOS doesn't offer it to one run with `cargo run`.
+On a Mac, finding your location needs the bundled app: macOS doesn't offer it to one run with `cargo run`.
 Alerts for saved places also need the bundled app, with Doppler running and the Mac awake. Closing the
 window leaves it running; quit it with ⌘Q.
+
+On Windows, closing the window leaves Doppler running only while it has saved places to watch and may notify you. Its icon
+is then by the clock, perhaps behind the arrow there: click it for the window, right-click it to quit, and point at it to see
+whether warnings are getting through. Without places, or without that icon, closing the window quits. If something goes
+wrong, `Doppler log.txt` beside the app says what, with the Windows version and graphics card but never your location or places.
 
 `tools/build_basemap.py` rebuilds the map in `assets/` from US Census and Natural Earth data, both in
 the public domain. `uv run tools/build_basemap.py <download-dir> names` rebuilds only the county names and
