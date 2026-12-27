@@ -58,6 +58,9 @@ pub fn show_watch(_: &'static str) {}
 /// Doppler rests when it isn't on the screen, and Android may stop it. The places' sheet says that no alerts come then.
 pub fn stay_prompt() {}
 
+/// Has Rune use the shaders that came compiled, on a system that's slow to compile them.
+pub fn ready_shaders() {}
+
 /// Writes a line in the phone's own log.
 pub fn note(line: &str) {
     eprintln!("{line}");

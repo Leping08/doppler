@@ -20,4 +20,8 @@ mod system;
 #[path = "platform/windows/report.rs"]
 mod report;
 
+#[cfg(any(windows, test))]
+#[path = "platform/windows/compiled.rs"]
+mod compiled;
+
 pub use system::*;

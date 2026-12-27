@@ -1,0 +1,5 @@
+# Hashes are taken of these, so they stay the same on every system.
+*.wgsl text eol=lf
+*.hlsl text eol=lf
+Cargo.toml text eol=lf
+*.dxbc binary

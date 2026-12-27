@@ -1,0 +1,16 @@
+# Translates the map's shaders for Windows. No part of Doppler itself. `main.rs` says how to run it.
+[package]
+name = "doppler-shaders"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "doppler-shaders"
+path = "main.rs"
+
+[dependencies]
+rune-gpu.workspace = true
+rune-wgsl.workspace = true
+serde.workspace = true
+serde_json.workspace = true

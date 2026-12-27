@@ -7,6 +7,7 @@ mod forecast;
 mod ground;
 mod hurricanes;
 mod others;
+pub mod shaders;
 mod sun;
 mod views;
 
@@ -19,11 +20,10 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune_gpu::util::DeviceExt;
 use rune_gpu::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource,
-    BindingType, BlendState, Buffer, BufferBindingType, BufferUsages, ColorTargetState, ColorWrites, Device, Extent3d, FragmentState, IndexFormat,
-    PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue, RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
-    TextureView, TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingResource, BlendState, Buffer, BufferUsages,
+    ColorTargetState, ColorWrites, Device, Extent3d, FragmentState, IndexFormat, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue,
+    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor,
+    TextureDimension, TextureFormat, TextureUsages, TextureView, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 
 use crate::{State, platform};
@@ -157,8 +157,8 @@ struct Engine {
     ground: ground::Ground,
 }
 
-/// Makes what draws something. Windows compiles shaders as they're first used, which can take a slow PC a while, so
-/// its log says how long.
+/// Makes what draws something. Windows compiles any shader that didn't come compiled, which can take a PC many seconds, so its
+/// log says how long.
 fn timed<T>(what: &str, make: impl FnOnce() -> T) -> T {
     let start = std::time::Instant::now();
     let made = make();
@@ -174,22 +174,9 @@ fn drew(_what: &'static str) {
 
 impl Engine {
     fn new(device: &Device) -> Self {
+        platform::ready_shaders();
         rune::gpu::register_wgsl_compiler();
-        let module = device.create_shader_module(ShaderModuleDescriptor { label: Some("map"), source: ShaderSource::Wgsl(include_str!("map.wgsl").into()) });
-        let texture = |binding, sample_type| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false },
-            count: None,
-        };
-        let radar_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("radar"),
-            entries: &[
-                texture(0, TextureSampleType::Uint),
-                texture(1, TextureSampleType::Float { filterable: false }),
-                texture(2, TextureSampleType::Sint),
-            ],
-        });
+        let radar_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("radar"), entries: shaders::MAP.groups[1] });
         let (header, rest) = BASEMAP.split_at(16);
         let count = |i: usize| u32::from_le_bytes(header[i * 4..][..4].try_into().expect("four bytes")) as usize;
         let (vertices, rest) = rest.split_at(count(0) * 8);
@@ -198,7 +185,7 @@ impl Engine {
         let sites: Vec<[f32; 4]> = SITES.iter().map(|s| s.at.local()).map(|[x, y]| [x, y, x, y]).collect();
         let views = Views::new(device);
         Self {
-            module,
+            module: shaders::MAP.module(device),
             radar_layout,
             pipelines: HashMap::new(),
             land: buffer(device, vertices, BufferUsages::VERTEX),
@@ -300,10 +287,11 @@ impl Engine {
         if self.pipelines.contains_key(&format) {
             return;
         }
-        let build = |name: &str, groups: &[Option<&BindGroupLayout>], topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
+        let groups = [Some(&self.views.layout), Some(&self.radar_layout)];
+        let build = |name: &str, topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(name),
-                bind_group_layouts: groups,
+                bind_group_layouts: &groups[..shaders::MAP.given(name)],
                 immediate_size: 0,
             });
             let (vs, fs) = (format!("{name}_vs"), format!("{name}_fs"));
@@ -328,15 +316,13 @@ impl Engine {
         let segment = [VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 0 }];
         let points = VertexBufferLayout { array_stride: 8, step_mode: VertexStepMode::Vertex, attributes: &point };
         let segments = VertexBufferLayout { array_stride: SEGMENT, step_mode: VertexStepMode::Instance, attributes: &segment };
-        let plain = [Some(&self.views.layout)];
-        let pictured = [Some(&self.views.layout), Some(&self.radar_layout)];
         let pipelines = timed("the map", || Pipelines {
-            fill: build("fill", &plain, PrimitiveTopology::TriangleList, &[Some(points)]),
-            line: build("line", &plain, PrimitiveTopology::TriangleStrip, &[Some(segments)]),
-            radar: build("radar", &pictured, PrimitiveTopology::TriangleStrip, &[]),
-            national: build("national", &pictured, PrimitiveTopology::TriangleStrip, &[]),
-            rainfall: build("rainfall", &pictured, PrimitiveTopology::TriangleStrip, &[]),
-            sun: build("sun", &plain, PrimitiveTopology::TriangleStrip, &[]),
+            fill: build("fill", PrimitiveTopology::TriangleList, &[Some(points)]),
+            line: build("line", PrimitiveTopology::TriangleStrip, &[Some(segments)]),
+            radar: build("radar", PrimitiveTopology::TriangleStrip, &[]),
+            national: build("national", PrimitiveTopology::TriangleStrip, &[]),
+            rainfall: build("rainfall", PrimitiveTopology::TriangleStrip, &[]),
+            sun: build("sun", PrimitiveTopology::TriangleStrip, &[]),
         });
         self.pipelines.insert(format, pipelines);
     }
@@ -985,13 +971,15 @@ impl Compositor<State> for Map {
 
 #[cfg(test)]
 mod tests {
+    use super::shaders;
+
     /// Rune turns these into Direct3D's language on the PC itself, where a function can't return an array, or share its
     /// name with one that's built in. Nothing here would notice, and the map would be left blank there.
     #[test]
     fn the_shaders_stay_clear_of_what_windows_refuses() {
         const BUILT_IN: &str = " abs acos all any asin atan atan2 ceil clamp clip cos cosh cross ddx ddy degrees determinant distance dot exp exp2 floor fma fmod frac frexp fwidth isinf isnan ldexp length lerp lit log log10 log2 mad max min modf mul noise normalize pow radians rcp reflect refract round rsqrt saturate sign sin sincos sinh smoothstep sqrt step tan tanh transpose trunc ";
-        for shader in [include_str!("map.wgsl"), include_str!("ground.wgsl"), include_str!("gpu/clouds.wgsl"), include_str!("gpu/forecast.wgsl")] {
-            for function in shader.lines().filter_map(|line| line.strip_prefix("fn ")) {
+        for shader in [&shaders::MAP, &shaders::GROUND, &shaders::CLOUDS, &shaders::FORECAST] {
+            for function in shader.source.lines().filter_map(|line| line.strip_prefix("fn ")) {
                 let name = function.split('(').next().unwrap();
                 assert!(!BUILT_IN.contains(&format!(" {name} ")), "Direct3D has a {name} of its own");
                 assert!(!function.contains("-> array<"), "{name} returns an array");

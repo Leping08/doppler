@@ -82,10 +82,19 @@ const FADES = vec2<f32>(0.3, 0.7);
 const LAST_LIGHT = 255.0;
 const LAST_COLD = 4095.0;
 
-@vertex
-fn clouds_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+fn corner(i: u32) -> vec4<f32> {
     let at = (view.slot.xy + view.slot.zw * vec2<f32>(f32(i & 1u), f32(i >> 1u))) / view.target_size * 2.0 - 1.0;
     return vec4<f32>(at.x, -at.y, 0.0, 1.0);
+}
+
+@vertex
+fn clouds_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return corner(i);
+}
+
+@vertex
+fn between_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return corner(i);
 }
 
 fn output(c: vec4<f32>) -> vec4<f32> {

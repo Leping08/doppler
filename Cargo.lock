@@ -219,6 +219,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "doppler-shaders"
+version = "0.0.0"
+dependencies = [
+ "rune-gpu",
+ "rune-wgsl",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

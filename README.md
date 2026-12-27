@@ -26,6 +26,17 @@ tools/windows-zip.sh
 That holds a folder to unzip anywhere, with `Doppler.exe` to double-click. It isn't signed, so Windows warns the first
 time: *More info*, then *Run anyway*.
 
+The map's shaders go in it already compiled, since Windows takes many seconds over them. After changing a shader, what a pipeline
+is given or Rune's version, run this:
+
+```sh
+cargo run -p doppler-shaders
+```
+
+It writes the shaders in Direct3D's language to `assets/windows/shaders/`, and says which have to be compiled and to what file. That takes
+a Windows PC: `D3DCompile` from its own `d3dcompiler_47.dll`, at level 3, with the profile `shaders.json` gives. Until then the zip
+won't build. An app built without them still works, and its log says which shaders Windows had to compile.
+
 Build `target/android/doppler.apk` for Android 11 and newer, on a Mac:
 
 ```sh
@@ -228,7 +239,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
   panning, zooming and smoothing never touch the data again. `gpu/views.rs` tells each drawing where the camera is and what
-  to use, in small buffers that the weakest phones can read too.
+  to use, in small buffers that the weakest phones can read too. `gpu/shaders.rs` lists the shaders and what each pipeline is given.
 - `tiles.rs` works out which map tiles the view needs and what stands in until they come. `tiles/fetch.rs`
   fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
   `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
@@ -359,7 +370,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `platform.rs` picks the file for the system Doppler runs on, and each of those has everything that differs there:
   `platform/mac.rs`, `platform/windows.rs`, `platform/android.rs`, and `platform/other.rs` for the rest, which a new system starts from.
   `platform/windows/trouble.rs` keeps the log and says on screen what went wrong, and `platform/windows/report.rs` writes its words.
-  `build.rs` puts the icon and the version from `assets/windows/` in the exe. `android/` has what an Android app needs besides Rust:
+  `platform/windows/compiled.rs` picks the compiled shaders that fit, and `tools/shaders/` translates them.
+  `build.rs` puts those, the icon and the version from `assets/windows/` in the exe. `android/` has what an Android app needs besides Rust:
   `DopplerActivity.kt` is its screen, `Where.kt` finds the phone, and the icons are drawn after `assets/icon.svg`.
 - `limits.rs` says how much Doppler keeps in memory, stores and fetches, on a computer and on a phone, all in one place.
 - `recovery.rs` notices sleep, a lost network and a hidden window, and has the feeds catch up. After a

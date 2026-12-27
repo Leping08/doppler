@@ -8,12 +8,11 @@ use std::rc::Rc;
 
 use rune_gpu::{BufferBinding, BufferDescriptor, BufferSize};
 
+use super::shaders::MOST_TOLD as MOST;
 use super::*;
 
 /// Where every shader finds what it's told. Its pictures come in the groups after.
 pub const GROUP: u32 = 0;
-/// The most a drawing is told, in bytes.
-pub const MOST: u32 = 128;
 /// How many drawings a buffer has room for.
 const DRAWINGS: u32 = 256;
 
@@ -35,15 +34,7 @@ struct Written {
 
 impl Views {
     pub fn new(device: &Device) -> Rc<Self> {
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("view"),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::VERTEX_FRAGMENT,
-                ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: BufferSize::new(MOST as u64) },
-                count: None,
-            }],
-        });
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("view"), entries: shaders::VIEW });
         Rc::new(Self { device: device.clone(), layout, step: step(device.limits().min_uniform_buffer_offset_alignment), written: Default::default() })
     }
 

@@ -51,18 +51,10 @@ pub struct Forecasts {
 
 impl Forecasts {
     pub fn new(device: &Device, views: &Rc<Views>) -> Self {
-        let source = ShaderSource::Wgsl(include_str!("forecast.wgsl").into());
-        let texture = |binding, sample_type| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false },
-            count: None,
-        };
-        let entries = [texture(0, TextureSampleType::Uint), texture(1, TextureSampleType::Float { filterable: false }), texture(2, TextureSampleType::Uint), texture(3, TextureSampleType::Float { filterable: false })];
         Self {
-            module: device.create_shader_module(ShaderModuleDescriptor { label: Some("forecast"), source }),
+            module: shaders::FORECAST.module(device),
             views: views.clone(),
-            layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("forecast"), entries: &entries }),
+            layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("forecast"), entries: shaders::FORECAST.groups[1] }),
             pipelines: HashMap::new(),
             uploaded: Vec::new(),
         }

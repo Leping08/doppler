@@ -55,6 +55,9 @@ pub fn show_watch(_: &'static str) {}
 /// Keeps the system from slowing the app down while its window is hidden, which would hold up warnings.
 pub fn stay_prompt() {}
 
+/// Has Rune use the shaders that came compiled, on a system that's slow to compile them.
+pub fn ready_shaders() {}
+
 /// Writes a line in the log, on a system where the app keeps one.
 pub fn note(_: &str) {}
 

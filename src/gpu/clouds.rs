@@ -78,28 +78,11 @@ pub struct Clouds {
 
 impl Clouds {
     pub fn new(device: &Device, views: &Rc<Views>) -> Self {
-        let source = ShaderSource::Wgsl(include_str!("clouds.wgsl").into());
-        let texture = |binding, sample_type| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Texture { sample_type, view_dimension: TextureViewDimension::D2, multisampled: false },
-            count: None,
-        };
-        let mut entries: Vec<_> = (0..SHEETS as u32).map(|i| texture(i, TextureSampleType::Uint)).collect();
-        entries.push(texture(SHEETS as u32, TextureSampleType::Float { filterable: false }));
-        let uniform = |binding| BindGroupLayoutEntry {
-            binding,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-            count: None,
-        };
-        entries.push(uniform(SHEETS as u32 + 1));
-        let moved = [0, 1].map(|i| texture(i, TextureSampleType::Float { filterable: false }));
         Self {
-            module: device.create_shader_module(ShaderModuleDescriptor { label: Some("clouds"), source }),
+            module: shaders::CLOUDS.module(device),
             views: views.clone(),
-            layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("clouds"), entries: &entries }),
-            moved_layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("cloud movement"), entries: &[moved[0], moved[1], uniform(2)] }),
+            layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("clouds"), entries: shaders::CLOUDS.groups[1] }),
+            moved_layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("cloud movement"), entries: shaders::CLOUDS.groups[3] }),
             pipelines: HashMap::new(),
             coming: HashMap::new(),
             waited: false,
@@ -143,17 +126,16 @@ impl Clouds {
 
     pub fn pipeline(&mut self, device: &Device, format: TextureFormat, shown: Option<Shown<'_>>) {
         let Some(shown) = shown else { return };
-        let (view, one) = (Some(&self.views.layout), Some(&self.layout));
-        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build(device, &self.module, format, "clouds_fs", &[view, one])));
+        let layouts = [&self.views.layout, &self.layout, &self.layout, &self.moved_layout];
+        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build(device, &self.module, format, "clouds", layouts)));
         if shown.onward.is_some() && !self.pipelines.contains_key(&(format, true)) {
             // A phone can take seconds, and would freeze meanwhile. Until it's done the clouds go from picture to picture.
             let coming = self.coming.entry(format).or_insert_with(|| {
                 let (tell, made) = mpsc::channel();
                 let (device, module) = (device.clone(), self.module.clone());
-                let layouts = [&self.views.layout, &self.layout, &self.layout, &self.moved_layout].map(Clone::clone);
+                let layouts = layouts.map(Clone::clone);
                 std::thread::spawn(move || {
-                    let layouts = layouts.each_ref().map(Some);
-                    tell.send(timed("moving clouds", || build(&device, &module, format, "between_fs", &layouts))).ok();
+                    tell.send(timed("moving clouds", || build(&device, &module, format, "between", layouts.each_ref()))).ok();
                 });
                 made
             });
@@ -201,15 +183,17 @@ impl Clouds {
     }
 }
 
-fn build(device: &Device, module: &ShaderModule, format: TextureFormat, name: &str, layouts: &[Option<&BindGroupLayout>]) -> RenderPipeline {
-    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor { label: Some("clouds"), bind_group_layouts: layouts, immediate_size: 0 });
+fn build(device: &Device, module: &ShaderModule, format: TextureFormat, name: &str, layouts: [&BindGroupLayout; 4]) -> RenderPipeline {
+    let given = &layouts.map(Some)[..shaders::CLOUDS.given(name)];
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor { label: Some("clouds"), bind_group_layouts: given, immediate_size: 0 });
+    let (vs, fs) = (format!("{name}_vs"), format!("{name}_fs"));
     device.create_render_pipeline(&RenderPipelineDescriptor {
         label: Some("clouds"),
         layout: Some(&layout),
-        vertex: VertexState { module, entry_point: Some("clouds_vs"), compilation_options: Default::default(), buffers: &[] },
+        vertex: VertexState { module, entry_point: Some(&vs), compilation_options: Default::default(), buffers: &[] },
         fragment: Some(FragmentState {
             module,
-            entry_point: Some(name),
+            entry_point: Some(&fs),
             compilation_options: Default::default(),
             targets: &[Some(ColorTargetState { format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
         }),

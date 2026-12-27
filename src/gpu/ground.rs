@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune_gpu::{
-    AddressMode, Color, CommandEncoder, FilterMode, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    AddressMode, Color, CommandEncoder, FilterMode, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, Sampler, SamplerDescriptor,
     StoreOp,
 };
 
@@ -122,15 +122,8 @@ impl Place {
 
 impl Ground {
     pub fn new(device: &Device, views: &Rc<Views>) -> Self {
-        let module = device.create_shader_module(ShaderModuleDescriptor { label: Some("ground"), source: ShaderSource::Wgsl(include_str!("../ground.wgsl").into()) });
-        let entry = |binding, ty| BindGroupLayoutEntry { binding, visibility: ShaderStages::FRAGMENT, ty, count: None };
-        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("ground"),
-            entries: &[
-                entry(0, BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false }),
-                entry(1, BindingType::Sampler(SamplerBindingType::Filtering)),
-            ],
-        });
+        let module = shaders::GROUND.module(device);
+        let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("ground"), entries: shaders::GROUND.groups[1] });
         let sampler = device.create_sampler(&SamplerDescriptor {
             label: Some("ground"),
             address_mode_u: AddressMode::ClampToEdge,
@@ -146,11 +139,11 @@ impl Ground {
         if self.pipes.contains_key(&format) {
             return;
         }
-        let build = |name: &str, textured: bool, topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
-            let groups = [Some(&self.views.layout), Some(&self.layout)];
+        let groups = [Some(&self.views.layout), Some(&self.layout)];
+        let build = |name: &str, topology, buffers: &[Option<VertexBufferLayout<'_>>]| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some(name),
-                bind_group_layouts: if textured { &groups } else { &groups[..1] },
+                bind_group_layouts: &groups[..shaders::GROUND.given(name)],
                 immediate_size: 0,
             });
             let (vs, fs) = (format!("{name}_vs"), format!("{name}_fs"));
@@ -176,11 +169,11 @@ impl Ground {
         let points = VertexBufferLayout { array_stride: 4, step_mode: VertexStepMode::Vertex, attributes: &point };
         let segments = VertexBufferLayout { array_stride: 8, step_mode: VertexStepMode::Instance, attributes: &segment };
         let pipes = timed("streets and photos", || Pipes {
-            shape: build("shape", false, PrimitiveTopology::TriangleList, &[Some(points)]),
-            line: build("line", false, PrimitiveTopology::TriangleStrip, &[Some(segments)]),
-            flat: build("flat", false, PrimitiveTopology::TriangleStrip, &[]),
-            photo: build("photo", true, PrimitiveTopology::TriangleStrip, &[]),
-            roads: build("roads", true, PrimitiveTopology::TriangleStrip, &[]),
+            shape: build("shape", PrimitiveTopology::TriangleList, &[Some(points)]),
+            line: build("line", PrimitiveTopology::TriangleStrip, &[Some(segments)]),
+            flat: build("flat", PrimitiveTopology::TriangleStrip, &[]),
+            photo: build("photo", PrimitiveTopology::TriangleStrip, &[]),
+            roads: build("roads", PrimitiveTopology::TriangleStrip, &[]),
         });
         self.pipes.insert(format, pipes);
     }

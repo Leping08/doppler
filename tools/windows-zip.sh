@@ -11,6 +11,12 @@ target=x86_64-pc-windows-gnu
 made="target/windows"
 zip="Doppler-windows-x64.zip"
 
+# Without its shaders compiled ahead, the app takes many seconds to start.
+if ! "${CARGO:-cargo}" run --quiet -p doppler-shaders -- --check; then
+  echo "The compiled shaders above are missing or out of date. tools/shaders/main.rs says how to make them." >&2
+  exit 1
+fi
+
 # The log names files as they are here, without the folders of whoever built it.
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="--remap-path-prefix=$HOME=. --remap-path-prefix=$PWD=doppler"
 "${CARGO:-cargo}" build --release --target "$target"

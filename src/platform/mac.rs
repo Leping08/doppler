@@ -68,6 +68,9 @@ pub fn stay_prompt() {
     std::mem::forget(activity);
 }
 
+/// Has Rune use the shaders that came compiled, on a system that's slow to compile them.
+pub fn ready_shaders() {}
+
 /// Writes a line in the log, on a system where the app keeps one. A Mac shows what's printed in Console.
 pub fn note(_: &str) {}
 

@@ -9,12 +9,13 @@ publish = false
 check = []
 
 [workspace]
-members = ["android"]
+members = ["android", "tools/shaders"]
 
 # The Mac's app and the phone's are built from the same code with the same crates.
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
+rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f", default-features = false, features = ["hlsl"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
 bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 nexrad-data = { version = "1.0", default-features = false }

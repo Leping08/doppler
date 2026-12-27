@@ -1,0 +1,816 @@
+[
+  {
+    "shader": "map",
+    "entry_point": "fill_vs",
+    "made_from": "5a34f29a8147200a8e7b75b712a41639176bc9925ea8a37b3b42f4605a243c3a",
+    "dxbc": "map-fill_vs-adfb0a793b70a2e6.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "map-fill_vs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "fill_fs",
+    "made_from": "5a34f29a8147200a8e7b75b712a41639176bc9925ea8a37b3b42f4605a243c3a",
+    "dxbc": "map-fill_fs-37b355c705409e06.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "map-fill_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "line_vs",
+    "made_from": "5a34f29a8147200a8e7b75b712a41639176bc9925ea8a37b3b42f4605a243c3a",
+    "dxbc": "map-line_vs-32fbb44eb0da4290.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "map-line_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "line_fs",
+    "made_from": "5a34f29a8147200a8e7b75b712a41639176bc9925ea8a37b3b42f4605a243c3a",
+    "dxbc": "map-line_fs-a7f96b725b9e72f0.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "map-line_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "radar_vs",
+    "made_from": "706b6d26e05283de3ebcddfe5410ad2200234e0e8c36b1fa7f9def1d4c8e004e",
+    "dxbc": "map-radar_vs-f399240934f971ba.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "map-radar_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "radar_fs",
+    "made_from": "706b6d26e05283de3ebcddfe5410ad2200234e0e8c36b1fa7f9def1d4c8e004e",
+    "dxbc": "map-radar_fs-59dc6c569417658d.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "map-radar_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "codes",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "colors",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "folds",
+        "register": "t2",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "national_vs",
+    "made_from": "706b6d26e05283de3ebcddfe5410ad2200234e0e8c36b1fa7f9def1d4c8e004e",
+    "dxbc": "map-national_vs-b6b85dbe50f47054.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "map-national_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "national_fs",
+    "made_from": "706b6d26e05283de3ebcddfe5410ad2200234e0e8c36b1fa7f9def1d4c8e004e",
+    "dxbc": "map-national_fs-bc89a2c738057948.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "map-national_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "codes",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "colors",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "folds",
+        "register": "t2",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "rainfall_vs",
+    "made_from": "706b6d26e05283de3ebcddfe5410ad2200234e0e8c36b1fa7f9def1d4c8e004e",
+    "dxbc": "map-rainfall_vs-ea4e2779960acce8.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "map-rainfall_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "rainfall_fs",
+    "made_from": "706b6d26e05283de3ebcddfe5410ad2200234e0e8c36b1fa7f9def1d4c8e004e",
+    "dxbc": "map-rainfall_fs-d7d255882c1a5292.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "map-rainfall_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "codes",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "colors",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "folds",
+        "register": "t2",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "sun_vs",
+    "made_from": "5a34f29a8147200a8e7b75b712a41639176bc9925ea8a37b3b42f4605a243c3a",
+    "dxbc": "map-sun_vs-41adac11e1c87148.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "map-sun_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "map",
+    "entry_point": "sun_fs",
+    "made_from": "5a34f29a8147200a8e7b75b712a41639176bc9925ea8a37b3b42f4605a243c3a",
+    "dxbc": "map-sun_fs-cb2875c8a4a00f7a.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "map-sun_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "shape_vs",
+    "made_from": "c1c2993442f114ba0c84c1457c9f3c0cd94f52616cf91508d5fcaa2ccb6a0bd5",
+    "dxbc": "ground-shape_vs-566c464cb6c0ca96.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "ground-shape_vs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "shape_fs",
+    "made_from": "c1c2993442f114ba0c84c1457c9f3c0cd94f52616cf91508d5fcaa2ccb6a0bd5",
+    "dxbc": "ground-shape_fs-97640bbab3e2b374.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "ground-shape_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "line_vs",
+    "made_from": "c1c2993442f114ba0c84c1457c9f3c0cd94f52616cf91508d5fcaa2ccb6a0bd5",
+    "dxbc": "ground-line_vs-1537c1ce08f72160.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "ground-line_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "line_fs",
+    "made_from": "c1c2993442f114ba0c84c1457c9f3c0cd94f52616cf91508d5fcaa2ccb6a0bd5",
+    "dxbc": "ground-line_fs-4249fca7a1d08e49.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "ground-line_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "flat_vs",
+    "made_from": "c1c2993442f114ba0c84c1457c9f3c0cd94f52616cf91508d5fcaa2ccb6a0bd5",
+    "dxbc": "ground-flat_vs-8085dcd7606b8b1e.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "ground-flat_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "flat_fs",
+    "made_from": "c1c2993442f114ba0c84c1457c9f3c0cd94f52616cf91508d5fcaa2ccb6a0bd5",
+    "dxbc": "ground-flat_fs-0af88734c8da7029.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "ground-flat_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "photo_vs",
+    "made_from": "0b584b2ad77c28f29a7d70c390b246952ed52bbe9a55b8d2ee97b325af0e01db",
+    "dxbc": "ground-photo_vs-cc2fd714d5ccac70.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "ground-photo_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_SamplerHeap",
+        "register": "s0",
+        "space": 0,
+        "count": 2048
+      },
+      {
+        "name": "_SamplerIdx_1",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "photo_fs",
+    "made_from": "0b584b2ad77c28f29a7d70c390b246952ed52bbe9a55b8d2ee97b325af0e01db",
+    "dxbc": "ground-photo_fs-a666106a205f082f.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "ground-photo_fs.hlsl",
+    "registers": [
+      {
+        "name": "_SamplerHeap",
+        "register": "s0",
+        "space": 0,
+        "count": 2048
+      },
+      {
+        "name": "_SamplerIdx_1",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "picture",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "roads_vs",
+    "made_from": "0b584b2ad77c28f29a7d70c390b246952ed52bbe9a55b8d2ee97b325af0e01db",
+    "dxbc": "ground-roads_vs-d8e19c6e82bffacd.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "ground-roads_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_SamplerHeap",
+        "register": "s0",
+        "space": 0,
+        "count": 2048
+      },
+      {
+        "name": "_SamplerIdx_1",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "ground",
+    "entry_point": "roads_fs",
+    "made_from": "0b584b2ad77c28f29a7d70c390b246952ed52bbe9a55b8d2ee97b325af0e01db",
+    "dxbc": "ground-roads_fs-00e0d328a2417d7c.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "ground-roads_fs.hlsl",
+    "registers": [
+      {
+        "name": "_SamplerHeap",
+        "register": "s0",
+        "space": 0,
+        "count": 2048
+      },
+      {
+        "name": "_SamplerIdx_1",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "picture",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "clouds",
+    "entry_point": "clouds_vs",
+    "made_from": "cb3049d2db8de7cfa79ff312d937f467e10ab390e2988ad1f95b82d94b13ea7a",
+    "dxbc": "clouds-clouds_vs-7b025a0d31127854.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "clouds-clouds_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b2",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "clouds",
+    "entry_point": "clouds_fs",
+    "made_from": "cb3049d2db8de7cfa79ff312d937f467e10ab390e2988ad1f95b82d94b13ea7a",
+    "dxbc": "clouds-clouds_fs-5bc7228b6afabae5.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "clouds-clouds_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_main",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_tops",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_tint",
+        "register": "t2",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_main",
+        "register": "t3",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_tops",
+        "register": "t4",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_tint",
+        "register": "t5",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "colors",
+        "register": "t6",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_placed",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "clouds",
+    "entry_point": "between_vs",
+    "made_from": "5d3ca884509fcb31984d45604bc01f9898415c372f5f2e1a9724e1e1ed5a154a",
+    "dxbc": "clouds-between_vs-05bcb9be6d1fc997.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "clouds-between_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b4",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "clouds",
+    "entry_point": "between_fs",
+    "made_from": "5d3ca884509fcb31984d45604bc01f9898415c372f5f2e1a9724e1e1ed5a154a",
+    "dxbc": "clouds-between_fs-0d59e74db6d32596.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "clouds-between_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_main",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_tops",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_tint",
+        "register": "t2",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_main",
+        "register": "t3",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_tops",
+        "register": "t4",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_tint",
+        "register": "t5",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "colors",
+        "register": "t6",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_placed",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "next_first_main",
+        "register": "t7",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "next_first_tops",
+        "register": "t8",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "next_first_tint",
+        "register": "t9",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "next_second_main",
+        "register": "t10",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "next_second_tops",
+        "register": "t11",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "next_second_tint",
+        "register": "t12",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_next_placed",
+        "register": "b2",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "first_moved",
+        "register": "t14",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "second_moved",
+        "register": "t15",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_flowing",
+        "register": "b3",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "forecast",
+    "entry_point": "forecast_vs",
+    "made_from": "f44c11a094df480ff583060ac4b22b770b15eeec1d2a06d4d8b2ad731e46655b",
+    "dxbc": "forecast-forecast_vs-d0f3402e9045e309.dxbc",
+    "profile": "vs_5_1",
+    "hlsl": "forecast-forecast_vs.hlsl",
+    "registers": [
+      {
+        "name": "_RuneSpecialConstants",
+        "register": "b1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  },
+  {
+    "shader": "forecast",
+    "entry_point": "forecast_fs",
+    "made_from": "f44c11a094df480ff583060ac4b22b770b15eeec1d2a06d4d8b2ad731e46655b",
+    "dxbc": "forecast-forecast_fs-30c212eff5a5b995.dxbc",
+    "profile": "ps_5_1",
+    "hlsl": "forecast-forecast_fs.hlsl",
+    "registers": [
+      {
+        "name": "_U_view",
+        "register": "b0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "codes",
+        "register": "t0",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "colors",
+        "register": "t1",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "bearings",
+        "register": "t2",
+        "space": 0,
+        "count": 1
+      },
+      {
+        "name": "smoothed",
+        "register": "t3",
+        "space": 0,
+        "count": 1
+      }
+    ]
+  }
+]

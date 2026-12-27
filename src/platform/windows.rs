@@ -5,10 +5,11 @@ mod trouble;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::Duration;
 
 use rune::{App, AppHandle, CloseResponse, RenderTier, Tray, TrayError, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
+use rune_gpu::BuiltinDxbcEntry;
 use rune_notify::Identity;
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
 use windows::Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus};
@@ -19,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersI
 use windows::core::h;
 use windows_registry::CURRENT_USER;
 
+use super::compiled;
 use crate::geo::Point;
 use crate::location::UNASKED;
 use crate::{State, notify};
@@ -188,6 +190,26 @@ pub fn stay_prompt() {}
 /// Writes a line in the log. Never of where the user is, since they may send it to someone.
 pub fn note(line: &str) {
     trouble::write(line);
+}
+
+// `COMPILED`: every file in `assets/windows/shaders` that was compiled, by name. `build.rs` lists them.
+include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
+
+/// Has Rune use the shaders that came compiled. Windows compiles the rest as they're first used, which can take many seconds.
+pub fn ready_shaders() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let (fit, missing) = compiled::fitting(include_str!("../../assets/windows/shaders/shaders.json"), COMPILED);
+        note(&format!("{} shaders came compiled", fit.len()));
+        if !missing.is_empty() {
+            note(&format!("Windows has to compile {}, since what came is missing or out of date: {}", missing.len(), missing.join(", ")));
+        }
+        for (key, shader) in fit {
+            // Rune keeps them for as long as the app runs.
+            let entry = BuiltinDxbcEntry { key: key.leak(), byte_offset: 0, byte_len: shader.len() as u32 };
+            rune_gpu::register_builtin_dxbc_library(shader, Box::leak(Box::new([entry])));
+        }
+    });
 }
 
 /// Whether Windows has apps look dark, for the first frame. The windows say from then on.
