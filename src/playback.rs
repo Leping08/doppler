@@ -5,9 +5,15 @@ use rune::Tx;
 use serde::{Deserialize, Serialize};
 
 use crate::feed::HISTORY_SECONDS;
+use crate::satellite::CLOUD_STEP_MS;
 use crate::{History, State};
 
+/// How long a frame stays on average. Each stays for as long as the real time to the next one has earned it.
 const LOOP_FRAME_SECONDS: f64 = 0.16;
+/// A gap this many times the usual one plays no slower, so that an hour with a hole in it doesn't seem to hang.
+const MOST_GAP: i64 = 3;
+/// A frame that came later than this, as when the app was busy, doesn't have the next one hurry.
+const LATE_SECONDS: f64 = 0.05;
 /// How long a loop rests on the last frame before it goes on.
 pub const LOOP_REST_SECONDS: f64 = 1.1;
 
@@ -94,6 +100,17 @@ impl Ending {
     }
 }
 
+/// How long to stay on a frame before the one beside it, so that time goes by at one speed however unevenly the radar
+/// scans. A loop takes as long as if every frame had the same, or by the clock if it's known how much time a frame is worth.
+fn stay(times: &[i64], from: usize, to: usize, worth: Option<i64>) -> f64 {
+    let mut gaps: Vec<i64> = times.windows(2).map(|pair| (pair[1] - pair[0]).max(1)).collect();
+    let Some(&gap) = gaps.get(from.min(to)) else { return LOOP_FRAME_SECONDS };
+    gaps.sort_unstable();
+    let most = gaps[gaps.len() / 2] * MOST_GAP;
+    let mean = gaps.iter().map(|&gap| gap.min(most)).sum::<i64>() as f64 / gaps.len() as f64;
+    LOOP_FRAME_SECONDS * gap.min(most) as f64 / worth.map_or(mean, |ms| ms as f64)
+}
+
 /// Which way through time a loop is going.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Way {
@@ -158,20 +175,30 @@ impl State {
 
     pub fn toggle_play(&mut self, tx: &mut Tx) {
         if self.is_playing() {
+            // Clouds on their way to the next picture may be nearer to it than to the last.
+            if let Some(ms) = self.gliding_ms() {
+                let nearest = self.times().iter().enumerate().min_by_key(|(_, frame)| (*frame - ms).abs()).map(|(i, _)| i);
+                self.show_frame(nearest.unwrap_or(0));
+            }
             self.playback.next_frame = None;
         } else {
+            self.set_off_clouds();
             self.playback.next_frame = Some(self.now);
             self.look_back();
             if self.playback.pace.ending == Ending::Stop && self.at_newest() && !self.awaits_clouds() {
                 self.show_frame(0);
-                self.playback.next_frame = Some(self.now + self.frame_seconds());
+                self.playback.next_frame = Some(self.now + self.stay(&self.times(), 0, 1));
             }
         }
         tx.request_poll();
     }
 
     pub fn set_speed(&mut self, speed: Speed) {
-        self.playback.pace.speed = speed;
+        let was = std::mem::replace(&mut self.playback.pace.speed, speed);
+        if self.gliding().is_some() {
+            // They go on from where they are.
+            self.playback.next_frame = self.playback.next_frame.map(|due| self.now + (due - self.now) * was.times() / speed.times());
+        }
         self.steer_forecast();
     }
 
@@ -183,8 +210,30 @@ impl State {
         self.steer_forecast();
     }
 
-    fn frame_seconds(&self) -> f64 {
-        LOOP_FRAME_SECONDS / self.playback.pace.speed.times()
+    /// How long the loop stays on one frame before another.
+    fn stay(&self, times: &[i64], from: usize, to: usize) -> f64 {
+        // A wide view has fewer pictures of its clouds, and its hour shouldn't race by.
+        let worth = self.clouds_lead().then_some(CLOUD_STEP_MS);
+        stay(times, from, to, worth) / self.playback.pace.speed.times()
+    }
+
+    /// The two frames that a playing loop of the clouds alone is between. Its frames are their pictures, and it glides from
+    /// one to the next.
+    fn gliding(&self) -> Option<(usize, usize)> {
+        if !self.is_playing() || !self.clouds_lead() || self.awaits_clouds() {
+            return None;
+        }
+        let index = self.frame_index();
+        let (next, way) = self.playback.pace.ending.after(index, self.times().len(), self.playback.way)?;
+        // One that starts over doesn't run back through the hour to do so.
+        (next != index && (next > index) == (way == Way::Onward)).then_some((index, next))
+    }
+
+    /// The moment a loop of the clouds alone has come to.
+    pub fn gliding_ms(&self) -> Option<i64> {
+        let ((from, to), due, times) = (self.gliding()?, self.playback.next_frame?, self.times());
+        let share = 1.0 - (due - self.now) / self.stay(&times, from, to);
+        Some(times[from] + ((times[to] - times[from]) as f64 * share.clamp(0.0, 1.0)) as i64)
     }
 
     /// Shows the loop's `index`th frame. The last one goes back to following the newest.
@@ -230,19 +279,18 @@ impl State {
 
     /// Moves a playing loop on when it's time, and says whether it did.
     pub fn play_loop(&mut self) -> bool {
-        if self.playback.next_frame.is_none_or(|at| self.now < at) {
-            return false;
-        }
+        let Some(due) = self.playback.next_frame.filter(|at| self.now >= *at) else { return false };
         if self.awaits_clouds() {
             self.playback.next_frame = Some(self.now + LOOP_REST_SECONDS);
             return false;
         }
-        let (index, count) = (self.frame_index(), self.times().len());
+        let times = self.times();
+        let (index, count) = (self.frame_index(), times.len());
         let ending = self.playback.pace.ending;
         // It was waiting for the clouds, and begins now that they're in.
         if ending == Ending::Stop && self.at_newest() && count > 1 {
             self.show_frame(0);
-            self.playback.next_frame = Some(self.now + self.frame_seconds());
+            self.playback.next_frame = Some(self.now + self.stay(&times, 0, 1));
             return true;
         }
         let Some((next, way)) = ending.after(index, count, self.playback.way) else {
@@ -251,8 +299,11 @@ impl State {
         };
         self.playback.way = way;
         self.show_frame(next);
-        let rest = if next + 1 >= count { LOOP_REST_SECONDS } else { self.frame_seconds() };
-        self.playback.next_frame = ending.after(next, count, way).map(|_| self.now + rest);
+        // From when it was due, or a screen's own beat would slow the loop down.
+        let since = if self.now - due < LATE_SECONDS { due } else { self.now };
+        self.playback.next_frame = ending.after(next, count, way).map(|(after, _)| {
+            since + if next + 1 >= count { LOOP_REST_SECONDS } else { self.stay(&times, next, after) }
+        });
         true
     }
 
@@ -326,6 +377,27 @@ mod tests {
         assert_eq!(s.frame_index(), 0, "from the newest there's only the start to go to");
         assert_eq!(turns(&mut s, 4), [1, 2, 3, 3]);
         assert!(s.at_newest() && !s.is_playing(), "it's live again");
+    }
+
+    #[test]
+    fn time_goes_by_at_one_speed_and_the_loop_takes_as_long_as_ever() {
+        const MINUTE: i64 = 60_000;
+        // As when a radar repeats its lowest scan.
+        let times: Vec<i64> = [0, 2, 5, 7, 10, 12, 15, 20].map(|m| m * MINUTE).into();
+        let stays: Vec<f64> = (0..times.len() - 1).map(|i| stay(&times, i, i + 1, None)).collect();
+        for (stay, minutes) in stays.iter().zip([2.0, 3.0, 2.0, 3.0, 2.0, 3.0, 5.0]) {
+            assert!((stay / stays[0] - minutes / 2.0).abs() < 1e-9);
+        }
+        assert!((stays.iter().sum::<f64>() - LOOP_FRAME_SECONDS * 7.0).abs() < 1e-9);
+        assert_eq!(stay(&times, 3, 2, None), stays[2], "the same both ways");
+    }
+
+    #[test]
+    fn a_hole_in_the_hour_holds_the_loop_up_only_so_long() {
+        let times = [0, 5, 10, 15, 50, 55, 60];
+        assert!((stay(&times, 3, 4, None) / stay(&times, 0, 1, None) - MOST_GAP as f64).abs() < 1e-9);
+        assert_eq!(stay(&[7], 0, 0, None), LOOP_FRAME_SECONDS, "one frame while the rest load");
+        assert!(stay(&[7, 7, 7], 0, 1, None) > 0.0);
     }
 
     #[test]

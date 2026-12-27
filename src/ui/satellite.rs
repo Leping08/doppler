@@ -26,7 +26,7 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
     };
     match status {
         Status::Shown { dark: Dark::All, .. } if !kind.has_night() => "Too dark for visible clouds. Choose Infrared in Layers.".to_owned(),
-        Status::Shown { ms, behind_ms, partial, dark, origin } => {
+        Status::Shown { ms, behind_ms, partial, dark, origin, between } => {
             let gap = behind_ms.map(|gap| (gap.abs() + 30_000) / 60_000).unwrap_or_default();
             let when = match behind_ms {
                 None => String::new(),
@@ -35,7 +35,9 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
             };
             // By night it's another picture, and is called what it is.
             let name = if kind.has_night() && dark == Dark::All { "Infrared clouds" } else { name };
-            std::iter::once(format!("{name} from {}{when}", clock(ms))).chain(remarks(kind, partial, dark, origin).map(str::to_owned)).collect::<Vec<_>>().join(" \u{b7} ")
+            // No one took a picture of clouds on their way between two, so they have no time of their own.
+            let first = if between { format!("{name}, estimated between pictures") } else { format!("{name} from {}{when}", clock(ms)) };
+            std::iter::once(first).chain(remarks(kind, partial, dark, origin).map(str::to_owned)).collect::<Vec<_>>().join(" \u{b7} ")
         }
         Status::Loading => format!("Loading {plain}"),
         Status::Offline => format!("No {plain} while offline"),
@@ -92,8 +94,8 @@ pub fn about(s: &State) -> (String, bool) {
         Some(Status::Shown { .. }) if !s.online() => ("Offline. These are the last that came.".to_owned(), true),
         Some(Status::Shown { .. }) if s.clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
         Some(Status::Shown { dark: Dark::All, .. }) if !kind.has_night() => ("Too dark for visible clouds. Infrared shows them at night.".to_owned(), true),
-        Some(Status::Shown { partial, dark, origin, .. }) => {
-            let remarks = remarks(kind, partial, dark, origin).collect::<Vec<_>>().join(" \u{b7} ");
+        Some(Status::Shown { partial, dark, origin, between, .. }) => {
+            let remarks = between.then_some("Estimated between pictures").into_iter().chain(remarks(kind, partial, dark, origin)).collect::<Vec<_>>().join(" \u{b7} ");
             (if remarks.is_empty() { meaning(kind).to_owned() } else { remarks }, dark == Dark::All)
         }
         _ => note(s).unwrap_or_default(),
@@ -160,7 +162,14 @@ mod tests {
     use super::*;
 
     fn shown(behind: Option<i64>, partial: bool, dark: Dark, origin: Origin) -> Status {
-        Status::Shown { ms: 0, behind_ms: behind.map(|m| m * 60_000), partial, dark, origin }
+        Status::Shown { ms: 0, behind_ms: behind.map(|m| m * 60_000), partial, dark, origin, between: false }
+    }
+
+    #[test]
+    fn clouds_between_two_pictures_never_pass_for_one() {
+        let between = Status::Shown { ms: 0, behind_ms: Some(6 * 60_000), partial: false, dark: Dark::Some, origin: Origin::Files, between: true };
+        assert_eq!(words(Kind::TrueColor, between, true), "True color, estimated between pictures \u{b7} Infrared where it's dark");
+        assert!(!words(Kind::Infrared, between, true).contains(&clock(0)));
     }
 
     #[test]

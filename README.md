@@ -201,9 +201,11 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `measuring.rs` measures between two points, and draws the line that `section.rs` slices along.
 - `motion.rs` works out how storms here are moving, which storm-relative velocity takes off.
 - `picker.rs` searches for a radar by name or code.
-- `playback.rs` plays, pauses and steps through the past hour. It also holds the speed and what happens at the end, which a
-  forecast shares. A forecast never skips a step: at a high speed it waits for the next picture. It loads ahead the way it's
-  going, and keeps what it will need soonest. A long one doesn't fit in memory, so one left looping pauses after ten times through.
+- `playback.rs` plays, pauses and steps through the past hour. It goes by the clock: a frame stays for as long
+  as the real gap to the next has earned, though a long gap holds it only so long, and the hour takes about as
+  long as ever. It also holds the speed and what happens at the end, which a forecast shares. A forecast never
+  skips a step: at a high speed it waits for the next picture. It loads ahead the way it's going, and keeps what
+  it will need soonest. A long one doesn't fit in memory, so one left looping pauses after ten times through.
   `ui/playing.rs` draws the buttons.
 - `rotation.rs` finds the strongest couplet near a point, and gives no number when the echoes are too
   few, too weak, too noisy or too close to the radar. Its limits were tuned on archived scans of
@@ -222,13 +224,21 @@ the map you left, showing the radar or the satellite, whichever was on last.
   what stands in for it. They are estimates, and snow counts as the water in it.
 - `cells.rs` reads the radar's own storm tracking and circulation products. They are estimates too: they
   miss storms and flag false ones.
-- `satellite.rs` keeps the clouds that go with the radar scan on show, and says how old they are. They come
-  from the GOES-East and GOES-West satellites, about 3 minutes after a scan of the lower 48 states begins,
-  every 5 minutes. Each satellite also scans two boxes about 600 miles across every minute, where forecasters
-  point them, and a view inside one uses it. Alaska, and views that reach well past the states, use scans of
-  the whole disk, every 10 minutes. The satellite is too low in the sky over Alaska's far northern tip, so
-  that stays empty. In the satellite's own view, `satellite/alone.rs` gives the clouds an hour of their own to play, so they never wait
-  for a radar. It's fetched once you play it or step back.
+- `satellite.rs` keeps the clouds that go with the radar scan on show, and says how old they are. They come from
+  the GOES-East and GOES-West satellites, about 3 minutes after a scan of the lower 48 states begins, every 5
+  minutes. Each satellite also scans two boxes about 600 miles across every minute, where forecasters point
+  them, and a view inside one uses it. Alaska, and views that reach well past the states, use scans of the whole
+  disk, every 10 minutes. The satellite is too low in the sky over Alaska's far northern tip, so that stays
+  empty. While the past hour plays, the clouds glide from picture to picture, so they're where they'd be at each
+  scan's time. Those are estimates and the label says so. Paused, they come to rest on the nearest real picture,
+  and they're never carried past the newest. In the satellite's own view, `satellite/alone.rs` gives the clouds
+  an hour of their own to play, so they never wait for a radar. It's fetched once you play it or step back.
+- `satellite/drift.rs` works out how the clouds moved between two pictures, once for each two, on the feed's
+  thread. It matches patches of cloud, from the whole view down to about 8 pixels apart. Halfway between two
+  pictures ten minutes apart, infrared and water vapor come out about half as far off the real picture from then
+  as a plain fade would be. Nothing goes faster than a jet stream. Where a movement doesn't make the two agree
+  any better, as with new cloud, it stays put and one picture fades into the other, and where one of them has
+  nothing to show the other shows alone.
 - `satellite/kind.rs` holds the five kinds of picture and their colours. Infrared (channel 13) shows cold
   cloud tops day and night, so low cloud and fog may not show, and very cold ground can look like thin cloud.
   Water vapor (channel 9) shows moist and dry air a few miles up, not at the ground. The other three need the
@@ -237,19 +247,22 @@ the map you left, showing the radar or the satellite, whichever was on last.
   that's worked out, and the colours are held back so that none passes for radar. Where the sun is too low,
   storm tops and true color turn to infrared and say so, and visible is striped.
 - `satellite/feed.rs` decides which pictures a view still needs, fetches them, and lets old ones go.
-- `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in
-  view, with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight
-  1 km or 0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km
-  pixels of its own, so those take their detail from channel 3. A picture takes from 0.2 to 35 MB, and an hour
-  of them about 110 MB at most: over the whole country an hour is at 2 km, with fewer pictures of the kinds that
-  need more files. `satellite/hdf5.rs` reads those files, and
-  `satellite/sunlight.rs` evens out the sun's light from morning to evening and takes the air's haze off true
-  color.
+- `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in view,
+  with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight 1 km or
+  0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km pixels of
+  its own, so those take their detail from channel 3. A picture takes from 0.1 MB around one radar to 20 MB over
+  the whole country, and one of the whole disk up to 40 MB in one channel and 120 MB in true color. An hour
+  takes about 150 MB at most, or just under 200 for one of the whole disk in one channel: 30 to 45 MB around a
+  radar in sunlight, and 65 to 140 MB over the whole country, which is at 2 km then, with a picture every 10 or
+  15 minutes of the kinds that need more files. From farther off, their hour covers only the states and the
+  ocean to Hawaii. `satellite/hdf5.rs` reads those files, and `satellite/sunlight.rs` evens out the sun's light
+  from morning to evening and takes the air's haze off true color.
 - `satellite/nowcoast.rs` fetches coarser pictures from NOAA nowCOAST when the files can't be had. The clouds'
   label says so. Its water vapor is from higher up, channel 8, its infrared is channel 14, and it has no
   color.
 - `gpu/clouds.rs` and `gpu/clouds.wgsl` draw the clouds. The shader places each pixel on the curved Earth as
-  the satellite saw it, so they line up with the map at ground level. High cloud leans away from the satellite,
+  the satellite saw it, so they line up with the map at ground level. Between two pictures it carries both along with the clouds'
+  movement, and fades one into the other. High cloud leans away from the satellite,
   though: the top of a tall storm can show 10 miles or more beyond its rain.
 - `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
 - `fires.rs` reads the National Interagency Fire Center's public list of wildfires every 15 minutes, and their burned

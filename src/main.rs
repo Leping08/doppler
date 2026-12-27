@@ -460,19 +460,20 @@ impl State {
         self.steer_sounding();
         let mixing = self.fade_national(dt);
         let turned = self.play_loop() | self.play_on();
+        let resting = self.rest_clouds();
         self.notice = self.notice.filter(|n| now < n.1);
         let fading = self.radar_fading() || self.tiles_fading();
         if moving || refitted || turned {
             tx.instant();
         }
         self.refresh_menu();
-        if moving || fading || mixing {
+        if moving || fading || mixing || resting {
             tx.wake_after(Duration::ZERO);
         } else {
             let due = [self.playback.next_frame, self.forecast.next_frame.filter(|at| *at > now), self.sounding_due()].into_iter().flatten();
             tx.wake_at(due.fold(now.floor() + 1.0, f64::min));
         }
-        moving || refitted || fading || mixing || ticked || turned || was_national != self.national
+        moving || refitted || fading || mixing || resting || ticked || turned || was_national != self.national
     }
 
     fn on_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {

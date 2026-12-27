@@ -10,7 +10,7 @@ use rune::AppHandle;
 
 use super::goes::{self, Bird, Entry, Squares, StormBox, Window};
 use super::nowcoast::{self, Feed};
-use super::{EARLIER_MS, LATER_MS, MOST, Origin, Picture, Plan, fits};
+use super::{Drift, EARLIER_MS, LATER_MS, MOST, Origin, Picture, Plan, drift, fits};
 use crate::State;
 use crate::feed::parallel;
 use crate::net::Result;
@@ -52,6 +52,8 @@ pub enum Ask {
 pub enum Update {
     /// Every picture held, and what was asked for if that's all there is of it.
     Pictures(Vec<Arc<Picture>>, Option<Want>),
+    /// How the clouds moved between each two that follow each other.
+    Drifts(Vec<Arc<Drift>>),
     /// Where the satellites' boxes are.
     Boxes(Vec<StormBox>),
     Offline,
@@ -85,6 +87,9 @@ struct Shelf {
     looked: Option<Instant>,
     /// In the order they came.
     held: Vec<Arc<Picture>>,
+    /// The times of those last asked for, newest first.
+    needed: Vec<i64>,
+    drifts: Vec<Arc<Drift>>,
     /// Pictures that couldn't be had. They're tried again with the next listing.
     bad: Vec<(Origin, i64)>,
     /// When the satellites' files last couldn't be had.
@@ -119,7 +124,7 @@ impl Part {
 }
 
 fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), publish: impl Fn(Update)) {
-    let mut shelf = Shelf { connection: Connection::patient(), told, showing, files: HashMap::new(), listed: HashMap::new(), squares: Squares::default(), looked: None, held: Vec::new(), bad: Vec::new(), lost: None };
+    let mut shelf = Shelf { connection: Connection::patient(), told, showing, files: HashMap::new(), listed: HashMap::new(), squares: Squares::default(), looked: None, held: Vec::new(), needed: Vec::new(), drifts: Vec::new(), bad: Vec::new(), lost: None };
     let mut ask = Ask::Off;
     loop {
         let mut pause = POLL;
@@ -128,6 +133,9 @@ fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), 
                 Ok(done) => {
                     shelf.connection.worked();
                     publish(Update::Pictures(shelf.held.clone(), done.then(|| want.clone())));
+                    if shelf.find_drifts(&want.plan) {
+                        publish(Update::Drifts(shelf.drifts.clone()));
+                    }
                     if !done {
                         pause = Duration::ZERO;
                     } else if let Some(boxes) = shelf.look_for_boxes(want) {
@@ -163,7 +171,7 @@ fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), 
             Woke::Quit => return,
         }
         if ask == Ask::Off {
-            shelf.held.clear();
+            (shelf.held, shelf.drifts) = (Vec::new(), Vec::new());
             shelf.squares.clear();
             shelf.looked = None;
         }
@@ -190,6 +198,32 @@ impl Shelf {
             eprintln!("satellite boxes: {error}");
             Vec::new()
         }))
+    }
+
+    /// Works out how the clouds moved between pictures that follow each other, once for each two, and says whether there was
+    /// anything new. Those with one still to come between them wait for it.
+    fn find_drifts(&mut self, plan: &Plan) -> bool {
+        let told = self.told.load(Ordering::Relaxed);
+        let held = &self.held;
+        self.drifts.retain(|d| held.iter().any(|a| held.iter().any(|b| d.joins(a, b))));
+        let mut found = false;
+        for pair in self.needed.windows(2) {
+            let picture = |ms: i64| held.iter().find(|p| p.ms == ms && p.plan == *plan);
+            let (Some(from), Some(to)) = (picture(pair[1]), picture(pair[0])) else { continue };
+            let rough = from.is_rough() || to.is_rough();
+            if to.ms - from.ms > drift::MOST_GAP_MS || self.drifts.iter().any(|d| d.joins(from, to) && (rough || !d.rough)) {
+                continue;
+            }
+            if self.told.load(Ordering::Relaxed) != told {
+                break;
+            }
+            if let Some(drift) = Drift::between(from, to) {
+                self.drifts.retain(|d| !d.joins(from, to));
+                self.drifts.push(Arc::new(drift));
+                found = true;
+            }
+        }
+        found
     }
 
     /// Fetches the next few pictures wanted, and says whether that's all of them. Until it is, those
@@ -221,12 +255,13 @@ impl Shelf {
         let listed = self.list(origin, want)?;
         // Where one can't be had, the next nearest does.
         let good: Vec<i64> = listed.times().into_iter().filter(|&ms| !self.bad.contains(&(origin, ms))).collect();
-        let most = if origin == Origin::Files { want.plan.most() } else { MOST };
+        let most = if origin == Origin::Files { want.plan.most(&want.times) } else { MOST };
         let needed = needed(&want.times, &good, most);
         if (needed.is_empty() || has_stalled(want, &needed, now_ms())) && origin == Origin::Files && want.plan.frame.is_some() {
             return Err("none from around this time".into());
         }
         tidy(&mut self.held, &want.plan, &needed);
+        self.needed = needed.clone();
         let has = |ms: i64, rough: bool| self.held.iter().any(|p| p.ms == ms && p.origin == origin && p.plan == want.plan && (rough || !p.rough));
         let missing: Vec<i64> = needed.iter().copied().filter(|&ms| !has(ms, false)).collect();
         // Every picture shows coarse before any is sharpened, unless there's one to stand in.
@@ -284,7 +319,9 @@ impl Shelf {
         }
         let done = !rough && batch.len() == todo.len();
         if done {
-            self.held.retain(|p| p.plan == want.plan && p.origin == origin);
+            // A loop that keeps to the states is left for the whole disk again, which is too much to fetch twice.
+            let live = self.held.iter().filter(|p| want.plan.stands_in_for(&p.plan)).max_by_key(|p| p.ms).cloned();
+            self.held.retain(|p| p.plan == want.plan && p.origin == origin || live.as_ref().is_some_and(|live| Arc::ptr_eq(p, live)));
         }
         Ok(done)
     }
@@ -423,28 +460,29 @@ fn tidy(held: &mut Vec<Arc<Picture>>, plan: &Plan, needed: &[i64]) {
     });
 }
 
-/// The listed pictures that some scans need, newest first. If that's more than `most`, only the first of
-/// every 10 minutes counts, or of every 15 or 20, and the newest. They go by the clock, so that the next scan
-/// needs no others.
-fn needed(scans: &[i64], listed: &[i64], most: usize) -> Vec<i64> {
-    const STEP_MS: i64 = 5 * 60_000;
+/// The listed pictures that some scans need, newest first. If that's more than `most`, only the first of every
+/// few minutes counts, and the newest: no more minutes than it takes. They go by the clock, so that the next
+/// scan needs no others.
+pub(super) fn needed(scans: &[i64], listed: &[i64], most: usize) -> Vec<i64> {
+    /// A box is scanned every minute, the states every five and the whole disk every ten.
+    const STEPS: [i64; 7] = [2, 3, 4, 5, 10, 15, 20];
     let from = |listed: &[i64]| {
         let nearest = |ms: &i64| listed.iter().copied().filter(|&p| fits(p, *ms)).min_by_key(|p| (p - ms).abs());
         let mut needed: Vec<i64> = if scans.is_empty() { listed.last().copied().into_iter().collect() } else { scans.iter().filter_map(nearest).collect() };
         needed.sort_unstable_by(|a, b| b.cmp(a));
         needed.dedup();
-        needed.truncate(MOST);
         needed
     };
     let mut needed = from(listed);
-    for steps in 2..=4 {
+    for minutes in STEPS {
         if needed.len() <= most {
             break;
         }
-        let part = |ms: i64| ms.div_euclid(steps * STEP_MS);
+        let part = |ms: i64| ms.div_euclid(minutes * 60_000);
         let first = |i: usize| i + 1 == listed.len() || i == 0 || part(listed[i]) != part(listed[i - 1]);
         needed = from(&(0..listed.len()).filter(|&i| first(i)).map(|i| listed[i]).collect::<Vec<_>>());
     }
+    needed.truncate(MOST);
     needed
 }
 
@@ -460,7 +498,7 @@ mod tests {
         assert_eq!(needed(&[4, 6, 11, 28, 90].map(|m| m * MINUTE), &listed, MOST), [20, 10, 5].map(|m| m * MINUTE));
         assert_eq!(needed(&[], &listed, MOST), [20 * MINUTE], "with no scan the newest will do");
         assert!(needed(&[MINUTE], &[], MOST).is_empty());
-        let (many, scans): (Vec<i64>, Vec<i64>) = ((0..500).collect(), (0..500).collect());
+        let (many, scans): (Vec<i64>, Vec<i64>) = ((0..500).map(|m| m * MINUTE).collect(), (0..500).map(|m| m * MINUTE).collect());
         assert_eq!(needed(&scans, &many, MOST).len(), MOST);
         // An hour that's too much is thinned out, and the next scan asks for only one more.
         let hour = |from: i64| (from..from + 13).map(|i| i * 5 * MINUTE).collect::<Vec<_>>();
@@ -476,6 +514,17 @@ mod tests {
         let newest = Want { plan: plan(over(35.3, -97.3, 16.0)), times: Vec::new() };
         assert!(!has_stalled(&newest, &[10 * MINUTE], 35 * MINUTE) && has_stalled(&newest, &[10 * MINUTE], 41 * MINUTE));
         assert!(!has_stalled(&Want { times: vec![10 * MINUTE], ..newest }, &[10 * MINUTE], 90 * MINUTE), "the past is meant to be old");
+    }
+
+    #[test]
+    fn a_box_scanned_every_minute_gives_a_loop_no_more_than_its_scans_need() {
+        let minutes: Vec<i64> = (0..=60).map(|m| m * MINUTE).collect();
+        let every = |step: usize| minutes.iter().copied().step_by(step).collect::<Vec<_>>();
+        assert_eq!(needed(&every(6), &minutes, MOST).len(), 11, "one for each scan");
+        // A radar that scans every two minutes has more than an hour may take. They thin out evenly, back to the start.
+        let few = needed(&every(2), &minutes, MOST);
+        assert!(few.len() <= MOST && few[0] == 60 * MINUTE && *few.last().unwrap() == 0, "{few:?}");
+        assert!(few.windows(2).all(|w| w[0] - w[1] <= 4 * MINUTE), "{few:?}");
     }
 
     #[test]

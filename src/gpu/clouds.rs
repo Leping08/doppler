@@ -1,9 +1,9 @@
 //! Satellite clouds: a picture is uploaded once, as the satellite took it, and the shader lays it on
-//! the map.
+//! the map. On the way from one picture to the next it carries both along with the clouds' movement.
 
 use super::*;
 use crate::satellite::kind::{COLORS, Kind, ROWS};
-use crate::satellite::{Codes, Ground, Layer, Picture, Sheet};
+use crate::satellite::{Codes, Drift, Ground, Layer, Onward, Picture, Sheet, Shown};
 
 const LAYERS: [Layer; 3] = [Layer::Main, Layer::Tops, Layer::Tint];
 /// Each layer from each of two satellites.
@@ -20,7 +20,9 @@ struct CloudView {
     origin: [f32; 2],
     /// How far apart the stripes are over dark ground, and how far along them the slot's centre is.
     stripes: [f32; 2],
-    spare: [f32; 2],
+    /// How far along the way to the next picture it is, and nothing.
+    share: f32,
+    spare: f32,
     ink: [f32; 4],
 }
 
@@ -34,6 +36,20 @@ struct Placed {
     sun: [f32; 4],
 }
 
+/// Where the movement of each satellite's part lies, as [`Placed`] has it.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable)]
+struct Flowing {
+    places: [[f32; 4]; 2],
+    /// Its ground's pixels across and down.
+    sizes: [[f32; 4]; 2],
+}
+
+struct Moved {
+    drift: Arc<Drift>,
+    group: BindGroup,
+}
+
 struct Uploaded {
     picture: Arc<Picture>,
     codes: [TextureView; SHEETS],
@@ -45,9 +61,12 @@ struct Uploaded {
 pub struct Clouds {
     module: ShaderModule,
     layout: BindGroupLayout,
-    pipelines: HashMap<TextureFormat, RenderPipeline>,
+    moved_layout: BindGroupLayout,
+    /// For one picture, and for one on its way to the next.
+    pipelines: HashMap<TextureFormat, [RenderPipeline; 2]>,
     /// Those already uploaded, so a loop uploads each of its pictures once.
     uploaded: Vec<Uploaded>,
+    moved: Vec<Moved>,
 }
 
 impl Clouds {
@@ -61,24 +80,40 @@ impl Clouds {
         };
         let mut entries: Vec<_> = (0..SHEETS as u32).map(|i| texture(i, TextureSampleType::Uint)).collect();
         entries.push(texture(SHEETS as u32, TextureSampleType::Float { filterable: false }));
-        entries.push(BindGroupLayoutEntry {
-            binding: SHEETS as u32 + 1,
+        let uniform = |binding| BindGroupLayoutEntry {
+            binding,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
             count: None,
-        });
+        };
+        entries.push(uniform(SHEETS as u32 + 1));
+        let moved = [0, 1].map(|i| texture(i, TextureSampleType::Float { filterable: false }));
         Self {
             module: device.create_shader_module(ShaderModuleDescriptor { label: Some("clouds"), source }),
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("clouds"), entries: &entries }),
+            moved_layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("cloud movement"), entries: &[moved[0], moved[1], uniform(2)] }),
             pipelines: HashMap::new(),
             uploaded: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
-    pub fn prepare(&mut self, device: &Device, queue: &Queue, picture: Option<&Arc<Picture>>, theme: Theme) {
+    pub fn prepare(&mut self, device: &Device, queue: &Queue, shown: Option<Shown<'_>>, theme: Theme) {
         // One nothing else holds has been replaced, or has left the loop.
         self.uploaded.retain(|u| Arc::strong_count(&u.picture) > 1);
-        let Some(picture) = picture else { return };
+        self.moved.retain(|m| Arc::strong_count(&m.drift) > 1);
+        let Some(shown) = shown else { return };
+        self.hold(device, queue, shown.picture, theme);
+        let Some(Onward { to, drift, .. }) = shown.onward else { return };
+        self.hold(device, queue, to, theme);
+        if !self.moved.iter().any(|m| Arc::ptr_eq(&m.drift, drift)) {
+            let group = movement(device, queue, &self.moved_layout, drift);
+            self.moved.push(Moved { drift: drift.clone(), group });
+        }
+    }
+
+    /// Uploads a picture that isn't there yet.
+    fn hold(&mut self, device: &Device, queue: &Queue, picture: &Arc<Picture>, theme: Theme) {
         let kind = picture.plan.kind;
         if let Some(there) = self.uploaded.iter_mut().find(|u| Arc::ptr_eq(&u.picture, picture)) {
             if there.group.0 != theme {
@@ -97,10 +132,10 @@ impl Clouds {
     }
 
     pub fn pipeline(&mut self, device: &Device, format: TextureFormat) {
-        self.pipelines.entry(format).or_insert_with(|| {
+        let build = |name: &str, layouts: &[Option<&BindGroupLayout>]| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("clouds"),
-                bind_group_layouts: &[Some(&self.layout)],
+                bind_group_layouts: layouts,
                 immediate_size: size_of::<CloudView>() as u32,
             });
             device.create_render_pipeline(&RenderPipelineDescriptor {
@@ -109,7 +144,7 @@ impl Clouds {
                 vertex: VertexState { module: &self.module, entry_point: Some("clouds_vs"), compilation_options: Default::default(), buffers: &[] },
                 fragment: Some(FragmentState {
                     module: &self.module,
-                    entry_point: Some("clouds_fs"),
+                    entry_point: Some(name),
                     compilation_options: Default::default(),
                     targets: &[Some(ColorTargetState { format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
                 }),
@@ -119,12 +154,17 @@ impl Clouds {
                 multiview_mask: None,
                 cache: None,
             })
-        });
+        };
+        let (one, moved) = (Some(&self.layout), Some(&self.moved_layout));
+        self.pipelines.entry(format).or_insert_with(|| [build("clouds_fs", &[one]), build("between_fs", &[one, one, moved])]);
     }
 
     pub fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>, base: &View) {
         const STRIPES: f64 = 9.0;
-        let Some(there) = scene.clouds.and_then(|picture| self.uploaded.iter().find(|u| Arc::ptr_eq(&u.picture, picture))) else { return };
+        let group = |picture: &Arc<Picture>| self.uploaded.iter().find(|u| Arc::ptr_eq(&u.picture, picture)).map(|u| &u.group.1);
+        let Some(shown) = scene.clouds else { return };
+        let Some(first) = group(shown.picture) else { return };
+        let next = shown.onward.and_then(|on| Some((group(on.to)?, &self.moved.iter().find(|m| Arc::ptr_eq(&m.drift, on.drift))?.group, on.share)));
         let center = scene.camera.center;
         let mut view = CloudView {
             center: base.center,
@@ -139,8 +179,14 @@ impl Clouds {
         let apart = STRIPES * scene.density as f64;
         // The stripes stay with the ground as the map moves.
         view.stripes = [apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32];
-        pass.set_pipeline(&self.pipelines[&format]);
-        pass.set_bind_group(0, &there.group.1, &[]);
+        let [one, between] = &self.pipelines[&format];
+        pass.set_pipeline(if next.is_some() { between } else { one });
+        pass.set_bind_group(0, first, &[]);
+        if let Some((second, moved, share)) = next {
+            view.share = share;
+            pass.set_bind_group(1, second, &[]);
+            pass.set_bind_group(2, moved, &[]);
+        }
         pass.set_immediates(0, bytemuck::bytes_of(&view));
         pass.draw(0..4, 0..1);
     }
@@ -153,16 +199,7 @@ fn arrange(picture: &Picture) -> ([Option<&Sheet>; SHEETS], Placed) {
         for (bird, sheet) in picture.sheets.iter().filter(|s| s.layer == layer).take(2).enumerate() {
             let i = bird * LAYERS.len() + l;
             sheets[i] = Some(sheet);
-            (placed.kinds[bird], placed.places[i]) = match sheet.ground {
-                Ground::Sky(w) => {
-                    let [x, y] = w.corner();
-                    (1.0, [w.bird.lon(), x, y, 1.0 / w.step()].map(|v| v as f32))
-                }
-                Ground::Map(f) => {
-                    let ([x, y], [w, h]) = (f.area.min.local(), [f.area.max.x - f.area.min.x, f.area.max.y - f.area.min.y]);
-                    (2.0, [x, y, (f.cols as f64 / w) as f32, (f.rows as f64 / h) as f32])
-                }
-            };
+            (placed.kinds[bird], placed.places[i]) = place(sheet.ground);
         }
     }
     placed.kinds[2] = match picture.plan.kind {
@@ -174,6 +211,36 @@ fn arrange(picture: &Picture) -> ([Option<&Sheet>; SHEETS], Placed) {
     let [x, y, z] = picture.sun().map(|v| v as f32);
     placed.sun = [x, y, z, 0.0];
     (sheets, placed)
+}
+
+/// What kind of ground it is to the shader, and where it lies.
+fn place(ground: Ground) -> (f32, [f32; 4]) {
+    match ground {
+        Ground::Sky(w) => {
+            let [x, y] = w.corner();
+            (1.0, [w.bird.lon(), x, y, 1.0 / w.step()].map(|v| v as f32))
+        }
+        Ground::Map(f) => {
+            let ([x, y], [w, h]) = (f.area.min.local(), [f.area.max.x - f.area.min.x, f.area.max.y - f.area.min.y]);
+            (2.0, [x, y, (f.cols as f64 / w) as f32, (f.rows as f64 / h) as f32])
+        }
+    }
+}
+
+fn movement(device: &Device, queue: &Queue, layout: &BindGroupLayout, drift: &Drift) -> BindGroup {
+    let mut flowing = Flowing::default();
+    for (i, flow) in drift.flows.iter().take(2).enumerate() {
+        let [cols, rows] = flow.ground.size().map(|s| s as f32);
+        (flowing.places[i], flowing.sizes[i]) = (place(flow.ground).1, [cols, rows, 0.0, 0.0]);
+    }
+    let moves = [0, 1].map(|i| match drift.flows.get(i) {
+        Some(flow) => texture(device, queue, TextureFormat::Rg32Float, [flow.cols, flow.rows], &[cast_slice(&flow.moves)]),
+        None => texture(device, queue, TextureFormat::Rg32Float, [1, 1], &[&[0; 8]]),
+    });
+    let flowing = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor { label: Some("cloud movement"), contents: bytemuck::bytes_of(&flowing), usage: BufferUsages::UNIFORM });
+    let entries = [BindingResource::TextureView(&moves[0]), BindingResource::TextureView(&moves[1]), flowing.as_entire_binding()];
+    let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| BindGroupEntry { binding: i as u32, resource }).collect();
+    device.create_bind_group(&BindGroupDescriptor { label: Some("cloud movement"), layout, entries: &entries })
 }
 
 fn group(device: &Device, queue: &Queue, layout: &BindGroupLayout, codes: &[TextureView; SHEETS], placed: &Buffer, kind: Kind, theme: Theme) -> BindGroup {

@@ -23,7 +23,7 @@ const EQUATOR_M: f64 = 6_378_137.0;
 const POLE_M: f64 = 6_356_752.314_14;
 const ORBIT_M: f64 = 42_164_160.0;
 /// The height the files say the satellites are at, above the equator.
-const HEIGHT_M: f64 = 35_786_023.0;
+pub const HEIGHT_M: f64 = 35_786_023.0;
 /// The lowest a satellite may be in the sky, as the sine of its angle up. Below this, pixels are
 /// smeared over 10 km and tall clouds hide what's behind them. The shader has the same.
 const LOWEST: f64 = 0.17;
@@ -44,6 +44,9 @@ const WEST_ENDS: [f64; 2] = [0.058, 0.066];
 /// Past this a view gets pixels twice as wide.
 const MOST_SQUARES: usize = 640;
 const MOST_SQUARES_IN_LOOP: usize = 72;
+/// The most for each of an hour's pictures of all a satellite sees, which has no wider pixels to turn to. Past this a
+/// loop shows only what comes every five minutes: the lower 48 states and the ocean to Hawaii.
+const MOST_OF_DISK_IN_LOOP: usize = 1_000;
 /// The most pixels across or down that every Mac's graphics can hold.
 const MOST_SIDE: usize = 8192;
 /// How far a picture reaches, against the view, and at most how far past it, and at least how far from
@@ -131,6 +134,14 @@ impl Bird {
     fn share(self, p: Point) -> f64 {
         if self == Bird::West { west(p) } else { 1.0 - west(p) }
     }
+}
+
+/// The place on the ground at some pixels right and down from a window's corner.
+#[cfg(test)]
+pub fn place_at(window: Window, [x, y]: [f64; 2]) -> Point {
+    let [left, top] = window.corner();
+    let [lat, lon] = Bird::ground([left + x * window.step(), top - y * window.step()], window.bird.lon()).expect("on the Earth");
+    Point::from_lat_lon(lat, lon)
 }
 
 /// GOES-West's share of the picture at a place.
@@ -253,6 +264,30 @@ impl Window {
         Some(Self { col: across.0, cols: across.1, row: down.0, rows: down.1, ..whole })
     }
 
+    /// The squares of a source that have something to show at a time.
+    fn needed(self, source: Source, kind: Kind, ms: i64) -> BTreeSet<(usize, usize)> {
+        // By night only infrared has anything to show, and by day a true colour picture doesn't need it.
+        let shows = |at: &(usize, usize)| match kind {
+            Kind::Infrared | Kind::WaterVapor => true,
+            _ if source.is_light() => self.light(ms, *at).range()[1] >= sunlight::LOWEST,
+            Kind::StormTops => true,
+            _ => self.light(ms, *at).range()[0] < sunlight::DIMS * 1.1,
+        };
+        self.places().filter(|at| self.gives(*at) && shows(at)).collect()
+    }
+
+    /// Whether any of a square is on show. Where the other satellite has all of the picture, this one's isn't.
+    fn gives(self, (row, col): (usize, usize)) -> bool {
+        const ACROSS: usize = 4;
+        if matches!(self.sector, Sector::Storm { .. }) {
+            return true;
+        }
+        let ([left, top], step) = (shape(self.bird, self.sector).corner, self.step() * self.square() as f64);
+        let along = |at: usize, i: usize| (at as f64 + i as f64 / ACROSS as f64) * step;
+        let mut places = (0..(ACROSS + 1) * (ACROSS + 1)).filter_map(|i| Bird::ground([left + along(col, i % (ACROSS + 1)), top - along(row, i / (ACROSS + 1))], self.bird.lon()));
+        places.any(|[lat, lon]| self.bird.share(Point::from_lat_lon(lat, lon)) > 0.0)
+    }
+
     /// The sun over one of its squares, and the air's own light there.
     fn light(self, ms: i64, (row, col): (usize, usize)) -> Sunlight {
         let ([left, top], step) = (shape(self.bird, self.sector).corner, self.step() * self.square() as f64);
@@ -302,8 +337,10 @@ pub struct Look<'a> {
 /// The files that suit a view, and how wide their pixels should be.
 fn suited(look: &Look<'_>, around: &[Point]) -> Option<(Option<StormBox>, Sector, usize)> {
     let sector = sector(around)?;
-    let storm = look.boxes.iter().copied().filter(|_| !look.looping).find(|b| b.holds(look.view));
-    let sector = storm.map_or(sector, |b| b.sector());
+    let storm = look.boxes.iter().copied().find(|b| b.holds(look.view));
+    let coarse = |sector: Sector| windows_over(around, None, sector, COARSE);
+    let too_much = look.looping && sector == Sector::Disk && cost(&coarse(Sector::Disk), look.kind) > MOST_OF_DISK_IN_LOOP && !coarse(Sector::States).is_empty();
+    let sector = storm.map_or(if too_much { Sector::States } else { sector }, |b| b.sector());
     if !look.kind.needs_sun() {
         return Some((storm, sector, COARSE));
     }
@@ -325,6 +362,11 @@ fn suited(look: &Look<'_>, around: &[Point]) -> Option<(Option<StormBox>, Sector
 /// The squares some windows of a picture take, from every file it's made from. By day it can be fewer.
 pub fn cost(windows: &[Window], kind: Kind) -> usize {
     windows.iter().flat_map(|w| sources(kind, w.grain).into_iter().map(|s| w.at_grain(s.grain).squares())).sum()
+}
+
+/// The squares of them that have something to show at a time.
+pub fn shown(windows: &[Window], kind: Kind, ms: i64) -> usize {
+    windows.iter().flat_map(|w| sources(kind, w.grain).into_iter().map(move |s| w.at_grain(s.grain).needed(s, kind, ms).len())).sum()
 }
 
 fn windows_over(points: &[Point], storm: Option<StormBox>, sector: Sector, grain: usize) -> Vec<Window> {
@@ -642,14 +684,7 @@ fn read(
     let mut raws = Vec::new();
     for (&source, entry) in sources.iter().zip(scan) {
         let part = window.at_grain(source.grain);
-        // By night only infrared has anything to show, and by day a true colour picture doesn't need it.
-        let needed = |at: &(usize, usize)| match kind {
-            Kind::Infrared | Kind::WaterVapor => true,
-            _ if source.is_light() => part.light(ms, *at).range()[1] >= sunlight::LOWEST,
-            Kind::StormTops => true,
-            _ => part.light(ms, *at).range()[0] < sunlight::DIMS * 1.1,
-        };
-        let places: BTreeSet<_> = part.places().filter(needed).collect();
+        let places = part.needed(source, kind, ms);
         let Some(raw) = raw(|from, len| get(&entry.key, from, len), entry, source, part, &places, squares, wanted)? else { return Ok(None) };
         raws.push((source, raw));
     }
@@ -1026,6 +1061,19 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_from_afar_keeps_to_the_states_where_the_whole_disk_is_too_much() {
+        let far = view(20.0, -100.0, crate::geo::MIN_ZOOM);
+        let sector = |kind, looping| {
+            let look = look(far, kind, looping);
+            let windows = windows(&look);
+            assert!(serve(&windows, &look));
+            windows[0].sector
+        };
+        assert_eq!([false, true].map(|l| sector(Kind::TrueColor, l)), [Sector::Disk, Sector::States]);
+        assert_eq!([false, true].map(|l| sector(Kind::Infrared, l)), [Sector::Disk; 2], "one channel isn't too much");
+    }
+
+    #[test]
     fn a_small_move_keeps_the_picture_and_a_big_one_replaces_it() {
         let ask = |v| look(v, Kind::Visible, false);
         let held = windows(&ask(view(35.3, -97.3, 16.0)));
@@ -1049,11 +1097,21 @@ mod tests {
         let within = Bird::ground([-0.0, 0.106], -75.0).unwrap();
         let near = view(within[0], within[1], 17.5);
         assert_eq!(asked(near, false), [Sector::Storm { number: 1, at: [9848, 2288] }]);
-        assert_eq!(asked(near, true), [Sector::States], "an hour of them would be too many");
+        assert_eq!(asked(near, true), asked(near, false), "in a loop too");
         assert_eq!(asked(view(within[0], within[1], 15.0), false), [Sector::States], "it's too small for the view");
         assert_eq!(asked(view(35.3, -97.3, 17.5), false), [Sector::States], "it's elsewhere");
         let held = windows(&Look { boxes: &boxes, ..look(near, Kind::Visible, false) });
         assert!(!serve(&held, &look(near, Kind::Visible, false)), "the box has moved on");
+    }
+
+    #[test]
+    fn only_squares_with_something_to_show_are_counted() {
+        let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_millisecond();
+        let [day, night] = ["2026-12-26T18:00:00Z", "2026-12-26T06:00:00Z"].map(at);
+        let windows = windows(&look(country(), Kind::TrueColor, true));
+        let [all, by_day, by_night] = [cost(&windows, Kind::TrueColor), shown(&windows, Kind::TrueColor, day), shown(&windows, Kind::TrueColor, night)];
+        assert!(by_day <= all * 4 / 5 && by_night <= all / 4 && by_night > 0, "{all} {by_day} {by_night}");
+        assert!(shown(&windows, Kind::Visible, night) == 0);
     }
 
     #[test]
@@ -1170,7 +1228,7 @@ mod tests {
             read(&get, &scan.iter().collect::<Vec<_>>(), window, kind, &Squares::default(), &YES).err().expect("refused").to_string()
         };
         assert_eq!(error(Window { bird: Bird::West, ..iowa() }, Kind::Infrared), "the picture is of somewhere else");
-        assert_eq!(error(Window { sector: Sector::Disk, col: 226, row: 226, cols: 226, rows: 226, ..iowa() }, Kind::Infrared), "the picture is the wrong size");
+        assert_eq!(error(Window { sector: Sector::Disk, col: 2260, row: 2260, cols: 226, rows: 226, ..iowa() }, Kind::Infrared), "the picture is the wrong size");
         assert_eq!(error(Window { grain: 1, row: 1000, col: 5000, ..iowa() }, Kind::Visible), "the picture is the wrong size");
     }
 
@@ -1299,6 +1357,89 @@ mod tests {
                 let name = format!("{w}-{:?}-{}-{}-{}-{}-{}-{}", sheet.layer, g.grain, g.col, g.row, g.cols, g.rows, scan[0].ms(window));
                 std::fs::write(std::path::Path::new(&var("OUT")).join(name), bytes).unwrap();
             }
+        }
+    }
+
+    /// Whether a scan goes evenly from north to south, as `Entry::ms` has it: finds the one-minute pictures each wider one is
+    /// most like. `cargo test satellite_scan_times -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "asks NOAA's buckets"]
+    fn satellite_scan_times() {
+        let (client, now) = (Client::patient(), crate::recovery::now_ms() - 12 * 60_000);
+        for b in storm_boxes(&client, &Bird::ALL, crate::recovery::now_ms()).unwrap() {
+            let small = Window { bird: b.bird, sector: b.sector(), grain: COARSE, col: 0, row: 0, cols: 500, rows: 500 };
+            let points: Vec<Point> = (0..150 * 150).map(|i| place_at(small, [60.0 + (i % 150) as f64 * 2.5, 60.0 + (i / 150) as f64 * 2.5])).collect();
+            let picture = |window: Window, entry: &Entry| {
+                // A box may have moved within the hour.
+                let sheets = fetch(&client, &[entry], window, Kind::Infrared, &Squares::default(), &YES).ok()??;
+                Some(points.iter().map(|p| sheets[0].at(*p).unwrap_or(NO_DATA) as f64).collect::<Vec<_>>())
+            };
+            let minutes = &lists(&client, small, Kind::Infrared, now)[0];
+            for sector in [Sector::States, Sector::Disk] {
+                let Some(window) = Window::around(b.bird, sector, COARSE, &points) else { continue };
+                let [across, down] = window.cell(points[points.len() / 2]).unwrap();
+                if !(0.0..window.cols as f64).contains(&across) || !(0.0..window.rows as f64).contains(&down) {
+                    continue;
+                }
+                let whole = shape(b.bird, sector).size[1] as f64 / COARSE as f64;
+                let far = (window.row as f64 + down) / whole;
+                let wide = lists(&client, window, Kind::Infrared, now)[0].iter().rev().find(|e| e.end_ms < now).unwrap().clone();
+                let guess = wide.start_ms as f64 + (wide.end_ms - wide.start_ms) as f64 * far;
+                let (seen, mut apart) = (picture(window, &wide).unwrap(), Vec::new());
+                for e in minutes.iter().filter(|e| (e.ms(small) as f64 - guess).abs() < 270_000.0) {
+                    let Some(other) = picture(small, e) else { continue };
+                    let differ: f64 = seen.iter().zip(&other).filter(|(a, b)| **a != NO_DATA as f64 && **b != NO_DATA as f64).map(|(a, b)| (a - b).powi(2)).sum();
+                    apart.push(((e.ms(small) as f64 - guess) / 1e3, differ / points.len() as f64));
+                }
+                println!("{:?} box {} {sector:?} {:.0}% down, {:.0} s scan: {}", b.bird, b.number, far * 100.0, (wide.end_ms - wide.start_ms) as f64 / 1e3, apart.iter().map(|(s, d)| format!("{s:+.0}s {d:.1}")).collect::<Vec<_>>().join("  "));
+            }
+        }
+    }
+
+    /// What an hour of each kind would take to download as things are now, going by the files' own lists of their squares:
+    /// `KIND=true_color cargo test satellite_hours -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "asks NOAA's buckets"]
+    fn satellite_hours() {
+        let (client, now) = (Client::patient(), crate::recovery::now_ms() - 5 * 60_000);
+        let kind: Kind = serde_json::from_value(std::env::var("KIND").expect("KIND is set").into()).unwrap();
+        const LARGE: [f32; 2] = [1500.0, 950.0];
+        let around = |lat, lon, km: f64| Area::of(Camera::around(Point::from_lat_lon(lat, lon), km * 500.0, LARGE), LARGE);
+        let views = [("Tampa, 380 km", around(27.7, -82.4, 380.0)), ("1000 km", around(33.0, -84.0, 1000.0)), ("1600 km", around(36.0, -88.0, 1600.0)), ("2400 km", around(38.0, -92.0, 2400.0)), ("country", Area::of(crate::geo::country(LARGE), LARGE)), ("5000 km", around(38.0, -95.0, 5000.0)), ("farthest", Area::of(Camera { center: Point::from_lat_lon(30.0, -95.0), zoom: crate::geo::MIN_ZOOM }, LARGE)), ("far south", Area::of(Camera { center: Point::from_lat_lon(0.0, -95.0), zoom: crate::geo::MIN_ZOOM }, LARGE))];
+        let boxes = storm_boxes(&client, &Bird::ALL, crate::recovery::now_ms()).unwrap();
+        let middle = |b: &StormBox| place_at(Window { bird: b.bird, sector: b.sector(), grain: 1, col: 0, row: 0, cols: 2000, rows: 2000 }, [1000.0; 2]);
+        boxes.iter().for_each(|b| println!("MB box {:?} {}: {:.1} {:.1}", b.bird, b.number, middle(b).lat(), middle(b).lon()));
+        let inside = boxes.iter().map(|b| ("in a box", around(middle(b).lat(), middle(b).lon(), 380.0)));
+        for (name, view) in views.into_iter().chain(inside) {
+            let pixel_m = (view.max.x - view.min.x) / LARGE[0] as f64 / 2.0 / Point { x: 0.0, y: (view.min.y + view.max.y) / 2.0 }.per_metre();
+            let windows = windows(&Look { view, kind, pixel_m, looping: true, boxes: &boxes });
+            let mut all = 0;
+            for &window in &windows {
+                let lists = lists(&client, window, kind, now);
+                let first = lists[0].iter().rev().find(|e| lists.iter().all(|l| alongside(l, e).is_some())).unwrap();
+                for (source, list) in sources(kind, window.grain).into_iter().zip(&lists) {
+                    let (entry, part) = (alongside(list, first).unwrap(), window.at_grain(source.grain));
+                    let needed = part.needed(source, kind, first.ms(window));
+                    if needed.is_empty() {
+                        continue;
+                    }
+                    let mut file = hdf5::File::open(|from, len| client.range(&format!("{}{}", bucket(window.bird), entry.key), from, len)).unwrap();
+                    let grid = file.grid(&source.name()).unwrap();
+                    let bytes: usize = file.chunks(&grid, &needed).unwrap().iter().map(|c| c.len).sum();
+                    all += bytes;
+                }
+            }
+            let (name_of, every) = match windows[0].sector {
+                Sector::States => ("the states", 5),
+                Sector::Disk => ("the disk", 10),
+                Sector::Storm { .. } => ("a box", 1),
+            };
+            let past = |minutes: i64| (0..=60 / minutes).rev().map(|i| now - i * minutes * 60_000).collect::<Vec<_>>();
+            // A radar scans about every five minutes in rain.
+            let (scans, listed) = (past(5), past(every));
+            let plan = super::super::Plan { kind, windows: windows.clone(), frame: None };
+            let pictures = super::super::feed::needed(&scans, &listed, plan.most(&scans)).len();
+            println!("{:<12} {name:<14} {name_of:<10} grain {} {:.1} MB a picture, {pictures} an hour, {:.0} MB", kind.name(), windows[0].grain, all as f64 / 1e6, all as f64 * pictures as f64 / 1e6);
         }
     }
 

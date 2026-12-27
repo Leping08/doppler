@@ -7,12 +7,12 @@ use crate::playback::Ending;
 use crate::recovery::now_ms;
 
 /// The satellites scan the lower 48 states this often.
-const STEP_MS: i64 = 5 * 60_000;
+pub const STEP_MS: i64 = 5 * 60_000;
 const STEPS: i64 = 12;
 
 impl State {
     /// The clouds aren't there to go with the radar, so the loop is theirs.
-    pub(super) fn clouds_lead(&self) -> bool {
+    pub fn clouds_lead(&self) -> bool {
         !self.layers.radar
     }
 
@@ -97,7 +97,7 @@ mod tests {
 
     use super::*;
     use crate::command::Command;
-    use crate::satellite::Status;
+    use crate::satellite::{Drift, Status};
     use crate::satellite::feed::{Update, Want};
     use crate::satellite::kind::Kind;
     use crate::satellite::tests::{MINUTE, filled, over};
@@ -140,9 +140,12 @@ mod tests {
         assert!(behind >= 46 * MINUTE && s.clouds().is_some());
     }
 
+    /// Long enough for a loop to look again whether it has begun.
+    const LOOP: f64 = 2.0;
+
     /// As one more frame is drawn, some seconds later.
     fn wait(s: &mut State) {
-        s.now += 2.0;
+        s.now += LOOP;
         s.play_loop();
         s.steer_satellite();
     }
@@ -163,6 +166,114 @@ mod tests {
         s.toggle_play(&mut Tx::default());
         s.play_loop();
         assert_eq!(s.clouds().unwrap().ms, (minute - 10) * MINUTE);
+    }
+
+    /// An hour of pictures ten minutes apart, playing from its first, with how the clouds moved between them.
+    fn playing() -> (State, i64) {
+        let (mut s, minute) = alone();
+        s.look_back();
+        let whole = want(&s);
+        let pictures: Vec<_> = (0..=6).rev().map(|i| filled(minute - i * 10, &whole.plan, 100)).collect();
+        let drifts = pictures.windows(2).map(|two| Drift::between(&two[0], &two[1]).unwrap().into()).collect();
+        s.hear_satellite(Update::Pictures(pictures, Some(whole)));
+        s.hear_satellite(Update::Drifts(drifts));
+        s.toggle_play(&mut Tx::default());
+        s.play_loop();
+        (s, (minute - 60) * MINUTE)
+    }
+
+    #[test]
+    fn clouds_alone_glide_from_picture_to_picture_and_their_hour_takes_as_long_however_few_there_are() {
+        let (mut s, first) = playing();
+        let start = s.now;
+        assert_eq!(s.gliding_ms(), Some(first));
+        let stay = s.playback.next_frame.unwrap() - start;
+        assert!((stay - 0.32).abs() < 1e-9, "twice as long as for five minutes: {stay}");
+        s.now += stay / 2.0;
+        assert!(!s.play_loop() && s.rest_clouds(), "each picture of the screen moves them on");
+        assert!((s.gliding_ms().unwrap() - first - 5 * MINUTE).abs() < 1000);
+        assert!((s.shown_clouds().unwrap().onward.unwrap().share - 0.5).abs() < 0.01);
+        assert!(matches!(s.satellite_status(), Some(Status::Shown { between: true, .. })));
+        assert!(crate::ui::about_clouds(&s).0.contains("stimated between pictures"));
+        // At the end they rest on the newest picture, and don't run back through the hour to start over.
+        while !s.at_newest() {
+            s.now = s.playback.next_frame.unwrap();
+            s.play_loop();
+        }
+        assert!((s.now - start - stay * 6.0).abs() < 1e-6);
+        assert!(s.gliding_ms().is_none() && !s.rest_clouds() && s.shown_clouds().unwrap().onward.is_none());
+    }
+
+    #[test]
+    fn clouds_alone_that_are_paused_come_to_rest_on_the_nearest_picture() {
+        for (share, minutes) in [(0.3, 0), (0.7, 10)] {
+            let (mut s, first) = playing();
+            s.now += 0.32 * share;
+            s.rest_clouds();
+            let before = s.shown_clouds().unwrap().onward.unwrap().share;
+            s.toggle_play(&mut Tx::default());
+            assert!(s.rest_clouds() && (s.shown_clouds().unwrap().onward.unwrap().share - before).abs() < 0.01, "with no jump");
+            assert_eq!(s.playback.at, Some(first + minutes * MINUTE));
+            s.now += 1.0;
+            s.rest_clouds();
+            assert!(!s.rest_clouds() && shown_is(&s, first + minutes * MINUTE));
+        }
+    }
+
+    #[test]
+    fn clouds_alone_go_on_from_where_they_are_when_they_set_off_and_when_the_speed_changes() {
+        let (mut s, first) = playing();
+        s.step(1);
+        let at = s.playback.at.unwrap();
+        s.now += 1.0;
+        s.rest_clouds();
+        s.toggle_play(&mut Tx::default());
+        s.play_loop();
+        s.now += 1.0 / 60.0;
+        s.rest_clouds();
+        let gone = s.satellite.rest.unwrap().0 - at;
+        assert!(at > first && (0..MINUTE).contains(&gone), "{gone}");
+        s.now += 0.1;
+        let before = s.gliding_ms().unwrap();
+        s.set_speed(crate::playback::Speed::ALL[crate::playback::Speed::ALL.len() - 1]);
+        assert!((s.gliding_ms().unwrap() - before).abs() < 1000);
+    }
+
+    #[test]
+    fn clouds_alone_paused_while_the_hour_loads_rest_on_the_nearest_there_is() {
+        let (mut s, minute) = alone();
+        s.look_back();
+        let whole = want(&s);
+        s.toggle_play(&mut Tx::default());
+        s.hear_satellite(Update::Pictures([40, 35, 30].map(|back| filled(minute - back, &whole.plan, 100)).into(), None));
+        s.now += LOOP;
+        s.play_loop();
+        s.now = s.playback.next_frame.unwrap() - 0.11;
+        let ms = s.gliding_ms().unwrap();
+        s.toggle_play(&mut Tx::default());
+        assert!(s.playback.at.is_some_and(|at| (at - ms).abs() <= 5 * MINUTE / 2), "{:?} {ms}", s.playback.at);
+    }
+
+    /// A real picture is on show, as it was taken.
+    fn shown_is(s: &State, ms: i64) -> bool {
+        s.shown_clouds().is_some_and(|c| c.onward.is_none() && c.picture.ms == ms)
+    }
+
+    #[test]
+    fn a_loop_that_rocks_glides_back_as_it_came() {
+        let (mut s, first) = playing();
+        s.playback.pace.ending = Ending::Rock;
+        while !s.at_newest() {
+            s.now = s.playback.next_frame.unwrap();
+            s.play_loop();
+        }
+        let newest = first + 60 * MINUTE;
+        assert_eq!(s.gliding_ms(), Some(newest), "it rests first");
+        s.now = s.playback.next_frame.unwrap() - 0.16;
+        assert!((s.gliding_ms().unwrap() - (newest - 5 * MINUTE)).abs() < 1000);
+        s.now = s.playback.next_frame.unwrap();
+        s.play_loop();
+        assert!((s.gliding_ms().unwrap() - (newest - 10 * MINUTE)).abs() < 1000);
     }
 
     #[test]

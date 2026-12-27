@@ -32,7 +32,7 @@ use crate::mosaic::{self, Grid, Mosaic, SHEET_TILES, TILE};
 use crate::palette::{Moment, Product};
 use crate::rainfall;
 use crate::rotation::REACH_M;
-use crate::satellite::Picture;
+use crate::satellite::Shown;
 use crate::section::STEEPEST;
 use crate::sweep::Sweep;
 use crate::theme::Theme;
@@ -819,7 +819,7 @@ struct Scene<'a> {
     /// The hurricane whose card is open.
     hurricane: Option<&'a str>,
     sweep: Option<&'a Arc<Sweep>>,
-    clouds: Option<&'a Arc<Picture>>,
+    clouds: Option<Shown<'a>>,
     grid: Option<&'a Arc<Grid>>,
     grid_opacity: f32,
     /// Rainfall, which takes the radar's place.
@@ -866,7 +866,7 @@ impl Compositor<State> for Map {
         let hidden = state.radar_hidden();
         let rain = state.rainfall.total().map(|t| &t.grid);
         let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| detail(m, (state.camera.scale() * DENSITY) as f32).clone());
-        engine.clouds.prepare(f.device, f.queue, state.clouds(), state.theme);
+        engine.clouds.prepare(f.device, f.queue, state.shown_clouds(), state.theme);
         engine.forecasts.prepare(f.device, f.queue, Side::BOTH.map(|side| state.forecast_picture(side)));
         engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings.list);
         engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
@@ -915,7 +915,7 @@ impl Compositor<State> for Map {
                 fires: state.fires.marked(state.camera).len(),
                 fire: state.fires.selected.as_deref(),
                 hurricane: state.hurricanes.selected.as_deref(),
-                clouds: state.clouds(),
+                clouds: state.shown_clouds(),
                 sweep: state.sweep_in(side).filter(|_| !hidden),
                 grid: grid.as_ref(),
                 grid_opacity: fade,

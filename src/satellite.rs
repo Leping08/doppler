@@ -6,6 +6,7 @@
 //! files can't be had, NOAA's nowCOAST stands in with coarser pictures.
 
 mod alone;
+mod drift;
 pub mod feed;
 pub mod goes;
 mod hdf5;
@@ -21,6 +22,8 @@ use crate::State;
 use crate::geo::{Camera, Point};
 use crate::recovery::now_ms;
 
+pub use alone::STEP_MS as CLOUD_STEP_MS;
+pub use drift::Drift;
 use feed::{Ask, Update, Want};
 use goes::{Look, Sector, StormBox, Window};
 use kind::{DARK, Kind, NO_DATA, Scale};
@@ -28,9 +31,9 @@ use nowcoast::{COVERAGE, Frame};
 
 /// The most pictures wanted at once. An hour has 13.
 const MOST: usize = 16;
-/// The most squares of the satellites' files for an hour's pictures, at about 75 KB each. A view that would take
-/// more gets fewer pictures, so no loop downloads much more than 100 MB.
-const MOST_SQUARES_IN_HOUR: usize = 1_400;
+/// The most squares of the satellites' files for an hour's pictures, at about 70 KB each. A view that would take
+/// more gets fewer pictures, so no loop downloads much more than 150 MB.
+const MOST_SQUARES_IN_HOUR: usize = 2_200;
 
 /// Pictures come about 3 minutes after they're taken, 10 for the whole disk, and sometimes more.
 const EARLIER_MS: i64 = 20 * 60_000;
@@ -46,6 +49,8 @@ const DENSITY: f64 = 2.0;
 
 /// How long the map must be still before its clouds are fetched.
 const SETTLE_SECONDS: f64 = 0.4;
+/// How long the clouds of a paused loop take to come to rest, and of one that begins to play to be with it.
+const REST_SECONDS: f64 = 0.35;
 
 /// A piece of the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +96,45 @@ impl Ground {
         match self {
             Ground::Sky(w) => [w.cols, w.rows],
             Ground::Map(f) => [f.cols, f.rows],
+        }
+    }
+
+    /// Where a place is on its own axes: the angles east and north its satellite sees it at, or its spot on the map.
+    fn spot(self, p: Point) -> Option<[f64; 2]> {
+        match self {
+            Ground::Sky(w) => w.bird.sees(p),
+            Ground::Map(_) => Some([p.x, p.y]),
+        }
+    }
+
+    /// Where a spot on its axes is in it, in pixels right and down from its corner, even if that's outside.
+    fn cell(self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let ([left, top], [across, down]) = (self.corner(), self.pixel());
+        [(x - left) / across, (y - top) / down]
+    }
+
+    /// The spot at its north-west corner.
+    pub fn corner(self) -> [f64; 2] {
+        match self {
+            Ground::Sky(w) => w.corner(),
+            Ground::Map(f) => [f.area.min.x, f.area.min.y],
+        }
+    }
+
+    /// The most a metre on the ground can be on its axes.
+    pub fn per_metre(self) -> f64 {
+        match self {
+            // Straight under the satellite.
+            Ground::Sky(_) => 1.0 / goes::HEIGHT_M,
+            Ground::Map(f) => f.area.min.per_metre().max(f.area.max.per_metre()),
+        }
+    }
+
+    /// How far on its axes the next pixel to the right is, and the next one down.
+    pub fn pixel(self) -> [f64; 2] {
+        match self {
+            Ground::Sky(w) => [w.step(), -w.step()],
+            Ground::Map(f) => [(f.area.max.x - f.area.min.x) / f.cols as f64, (f.area.max.y - f.area.min.y) / f.rows as f64],
         }
     }
 }
@@ -166,10 +210,12 @@ impl Sheet {
 
     /// The code at a place, if there's data for it.
     fn at(&self, p: Point) -> Option<u16> {
-        let [x, y] = match self.ground {
-            Ground::Sky(window) => window.cell(p)?,
-            Ground::Map(frame) => frame.cell(p),
-        };
+        self.at_spot(self.ground.spot(p)?)
+    }
+
+    /// The same for a spot on its ground's own axes.
+    fn at_spot(&self, spot: [f64; 2]) -> Option<u16> {
+        let [x, y] = self.ground.cell(spot);
         let [cols, rows] = self.ground.size();
         let inside = (0.0..cols as f64).contains(&x) && (0.0..rows as f64).contains(&y);
         inside.then(|| self.codes.get(y as usize * cols + x as usize)).filter(|&code| code != NO_DATA)
@@ -211,9 +257,17 @@ impl Plan {
         squares > if pictures > 1 { 0 } else { MANY_SQUARES }
     }
 
-    /// How many pictures an hour of it may have.
-    fn most(&self) -> usize {
-        (MOST_SQUARES_IN_HOUR / goes::cost(&self.windows, self.kind).max(1)).clamp(5, MOST)
+    /// How many pictures an hour of it may have, going by the squares that show something as it starts and ends.
+    fn most(&self, times: &[i64]) -> usize {
+        let ends = [times.first(), times.last()].into_iter().flatten();
+        let squares = ends.map(|&ms| goes::shown(&self.windows, self.kind, ms)).max().unwrap_or(0);
+        (MOST_SQUARES_IN_HOUR / squares.max(1)).clamp(4, MOST)
+    }
+
+    /// Whether it's a loop's, of the states where one picture would be of the whole disk.
+    fn stands_in_for(&self, live: &Plan) -> bool {
+        let of = |plan: &Plan, sector: Sector| plan.windows.first().is_some_and(|w| w.sector == sector);
+        self.kind == live.kind && of(self, Sector::States) && of(live, Sector::Disk)
     }
 
     /// Whether it uses a box scanned every minute.
@@ -249,14 +303,13 @@ impl Picture {
         self.sheets.iter().filter(|s| s.layer == layer).find_map(|s| s.at(p)).unwrap_or(NO_DATA)
     }
 
+    fn is_rough(&self) -> bool {
+        self.rough
+    }
+
     /// The code at a place, or [`NO_DATA`].
     pub fn at(&self, p: Point) -> u16 {
         self.layer(Layer::Main, p)
-    }
-
-    /// The code at a place in the scale of the kind's key, or [`NO_DATA`].
-    fn on_key(&self, p: Point) -> u16 {
-        self.layer(if self.plan.kind == Kind::StormTops { Layer::Tops } else { Layer::Main }, p)
     }
 
     /// The shares of a view it has no data for, and where it was too dark for a visible one.
@@ -271,9 +324,66 @@ impl Picture {
     }
 }
 
+/// The clouds on show: a picture, or somewhere on the way from one to the next.
+#[derive(Clone, Copy)]
+pub struct Shown<'a> {
+    pub picture: &'a Arc<Picture>,
+    pub onward: Option<Onward<'a>>,
+}
+
+/// The time between two that clouds are at, some seconds after they left the one for the other.
+fn eased(from: i64, to: i64, seconds: f64) -> i64 {
+    let t = (seconds / REST_SECONDS).clamp(0.0, 1.0);
+    from + ((to - from) as f64 * t * t * (3.0 - 2.0 * t)) as i64
+}
+
+/// How much of the next picture shows some share of the way to it. Each has the clouds to itself for most of the way, since a
+/// blend is softer than either.
+fn faded(share: f32) -> f32 {
+    let t = ((share - 0.3) / 0.4).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The way from a picture to the one after it.
+#[derive(Clone, Copy)]
+pub struct Onward<'a> {
+    pub to: &'a Arc<Picture>,
+    pub drift: &'a Arc<Drift>,
+    /// How far along it is, from 0 to 1.
+    pub share: f32,
+}
+
+impl Shown<'_> {
+    /// The code at a place, or [`NO_DATA`]. On the way between two pictures it's a blend of the cloud each has that would be
+    /// over the place by then, as the shader draws it, but for the sun's going down meanwhile.
+    fn layer(&self, layer: Layer, p: Point) -> u16 {
+        let Some(Onward { to, drift, share }) = self.onward else { return self.picture.layer(layer, p) };
+        let part = |(i, flow): (usize, &drift::Flow)| {
+            let spot = flow.ground.spot(p)?;
+            let moved = flow.at(spot);
+            let code = |picture: &Picture, along: f64| {
+                let sheet = picture.sheets.iter().filter(|s| s.layer == layer).nth(i)?;
+                sheet.at_spot([spot[0] + moved[0] * along, spot[1] + moved[1] * along])
+            };
+            match (code(self.picture, -share as f64), code(to, 1.0 - share as f64)) {
+                (Some(a), Some(b)) if a > DARK && b > DARK => Some((a as f32 + (b as f32 - a as f32) * faded(share)).round() as u16),
+                (a, b) => a.max(b),
+            }
+        };
+        drift.flows.iter().enumerate().find_map(part).unwrap_or(NO_DATA)
+    }
+
+    /// The code at a place in the scale of the kind's key, or [`NO_DATA`].
+    fn on_key(&self, p: Point) -> u16 {
+        self.layer(if self.picture.plan.kind == Kind::StormTops { Layer::Tops } else { Layer::Main }, p)
+    }
+}
+
 #[derive(Default)]
 pub struct Satellite {
     pictures: Vec<Arc<Picture>>,
+    /// How the clouds moved between those next to each other.
+    drifts: Vec<Arc<Drift>>,
     /// What the feed has finished fetching.
     done: Option<Want>,
     failing: bool,
@@ -292,6 +402,10 @@ pub struct Satellite {
     told: Arc<AtomicU64>,
     /// The time on show, whose picture the feed fetches first.
     showing: Arc<AtomicI64>,
+    /// The time a loop last showed the clouds at, and once it's paused, since when they've been coming to rest.
+    rest: Option<(i64, Option<f64>)>,
+    /// The time of the clouds on show when the loop began to play, and when that was.
+    set_off: Option<(i64, f64)>,
 }
 
 /// How much of a view was too dark for a visible picture.
@@ -314,6 +428,8 @@ pub enum Status {
         partial: bool,
         dark: Dark,
         origin: Origin,
+        /// It's no one picture, but an estimate of the clouds on their way between two.
+        between: bool,
     },
     Loading,
     Offline,
@@ -338,6 +454,23 @@ fn choose<'a>(pictures: &'a [Arc<Picture>], kind: Kind, ms: i64, view: Area, pla
     near.sort_by_key(|p| rank(p));
     // One made for another view may show none of this one.
     near.into_iter().find(|p| Some(&p.plan) == plan || view.sample(5).any(|at| p.at(at) != NO_DATA))
+}
+
+/// The clouds as they'd be at a time: on their way between the pictures before it and after it that go with one of them, or
+/// that one itself if it's not known how they moved. Past the last picture nothing is known.
+fn on_the_way<'a>(satellite: &'a Satellite, picture: &'a Arc<Picture>, ms: i64) -> Shown<'a> {
+    let like = || satellite.pictures.iter().filter(|p| p.plan == picture.plan && p.origin == picture.origin);
+    // The two aren't always neighbours: pictures left from a while ago can lie between those that are needed now.
+    let joined = |drift: &'a Arc<Drift>| {
+        let from = like().filter(|p| p.ms <= ms).find(|p| like().any(|to| to.ms > ms && drift.joins(p, to)))?;
+        Some((from, like().find(|p| drift.joins(from, p))?, drift))
+    };
+    let way = || {
+        let (from, to, drift) = satellite.drifts.iter().filter_map(joined).min_by_key(|(from, to, drift)| (to.ms - from.ms, drift.rough))?;
+        let share = (ms - from.ms) as f32 / (to.ms - from.ms) as f32;
+        Some(Shown { picture: from, onward: (share > 0.0).then_some(Onward { to, drift, share }) })
+    };
+    way().unwrap_or(Shown { picture, onward: None })
 }
 
 impl State {
@@ -381,8 +514,50 @@ impl State {
         self.satellite.failing
     }
 
-    /// The clouds to draw under what's on show.
-    pub fn clouds(&self) -> Option<&Arc<Picture>> {
+    /// The clouds to draw under what's on show. A playing loop has them glide from picture to picture along with the radar.
+    pub fn shown_clouds(&self) -> Option<Shown<'_>> {
+        let picture = self.clouds()?;
+        let ms = match self.satellite.rest {
+            _ if self.is_playing() => self.played_ms(),
+            Some((from, since)) => eased(from, picture.ms, since.map_or(0.0, |since| self.now - since)),
+            None => return Some(Shown { picture, onward: None }),
+        };
+        Some(on_the_way(&self.satellite, picture, ms))
+    }
+
+    /// The time a playing loop has the clouds at.
+    fn played_ms(&self) -> i64 {
+        let ms = self.gliding_ms().unwrap_or_else(|| self.clouds_ms());
+        match self.satellite.set_off {
+            // Unless it starts over from the other end of the hour.
+            Some((from, since)) if (ms - from).abs() <= drift::MOST_GAP_MS => eased(from, ms, self.now - since),
+            _ => ms,
+        }
+    }
+
+    /// Has the clouds of a loop that's about to play set off from the picture on show, with no jump.
+    pub fn set_off_clouds(&mut self) {
+        self.satellite.set_off = self.clouds().map(|picture| (picture.ms, self.now));
+    }
+
+    /// Has the clouds of a loop that was just paused come to rest on the nearest picture. Says whether they're moving.
+    pub fn rest_clouds(&mut self) -> bool {
+        if self.is_playing() {
+            self.satellite.set_off = self.satellite.set_off.filter(|(_, since)| self.now - since < REST_SECONDS);
+            self.satellite.rest = Some((self.played_ms(), None));
+            // With the radar, they move on with its scans.
+            return (self.gliding_ms().is_some() || self.satellite.set_off.is_some()) && self.in_sight();
+        }
+        let Some((from, since)) = self.satellite.rest else { return false };
+        let since = since.unwrap_or(self.now);
+        // The frame on show may have been left for one long before or after.
+        let near = self.clouds().is_some_and(|p| (p.ms - from).abs() <= drift::MOST_GAP_MS);
+        self.satellite.rest = (near && self.now - since < REST_SECONDS).then_some((from, Some(since)));
+        true
+    }
+
+    /// The real picture nearest to what's on show.
+    fn clouds(&self) -> Option<&Arc<Picture>> {
         if !self.clouds_wanted() {
             return None;
         }
@@ -392,7 +567,7 @@ impl State {
     /// How cloudy it is at the pointer, as a code, if it's over a picture.
     pub fn cloud_at_pointer(&self) -> Option<u16> {
         let at = self.camera.unproject(self.pointer?, self.size);
-        Some(self.clouds()?.on_key(at)).filter(|&code| code != NO_DATA)
+        Some(self.shown_clouds()?.on_key(at)).filter(|&code| code != NO_DATA)
     }
 
     pub fn satellite_status(&self) -> Option<Status> {
@@ -413,6 +588,7 @@ impl State {
                 partial: missing > MOST_MISSING[done as usize],
                 dark: if dark == 0.0 { Dark::None } else if dark + missing > 0.97 { Dark::All } else { Dark::Some },
                 origin: picture.origin,
+                between: self.shown_clouds().is_some_and(|c| c.onward.is_some()),
             });
         }
         Some(match () {
@@ -451,7 +627,7 @@ impl State {
             return;
         }
         if ask == Ask::Off {
-            (self.satellite.pictures, self.satellite.done, self.satellite.failing) = (Vec::new(), None, false);
+            (self.satellite.pictures, self.satellite.drifts, self.satellite.done, self.satellite.failing) = (Vec::new(), Vec::new(), None, false);
             (self.satellite.boxes, self.satellite.served, self.satellite.looks_back) = (None, None, false);
         }
         self.satellite.asked = ask.clone();
@@ -504,6 +680,7 @@ impl State {
         }
         match update {
             Update::Pictures(pictures, done) => (self.satellite.pictures, self.satellite.done, self.satellite.failing) = (pictures, done, false),
+            Update::Drifts(drifts) => self.satellite.drifts = drifts,
             Update::Boxes(boxes) => {
                 (self.satellite.boxes, self.satellite.served) = (Some(boxes), None);
                 // A map that's still moving says so again with its next frame.
@@ -565,7 +742,7 @@ pub fn example_of(s: &mut State, kind: Kind, dusk: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use goes::Bird;
     use rune::{NetworkKind, NetworkStatus, Tx};
@@ -593,6 +770,54 @@ mod tests {
 
     fn picture(minute: i64, plan: &Plan) -> Arc<Picture> {
         filled(minute, plan, 100)
+    }
+
+    /// Sets the clouds halfway between two pictures ten minutes apart beside the real picture from then, by day, at dusk and by
+    /// night: `KIND=true_color cargo test satellite_halfway -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "asks NOAA's buckets"]
+    fn satellite_halfway() {
+        const HOUR: i64 = 60 * MINUTE;
+        let client = crate::net::Client::patient();
+        let kind: Kind = serde_json::from_value(std::env::var("KIND").expect("KIND is set").into()).unwrap();
+        let day = (now_ms() - 23 * HOUR).div_euclid(24 * HOUR) * 24 * HOUR;
+        let views = [("Tampa", over(27.7, -82.4, 16.6)), ("country", crate::geo::country(SIZE))];
+        for (name, camera) in views {
+            for (when, ms) in [("night", day + 6 * HOUR), ("day", day + 17 * HOUR), ("dusk", day + 22 * HOUR + 30 * MINUTE)] {
+                let plan = Plan::around(camera, SIZE, kind, true, &[]).unwrap();
+                let taken = |back: usize| {
+                    let sheets = plan.windows.iter().flat_map(|w| {
+                        let lists: Vec<_> = goes::sources(kind, w.grain).into_iter().map(|s| goes::entries(&String::from_utf8(client.answer(&goes::listing(*w, s, ms).unwrap(), 1 << 20).unwrap().1).unwrap()).unwrap()).collect();
+                        let first = lists[0].iter().min_by_key(|e| (e.start_ms - ms - (5 * back as i64 + 6) * MINUTE).abs()).unwrap();
+                        let scan: Vec<_> = lists.iter().map(|l| goes::alongside(l, first).unwrap()).collect();
+                        goes::fetch(&client, &scan, *w, kind, &goes::Squares::default(), &|| true).unwrap().unwrap()
+                    });
+                    Arc::new(Picture { ms: ms + 5 * back as i64 * MINUTE, plan: plan.clone(), origin: Origin::Files, rough: false, sheets: sheets.collect() })
+                };
+                let pictures = crate::feed::parallel(&[0, 1, 2], |&back| Ok(taken(back)));
+                let [from, middle, to] = <[_; 3]>::try_from(pictures.into_iter().map(|p| p.unwrap()).collect::<Vec<_>>()).ok().unwrap();
+                let start = std::time::Instant::now();
+                let drift = Arc::new(Drift::between(&from, &to).unwrap());
+                let took = start.elapsed().as_millis();
+                let half = Shown { picture: &from, onward: Some(Onward { to: &to, drift: &drift, share: 0.5 }) };
+                for layer in [Layer::Main, Layer::Tops] {
+                    let (mut off, mut count) = ([0.0f64; 3], 0);
+                    for p in Area::of(camera, SIZE).sample(400) {
+                        let [real, a, b, glide] = [middle.layer(layer, p), from.layer(layer, p), to.layer(layer, p), half.layer(layer, p)].map(f64::from);
+                        if [real, a, b, glide].iter().all(|c| *c > DARK as f64) {
+                            count += 1;
+                            for (off, guess) in off.iter_mut().zip([glide, (a + b) / 2.0, a]) {
+                                *off += (guess - real).powi(2);
+                            }
+                        }
+                    }
+                    if count > 0 {
+                        let [glide, fade, hold] = off.map(|o| (o / count as f64).sqrt());
+                        println!("{:<11} {name:<8} {when:<6} {layer:?}: off by {glide:.1} gliding, {fade:.1} fading, {hold:.1} standing still; {:.0}% seen, worked out in {took} ms", kind.name(), count as f64 / 1600.0);
+                    }
+                }
+            }
+        }
     }
 
     fn pick(pictures: &[Arc<Picture>], minute: i64, camera: Camera, plan: Option<&Plan>) -> Option<i64> {
@@ -706,7 +931,7 @@ mod tests {
         assert_eq!(s.satellite_status(), Some(Status::Failing));
         for (minute, behind_ms) in [(98, None), (88, Some(12 * MINUTE))] {
             s.hear_satellite(Update::Pictures(vec![picture(minute, &want.plan)], Some(want.clone())));
-            let shown = Status::Shown { ms: minute * MINUTE, behind_ms, partial: false, dark: Dark::None, origin: Origin::Files };
+            let shown = Status::Shown { ms: minute * MINUTE, behind_ms, partial: false, dark: Dark::None, origin: Origin::Files, between: false };
             assert_eq!(s.satellite_status(), Some(shown));
         }
         s.hear_satellite(Update::Pictures(vec![picture(70, &want.plan)], Some(want.clone())));
@@ -741,6 +966,61 @@ mod tests {
         s.hear_satellite(Update::Pictures(vec![Arc::new(half)], None));
         assert_eq!(dark(&s), Some((Dark::Some, false)));
     }
+
+    #[test]
+    fn a_loop_too_big_for_the_whole_disk_keeps_to_the_states_and_knows_the_live_picture_it_stands_in_for() {
+        let of = |zoom: f64, kind: Kind, looping: bool| Plan::around(over(38.0, -97.0, zoom), [1280.0, 820.0], kind, looping, &[]).unwrap();
+        let (live, hour) = (of(11.0, Kind::TrueColor, false), of(11.0, Kind::TrueColor, true));
+        assert!(hour.stands_in_for(&live) && !live.stands_in_for(&hour) && !hour.stands_in_for(&hour));
+        assert!(!hour.stands_in_for(&of(11.0, Kind::Infrared, false)), "never one of another kind");
+        assert!(!of(16.0, Kind::TrueColor, true).stands_in_for(&of(16.0, Kind::TrueColor, false)));
+    }
+
+    #[test]
+    fn clouds_are_carried_only_between_two_pictures_and_never_past_the_newest() {
+        let plan = plan(norman());
+        let pictures = vec![picture(0, &plan), picture(10, &plan)];
+        let drifts = vec![Arc::new(Drift::between(&pictures[0], &pictures[1]).unwrap())];
+        let satellite = Satellite { pictures, drifts, ..Satellite::default() };
+        let shown = |minute: i64| {
+            let shown = on_the_way(&satellite, &satellite.pictures[if minute < 5 { 0 } else { 1 }], minute * MINUTE);
+            (shown.picture.ms / MINUTE, shown.onward.map(|on| (on.to.ms / MINUTE, on.share)))
+        };
+        assert_eq!(shown(6), (0, Some((10, 0.6))));
+        assert_eq!([-2, 0, 10, 14].map(shown), [(0, None), (0, None), (10, None), (10, None)]);
+        // As when an hour was thinned out after this one had come.
+        let left = Satellite { pictures: vec![satellite.pictures[0].clone(), picture(5, &plan), satellite.pictures[1].clone()], drifts: satellite.drifts.clone(), ..Satellite::default() };
+        for minute in [3, 6] {
+            let way = on_the_way(&left, &left.pictures[1], minute * MINUTE).onward.expect("one between them doesn't stop them");
+            assert!(way.to.ms == 10 * MINUTE && (way.share - minute as f32 / 10.0).abs() < 1e-6);
+        }
+        let unknown = Satellite { pictures: satellite.pictures.clone(), ..Satellite::default() };
+        assert!(on_the_way(&unknown, &unknown.pictures[1], 6 * MINUTE).onward.is_none(), "the nearest one, if it's not known how they moved");
+    }
+
+    #[test]
+    fn a_paused_loop_comes_to_rest_on_a_real_picture_with_its_own_time() {
+        let mut s = watching();
+        let plan = wanted(&s).unwrap().plan;
+        let pictures = vec![picture(94, &plan), picture(104, &plan)];
+        s.satellite.drifts = vec![Arc::new(Drift::between(&pictures[0], &pictures[1]).unwrap())];
+        s.satellite.pictures = pictures;
+        s.set_off_clouds();
+        s.playback.next_frame = Some(s.now + 1.0);
+        assert!(s.rest_clouds() && s.shown_clouds().unwrap().onward.is_none(), "they set off from the real picture");
+        s.now += REST_SECONDS * 1.01;
+        assert!(!s.rest_clouds(), "they move on with the radar's scans");
+        assert!((s.shown_clouds().unwrap().onward.unwrap().share - 0.6).abs() < 1e-6);
+        s.playback.next_frame = None;
+        assert!(s.rest_clouds() && (s.shown_clouds().unwrap().onward.unwrap().share - 0.6).abs() < 1e-6, "with no jump");
+        s.now += REST_SECONDS / 2.0;
+        assert!(s.rest_clouds() && (0.7..0.9).contains(&s.shown_clouds().unwrap().onward.unwrap().share));
+        s.now += REST_SECONDS;
+        s.rest_clouds();
+        assert!(!s.rest_clouds() && s.shown_clouds().unwrap().onward.is_none());
+        assert!(matches!(s.satellite_status(), Some(Status::Shown { ms, between: false, .. }) if ms == 104 * MINUTE));
+    }
+
     #[test]
     fn a_rough_picture_shows_but_is_not_the_last_word() {
         let mut s = watching();
