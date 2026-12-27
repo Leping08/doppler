@@ -63,10 +63,10 @@ pub fn meaning(s: &State, now: &Zoned, alone: bool) -> Option<String> {
     Some(match s.forecast.field() {
         Field::Spread(spread) => {
             let near = pointed(s, Side::Left).flatten().map(|reading| spread.format(reading.value, s.units).trim_start_matches('\u{b1}').to_owned());
-            format!("Typically within {} of the average (standard deviation)", near.as_deref().unwrap_or("this much"))
+            format!("Mostly within {} of the average", near.as_deref().unwrap_or("this much"))
         }
         Field::Chance(chance) => period(s, chance, now),
-        _ if alone => format!("Average of {many} (ensemble mean). It smooths out the worst weather"),
+        _ if alone => format!("Average of {many} (ensemble mean). It smooths out extremes"),
         // A total's colours leave little room, and its start matters more.
         field if field.is_total() => "Ensemble mean".to_owned(),
         _ => "Ensemble mean: it smooths out the worst weather".to_owned(),

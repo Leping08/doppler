@@ -406,19 +406,25 @@ fn notes(s: &State, now: &Zoned) -> El {
         let place = place.gap(1.0).child(key);
         return if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).w_full().truncate()) };
     }
-    if words.is_empty() { place } else { place.help(more).child(text(words).font(SMALL).color(t.soft()).wrap().w_full()) }
+    // What the pointer is over can lengthen the words. A fourth line would run into the timeline.
+    if words.is_empty() { place } else { place.help(more).child(text(words).font(SMALL).color(t.soft()).max_lines(3).w_full()) }
 }
 
 /// What the bar has room to say of the colours, and all there is to say.
 fn small_print(s: &State, now: &Zoned) -> (String, String) {
-    let (what_for, others) = (purpose(s.forecast.field()).map(str::to_owned), particulars(s, Side::Left, now));
+    let (field, others) = (s.forecast.field(), particulars(s, Side::Left, now));
+    let what_for = purpose(field).map(str::to_owned);
     let Some(meaning) = together::meaning(s, now, others.is_empty()) else {
-        let words = what_for.into_iter().chain(others).collect::<Vec<_>>().join(". ");
-        return (words.clone(), words);
+        let more = what_for.into_iter().chain(others).collect::<Vec<_>>().join(". ");
+        // A total's many colours leave no room for what sets its model apart.
+        let caveat = model_in(s, Side::Left).note(field).filter(|_| field.is_total());
+        let words = caveat.and_then(|caveat| more.strip_suffix(caveat)?.strip_suffix(". ")).unwrap_or(&more).to_owned();
+        return (words, more);
     };
     // That it's an average matters more than what the field is for.
     let words = [vec![meaning], others].concat().join(". ");
-    let more = what_for.into_iter().fold(words.clone(), |words, more| format!("{words}. {more}"));
+    let measure = matches!(field, Field::Spread(_)).then(|| "This is the standard deviation".to_owned());
+    let more = measure.into_iter().chain(what_for).fold(words.clone(), |words, more| format!("{words}. {more}"));
     (words, more)
 }
 
@@ -944,9 +950,10 @@ mod tests {
             assert!(words.chars().count() <= 80 && more.starts_with(&words), "{} {field:?}: {words}", model.name());
             let what = match field.view() {
                 View::Average => "nsemble mean",
-                View::Disagreement => "of the average (standard deviation)",
+                View::Disagreement => "of the average",
                 View::Chance => " to ",
             };
+            assert_eq!(more.contains("standard deviation"), field.view() == View::Disagreement, "{field:?}: {more}");
             assert!(words.contains(what) || field == Field::Chance(Chance::Freezing) && words.starts_with("At "), "{field:?}: {words}");
         });
     }

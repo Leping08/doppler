@@ -736,6 +736,24 @@ mod tests {
         }
     }
 
+    /// Rain and snow have the longest legend, which leaves the least room beside it.
+    #[test]
+    fn what_a_forecast_says_beside_its_colours_stays_clear_of_the_timeline_and_in_the_bar() {
+        let mut out = Vec::new();
+        for (model, field) in crate::forecast::MODELS.iter().flat_map(|model| model.fields().iter().map(|field| (model.id(), *field))) {
+            let (_, found) = placed([1280.0, 820.0], move |s| forecast::scene_many(s, model, field));
+            let edges = |key: &str| {
+                let [x, y, w, h] = bounds(&found, key);
+                [x, y, x + w, y + h]
+            };
+            let (notes, knob, bar) = (edges("forecast-notes"), edges("knob"), edges("dock-surface"));
+            if notes[1] < knob[3] || notes[3] > bar[3] || notes[2] > edges("readout")[0] {
+                out.push(format!("{model} {field:?}: {:.0} tall, {:.0} wide", notes[3] - notes[1], notes[2] - notes[0]));
+            }
+        }
+        assert!(out.is_empty(), "{out:#?}");
+    }
+
     #[test]
     fn a_cells_card_leaves_its_rotation_in_view() {
         let (rt, found) = placed([1280.0, 820.0], scenes::cells);
