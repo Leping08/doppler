@@ -188,10 +188,35 @@ pub const SCENES: &[Scene] = &[
     }),
     ("raw", |s| s.smooth = false),
     ("warnings", |s| s.list_open = true),
+    ("warnings-national", |s| (s.national, s.camera, s.list_open) = (true, geo::country(s.size), true)),
+    ("warnings-many", warnings::scene),
+    ("warnings-many-closed", |s| {
+        warnings::scene(s);
+        s.list_open = false;
+    }),
+    ("warnings-many-chosen", |s| {
+        warnings::scene(s);
+        s.selected = Some("KLWX.WS.W.0004".into());
+    }),
+    ("warnings-many-off", |s| {
+        warnings::scene(s);
+        (s.layers.warnings, s.open) = (false, Some(Open::Layers));
+    }),
+    ("warnings-half", |s| {
+        warnings::scene(s);
+        s.warnings.others.link = Link::Offline;
+    }),
+    ("warnings-forecast", |s| {
+        forecast::scene(s, Field::Radar);
+        let camera = s.camera;
+        warnings::scene(s);
+        (s.camera, s.national) = (geo::Camera { zoom: camera.zoom, ..s.camera }, false);
+    }),
     ("places", places::scene),
     ("places-off", |s| {
         places::scene(s);
-        (s.warnings.link, s.notifications.permission) = (Link::Offline, Some(crate::notify::Permission::Denied));
+        s.warnings.links().into_iter().for_each(|link| *link = Link::Offline);
+        s.notifications.permission = Some(crate::notify::Permission::Denied);
         s.rename_place(1);
     }),
     ("places-empty", |s| (s.places, s.open, s.notifications.permission) = (Vec::new(), Some(Open::Places), Some(crate::notify::Permission::NotDetermined))),
@@ -348,8 +373,8 @@ pub fn stage_storm(s: &mut State, points: &[(f64, f64)]) {
         after(-11),
         seen.join(" "),
     );
-    s.warnings.list = std::sync::Arc::new(crate::alerts::parse(&json).expect("made-up warnings are well formed"));
-    (s.warnings.link, s.staged) = (Link::Live, true);
+    s.warnings.stage(crate::alerts::parse(&json).expect("made-up warnings are well formed"));
+    s.staged = true;
     (s.selected, s.list_open) = (Some("made-up".into()), true);
     s.places = [("Home", 12.0, 4.0), ("School", 22.0, -7.0), ("Work", 90.0, 60.0)].map(|(name, e, n)| crate::places::Place::new(name, place(e, n))).into();
     s.size = [1280.0, 820.0];
@@ -366,16 +391,18 @@ fn nearby(s: &mut State) {
 
 /// Every kind of alert, three of them at a saved place.
 pub fn watches(s: &mut State) {
-    let home = Place { zones: vec!["GAC069".into()], ..Place::new("Home", geo::Point::from_lat_lon(31.45, -82.885)) };
+    let home = Place { zones: ["GAC069", "GAZ134", "fire/GAZ134"].map(str::to_owned).to_vec(), ..Place::new("Home", geo::Point::from_lat_lon(31.45, -82.885)) };
     s.site = geo::site("KJAX").expect("KJAX is embedded");
-    (s.warnings.list, s.warnings.link, s.staged) = (std::sync::Arc::new(crate::alerts::examples()), Link::Live, true);
+    s.warnings.stage(crate::alerts::examples());
+    s.staged = true;
     (s.places, s.list_open) = (vec![home], true);
 }
 
 /// Storm cells from a real outbreak, with the card open on one that has a tornado signature.
 pub fn cells(s: &mut State) {
     s.show_example_cells();
-    (s.warnings.link, s.product) = (Link::Live, Product::StormRelative);
+    s.warnings.stage(Vec::new());
+    s.product = Product::StormRelative;
     s.cells.selected = Some("N0".into());
     s.size = [1280.0, 820.0];
     s.camera = geo::Camera::around(geo::destination(s.site.at, 60_000.0, 0.0), 160_000.0, s.size);

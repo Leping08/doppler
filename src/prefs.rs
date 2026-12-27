@@ -329,6 +329,11 @@ mod tests {
     }
 
     #[test]
+    fn the_other_warnings_show_for_someone_whose_settings_are_from_before_them() {
+        assert!(serde_json::from_str::<crate::layers::Layers>(r#"{"cells":true}"#).unwrap().warnings);
+    }
+
+    #[test]
     fn settings_come_back_as_they_were_saved() {
         let folder = temporary("round");
         assert_eq!(load(&folder), (Prefs::default(), false), "a first launch");

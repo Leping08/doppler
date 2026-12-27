@@ -91,6 +91,7 @@ impl Command {
         Command::Dealias,
         Command::Smooth,
         Command::Compare,
+        Command::Layer(Layer::Warnings),
         Command::Layer(Layer::Cells),
         Command::Layer(Layer::Satellite),
         Command::Clouds(Kind::Infrared),

@@ -233,7 +233,7 @@ impl State {
     }
 
     fn links(&mut self) -> impl Iterator<Item = &mut Link> {
-        [&mut self.radar.link, &mut self.mosaics.link, &mut self.rainfall.link, &mut self.warnings.link].into_iter().chain(&mut self.forecast.links)
+        [&mut self.radar.link, &mut self.mosaics.link, &mut self.rainfall.link].into_iter().chain(self.warnings.links()).chain(&mut self.forecast.links)
     }
 
     fn set_links(&mut self, to: Link) {
@@ -331,7 +331,7 @@ pub fn outage(s: &mut State) {
         r#"{{"features":[{{"geometry":{{"type":"Polygon","coordinates":[{ring:?}]}},"properties":{{"id":"a","areaDesc":"Made up, for a snapshot","event":"Tornado Warning","expires":"{ends}"}}}}]}}"#
     );
     s.hear_warnings(alerts::parse(&warning).ok());
-    s.warnings.heard_ms = Some(last);
+    (s.warnings.storms.at_ms, s.warnings.others.at_ms) = (Some(last), Some(last));
     s.list_open = true;
     s.on_network(NetworkStatus::OFFLINE, &mut Tx::default());
 }
@@ -339,6 +339,7 @@ pub fn outage(s: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alerts::Source;
     use crate::feed::Update;
     use std::sync::mpsc;
 
@@ -432,11 +433,19 @@ mod tests {
     fn warnings_that_stop_arriving_stop_looking_live() {
         let mut s = State::new();
         s.hear_warnings(Some(Vec::new()));
-        let heard = s.warnings.heard_ms.unwrap();
+        let heard = s.warnings.storms.at_ms.unwrap();
         s.warnings.doubt(heard + 45_000);
-        assert!(s.warnings.link == Link::Live, "one slow answer is not overdue");
+        assert!(s.warnings.is_whole(), "one slow answer is not overdue");
         s.warnings.doubt(heard + 71_000);
-        assert!(s.warnings.link == Link::Offline);
+        assert!(s.warnings.link() == Link::Offline);
+
+        s.hear_warnings(Some(Vec::new()));
+        let heard = s.warnings.others.at_ms.unwrap();
+        s.warnings.storms.at_ms = Some(heard + 180_000);
+        s.warnings.doubt(heard + 180_000);
+        assert!(s.warnings.is_whole(), "the long list may take its time");
+        s.warnings.doubt(heard + 201_000);
+        assert!(!s.warnings.is_whole() && s.warnings.link() == Link::Live, "the storms are still up to date");
     }
 
     #[test]
@@ -451,7 +460,7 @@ mod tests {
         assert!(!s.machine.resting, "being seen starts the count again");
         s.rest(false, 12 * 60_000);
         assert!(s.machine.resting && s.radar.link == Link::Connecting);
-        assert!(s.warnings.link == Link::Live, "warnings never rest");
+        assert!(s.warnings.link() == Link::Live, "warnings never rest");
         s.rest(true, 12 * 60_000);
         assert!(!s.machine.resting);
     }
@@ -510,11 +519,13 @@ mod tests {
     #[test]
     fn a_list_of_warnings_from_before_a_sleep_is_dropped() {
         let list = || alerts::read(r#"{"features":[]}"#).ok();
-        let mut s = State::new();
-        s.hear_alerts(now_ms() - 3_600_000, list());
-        assert!(s.warnings.link == Link::Connecting && s.warnings.heard_ms.is_none());
-        let asked = now_ms() - 15_000;
-        s.hear_alerts(asked, list());
-        assert!(s.warnings.link == Link::Live && s.warnings.heard_ms == Some(asked), "as old as the question, not the answer");
+        for (source, slow) in [(Source::Storms, 60_000), (Source::Others, 190_000)] {
+            let mut s = State::new();
+            s.hear_alerts(source, now_ms() - 3_600_000, list());
+            assert!(s.warnings.heard(source).link == Link::Connecting && s.warnings.heard(source).at_ms.is_none());
+            let asked = now_ms() - slow;
+            s.hear_alerts(source, asked, list());
+            assert!(s.warnings.heard(source).link == Link::Live && s.warnings.heard(source).at_ms == Some(asked), "as old as the question, not the answer");
+        }
     }
 }

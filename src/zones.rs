@@ -1,5 +1,8 @@
 //! Looks up which National Weather Service zones a place lies in, for alerts that name zones rather
 //! than draw a shape, and which time zone.
+//!
+//! On land a place has three: its county, which watches, floods and civil emergencies name, a forecast zone for winter,
+//! wind, heat and coasts, and a fire weather zone for red flag warnings. At sea it has only a forecast zone.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
@@ -13,6 +16,49 @@ use crate::net::{Client, Result};
 const RETRY: Duration = Duration::from_secs(60);
 /// The service has said it doesn't cover a place. It's sometimes wrong, so it's asked again.
 const RECHECK: Duration = Duration::from_secs(3600);
+/// Zones are redrawn about twice a year, and a place left with an old one would miss its warnings.
+const REFRESH: Duration = Duration::from_secs(24 * 3600);
+/// Before the code of a fire weather zone, such as `fire/OKZ025`: `OKZ025` alone is a forecast zone, and may be other ground.
+pub const FIRE: &str = "fire/";
+
+fn is_county(zone: &str) -> bool {
+    zone.get(2..3) == Some("C")
+}
+
+/// Whether these are all the zones that a warning for a place could name. Versions up to 0.2 kept no fire weather zone.
+pub fn is_complete(zones: &[String]) -> bool {
+    let on_land = zones.iter().any(|z| is_county(z));
+    match on_land {
+        true => zones.iter().any(|z| z.starts_with(FIRE)) && zones.iter().any(|z| !z.starts_with(FIRE) && !is_county(z)),
+        false => zones.iter().any(|z| !z.starts_with(FIRE)),
+    }
+}
+
+/// Replaces a place's zones with those just found, unless it had more: the service sometimes leaves one out, or wrongly
+/// says it doesn't cover a place. Says whether anything changed.
+pub fn take(zones: &mut Vec<String>, outside: &mut bool, found: &[String]) -> bool {
+    let poorer = !is_complete(found) && found.len() < zones.len();
+    if poorer || zones == found && *outside == found.is_empty() {
+        return false;
+    }
+    (*zones, *outside) = (found.to_vec(), found.is_empty());
+    true
+}
+
+/// Whether an alert for `zone` is for a place in `own`. A code that ends in 000 is a whole state's.
+pub fn is_in(zone: &str, own: &[String]) -> bool {
+    match zone.strip_suffix("000") {
+        Some(state) => own.iter().any(|z| z.len() == zone.len() && z.starts_with(state)),
+        None => own.iter().any(|z| z == zone),
+    }
+}
+
+/// The zone a link such as `https://api.weather.gov/zones/fire/OKZ025` is to.
+pub fn linked(link: &str) -> Option<String> {
+    let mut parts = link.rsplit('/');
+    let code = parts.next().filter(|code| !code.is_empty())?;
+    Some(if parts.next() == Some("fire") { format!("{FIRE}{code}") } else { code.to_owned() })
+}
 
 /// A place as the service is asked about it. It takes at most four decimals, about 11 metres.
 pub fn coordinates(at: Point) -> String {
@@ -24,6 +70,8 @@ pub struct Finder {
     ask: Sender<String>,
     /// Places being asked about, and those that failed with when to try again.
     asked: HashMap<String, Option<Instant>>,
+    /// When each place's zones were last found.
+    found: HashMap<String, Instant>,
 }
 
 impl Finder {
@@ -45,7 +93,19 @@ impl Finder {
             }
         };
         std::thread::Builder::new().name("zone-finder".into()).spawn(answer).expect("spawn the zone thread");
-        Self { ask, asked: HashMap::new() }
+        Self { ask, asked: HashMap::new(), found: HashMap::new() }
+    }
+
+    /// An answer is on its way.
+    pub fn is_asking(&self) -> bool {
+        self.asked.values().any(Option::is_none)
+    }
+
+    /// Looks a place up again, whether or not its zones are known, unless that was done lately.
+    pub fn refresh(&mut self, at: String, now: Instant) {
+        if self.found.get(&at).is_none_or(|found| now >= *found + REFRESH) {
+            self.find(at, now);
+        }
     }
 
     pub fn find(&mut self, at: String, now: Instant) {
@@ -59,8 +119,10 @@ impl Finder {
         let again = match found {
             None => RETRY,
             Some([]) => RECHECK,
+            Some(zones) if !is_complete(zones) => RETRY,
             Some(_) => {
                 self.asked.remove(at);
+                self.found.insert(at.to_owned(), now);
                 return;
             }
         };
@@ -73,7 +135,7 @@ fn is_outside(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     matches!(error.downcast_ref(), Some(ureq::Error::StatusCode(404)))
 }
 
-/// The county and the forecast zone: watches name counties on land and forecast zones over water.
+/// The county, the forecast zone and the fire weather zone, as many as are given.
 fn parse(json: &str) -> Result<Vec<String>> {
     #[derive(Deserialize)]
     struct Answer {
@@ -85,14 +147,14 @@ fn parse(json: &str) -> Result<Vec<String>> {
         r#type: Option<String>,
         county: Option<String>,
         forecast_zone: Option<String>,
+        fire_weather_zone: Option<String>,
     }
     let p = serde_json::from_str::<Answer>(json)?.properties;
     // Without its county, a place on land would seem clear of every watch.
     if p.county.is_none() && p.r#type.as_deref() != Some("marine") {
         return Err("no county given".into());
     }
-    let code = |link: String| link.rsplit('/').next().filter(|c| !c.is_empty()).map(str::to_owned);
-    let zones: Vec<String> = [p.county, p.forecast_zone].into_iter().flatten().filter_map(code).collect();
+    let zones: Vec<String> = [p.county, p.forecast_zone, p.fire_weather_zone].into_iter().flatten().filter_map(|link| linked(&link)).collect();
     if zones.is_empty() { Err("no zones given".into()) } else { Ok(zones) }
 }
 
@@ -107,9 +169,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_place_has_a_county_on_land_and_a_forecast_zone_at_sea() {
+    fn a_place_has_three_zones_on_land_and_one_at_sea() {
         let land = r#"{"properties":{"type":"land","county":"https://api.weather.gov/zones/county/OKC109","forecastZone":"https://api.weather.gov/zones/forecast/OKZ025","fireWeatherZone":"https://api.weather.gov/zones/fire/OKZ025"}}"#;
-        assert_eq!(parse(land).unwrap(), ["OKC109", "OKZ025"]);
+        assert_eq!(parse(land).unwrap(), ["OKC109", "OKZ025", "fire/OKZ025"]);
         let sea = r#"{"properties":{"type":"marine","forecastZone":"https://api.weather.gov/zones/forecast/GMZ046"}}"#;
         assert_eq!(parse(sea).unwrap(), ["GMZ046"]);
     }
@@ -124,6 +186,42 @@ mod tests {
         ] {
             assert!(parse(json).is_err(), "{json}");
         }
+    }
+
+    #[test]
+    fn a_place_on_land_is_not_checked_until_it_has_all_three() {
+        let complete = |zones: &[&str]| is_complete(&zones.iter().map(|z| z.to_string()).collect::<Vec<_>>());
+        assert!(complete(&["OKC109", "OKZ025", "fire/OKZ025"]) && complete(&["GMZ056"]));
+        for lacking in [&[][..], &["OKC109"], &["OKC109", "OKZ025"], &["OKC109", "fire/OKZ025"], &["fire/OKZ025"]] {
+            assert!(!complete(lacking), "{lacking:?}");
+        }
+        let partial = r#"{"properties":{"type":"land","county":"https://api.weather.gov/zones/county/OKC109","forecastZone":"https://api.weather.gov/zones/forecast/OKZ025","fireWeatherZone":null}}"#;
+        assert_eq!(parse(partial).unwrap(), ["OKC109", "OKZ025"], "what is given can be used meanwhile");
+    }
+
+    #[test]
+    fn an_answer_that_lacks_a_zone_never_replaces_one_that_has_it() {
+        let own = |zones: &[&str]| zones.iter().map(|z| z.to_string()).collect::<Vec<_>>();
+        let (all, some) = (own(&["OKC109", "OKZ025", "fire/OKZ025"]), own(&["OKC109", "OKZ025"]));
+        let after = |had: &[String], found: &[String]| {
+            let (mut zones, mut outside) = (had.to_vec(), false);
+            take(&mut zones, &mut outside, found);
+            (zones, outside)
+        };
+        assert_eq!(after(&some, &all), (all.clone(), false));
+        assert_eq!(after(&all, &some), (all.clone(), false));
+        assert_eq!([after(&all, &[]), after(&some, &[])], [(all.clone(), false), (some.clone(), false)], "it can't have left the country");
+        assert_eq!(after(&[], &some), (some, false), "part is better than none");
+        let redrawn = own(&["OKC109", "OKZ125", "fire/OKZ125"]);
+        assert_eq!(after(&all, &redrawn), (redrawn, false));
+        assert_eq!(after(&[], &[]), (Vec::new(), true));
+    }
+
+    #[test]
+    fn a_code_that_ends_in_noughts_is_a_whole_states() {
+        let own = ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned);
+        assert!(["OKC109", "OKC000", "OKZ000", "fire/OKZ025", "fire/OKZ000"].iter().all(|zone| is_in(zone, &own)));
+        assert!(["OKC108", "TXC000", "OKZ026", "fire/OKZ026", ""].iter().all(|zone| !is_in(zone, &own)));
     }
 
     #[test]
@@ -152,7 +250,7 @@ mod tests {
     #[test]
     fn a_place_is_asked_about_once_until_that_fails() {
         let (ask, asked) = channel();
-        let mut finder = Finder { ask, asked: HashMap::new() };
+        let mut finder = Finder { ask, asked: HashMap::new(), found: HashMap::new() };
         let (at, start) = ("35.4676,-97.5164", Instant::now());
         finder.find(at.into(), start);
         finder.find(at.into(), start + RETRY * 9);
@@ -167,6 +265,24 @@ mod tests {
         assert_eq!(asked.try_iter().count(), 0, "it isn't covered, which seldom changes");
         finder.find(at.into(), start + RECHECK);
         assert_eq!(asked.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn zones_are_looked_up_again_each_day_and_sooner_when_one_is_lacking() {
+        let (ask, asked) = channel();
+        let mut finder = Finder { ask, asked: HashMap::new(), found: HashMap::new() };
+        let (at, start) = ("35.4676,-97.5164", Instant::now());
+        let zones = ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned);
+        finder.refresh(at.into(), start);
+        assert!(asked.try_iter().count() == 1 && finder.is_asking());
+        finder.heard(at, Some(&zones), start);
+        finder.refresh(at.into(), start + REFRESH / 2);
+        assert!(asked.try_iter().count() == 0 && !finder.is_asking());
+        finder.refresh(at.into(), start + REFRESH);
+        assert_eq!(asked.try_iter().count(), 1, "they may have been redrawn");
+        finder.heard(at, Some(&zones[..2]), start + REFRESH);
+        finder.refresh(at.into(), start + REFRESH + RETRY);
+        assert_eq!(asked.try_iter().count(), 1, "one was lacking");
     }
 
     #[test]

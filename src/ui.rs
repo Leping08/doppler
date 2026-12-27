@@ -359,7 +359,7 @@ fn labels(s: &State, side: Side) -> El {
     // However many marks there are, towns get their share.
     let marks = pins..taken.len();
     let most = marks.end + MOST;
-    let alerts: Vec<&Warning> = s.warnings.list.iter().filter(|w| !w.kind.is_watch() && in_sight(s, w)).collect();
+    let alerts: Vec<&Warning> = s.warnings.list.iter().filter(|w| w.kind.is_urgent() && in_sight(s, w)).collect();
     // Smaller towns earn a name as the map gets closer.
     let least = (2.6e6 / ((s.camera.zoom - 12.6) * 1.9).exp2()) as u32;
     for (i, place) in PLACES.iter().enumerate().take_while(|(_, p)| p.population >= least) {
@@ -654,7 +654,13 @@ mod tests {
                 scenes::watches(s);
                 crate::recovery::outage(s);
                 scenes::watches(s);
-                (s.radar.link, s.site) = (Link::Connecting, geo::site(id).unwrap());
+                // Every kind that stands out, and a windy day's others.
+                let mut all: Vec<_> = s.warnings.list.to_vec();
+                warnings::scene(s);
+                let gale = s.warnings.list.iter().find(|w| w.event == "Gale Warning").unwrap().clone();
+                all.extend((0..175).map(|i| crate::alerts::Warning { key: format!("KAKQ.GL.W.{i:04}"), ..gale.clone() }));
+                s.warnings.stage(all);
+                (s.radar.link, s.site, s.national) = (Link::Connecting, geo::site(id).unwrap(), false);
             });
             let [x, _, w, _] = bounds(&found, "warnings");
             if x + w > 920.0 {

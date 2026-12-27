@@ -234,11 +234,25 @@ fn rain(mm: f64, metric: bool) -> String {
     format!("{depth:.places$} {unit}")
 }
 
+/// How long something lasts, from when it starts if that's still ahead, such as "Until 9:15 PM".
+pub fn lasts(starts: Option<Timestamp>, ends: Timestamp, open_ended: bool, now: &Zoned) -> String {
+    let until = if open_ended { "until further notice".to_owned() } else { format!("until {}", clock(ends, now)) };
+    match starts {
+        Some(starts) => format!("From {} {until}", clock(starts, now)),
+        None => until.replacen('u', "U", 1),
+    }
+}
+
 /// A time of day on the clock that `now` is from, with the day unless it's today.
 pub fn clock(time: Timestamp, now: &Zoned) -> String {
     let time = time.to_zoned(now.time_zone().clone());
-    let today = time.date() == now.date();
-    time.strftime(if today { "%-I:%M %p" } else { "%a %-I:%M %p" }).to_string()
+    // A day's name would be ambiguous a week away.
+    time.strftime(match (time.duration_since(now).as_hours().abs(), time.date() == now.date()) {
+        (_, true) => "%-I:%M %p",
+        (..144, _) => "%a %-I:%M %p",
+        _ => "%b %-d, %-I:%M %p",
+    })
+    .to_string()
 }
 
 /// To the nearest one, and never "-0".

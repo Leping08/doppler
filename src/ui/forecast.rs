@@ -651,9 +651,11 @@ fn missing(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
 pub fn map_notes(s: &State) -> Vec<String> {
     let Some(ms) = s.forecast_ms().filter(|_| s.forecast.on) else { return Vec::new() };
     let then = when(ms, &Zoned::now());
-    let warned = s.warnings.list.iter().any(|w| in_sight(s, w)).then(|| match (s.warnings.link, s.warnings.heard_ms) {
-        (Link::Live, _) | (_, None) => format!("Outlined warnings are in effect now, not {then}"),
-        (_, Some(checked)) => format!("Outlined warnings are from {}, not {then}", clock(checked)),
+    let outlined: Vec<&Warning> = s.warnings.list.iter().filter(|w| s.is_on_map(w) && in_sight(s, w)).collect();
+    let old = outlined.iter().filter(|w| !s.warnings.is_live(w.kind)).filter_map(|w| s.warnings.heard(w.kind.source()).at_ms).min();
+    let warned = (!outlined.is_empty()).then(|| match old {
+        None => format!("Outlined warnings are as of now, not {then}"),
+        Some(checked) => format!("Outlined warnings are from {}, not {then}", clock(checked)),
     });
     let outside: Vec<String> = s.forecast.sides().iter().filter(|side| s.forecast_picture(**side).is_some_and(|picture| reaches_past(s, picture))).map(|side| format!("{}\u{2019}s", model_in(s, *side).name())).collect();
     let mut stripes = Vec::new();
@@ -741,7 +743,7 @@ fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
     s.camera = geo::Camera::around(geo::Point::from_lat_lon(39.5, -94.5), 900_000.0, s.size);
     s.put_radar_aside();
     s.show_example_forecast(model, run, leads, pictures);
-    (s.warnings.link, s.warnings.heard_ms) = (Link::Live, Some(now_ms()));
+    s.warnings.stage(Vec::new());
     s.pointer = Some([700.0, 390.0]);
 }
 
@@ -761,7 +763,8 @@ pub fn scene_warned(s: &mut State) {
     let camera = geo::Camera::around(s.site.at, 260_000.0, s.size);
     let warnings = s.warnings.list.clone();
     scene(s, Field::Radar);
-    (s.camera, s.warnings.list, s.list_open) = (camera, warnings, true);
+    s.warnings.stage(warnings.to_vec());
+    (s.camera, s.list_open) = (camera, true);
 }
 
 pub fn scene_late(s: &mut State) {

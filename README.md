@@ -26,6 +26,9 @@ Everything can be done with the mouse:
 - *Layers* turns on what's drawn over the map, with a tick beside what's on and the number of them on the button. *Tools* measures,
   and puts two maps side by side. *Go to* has your location, the whole country, your places and other radars. *Map* has the three
   maps and the settings.
+- The button at the top right counts the warnings and opens their list. Tornado, severe thunderstorm and flash flood warnings and
+  the two kinds of watch each have a colour of their own there, and the grey dot counts all the others. In the list your places come first, then
+  the urgent ones, then the others on land and at sea. Where there are more than three of a kind, click the line that counts them to see them.
 - The bar at the bottom goes with what the map shows. Over a forecast, the button at its lower left chooses what to show, and the one
   on the violet strip chooses the model and says which run it's from.
 - The card that button opens also changes the run. Click the run's name for a list of those before it, or the arrows beside it to
@@ -41,7 +44,8 @@ Keys do the same things, and the menu bar lists them:
 | Pinch, turn a mouse wheel, or hold ⌘ and scroll | Zoom, down to single streets and buildings |
 | G | Next map: dark, white, or satellite photos with roads and names on them |
 | Click a dot or the radar's name, or press ⌘K | Change radar |
-| Click a warning | Read it, see the storm's path, and when it comes near your places |
+| Click a warning | Read it, see the storm's path, and when it comes near your places. Click again to close it |
+| Choose *Winter, wind and other warnings* in *Layers* | Take every warning but the tornado, severe thunderstorm and flash flood ones off the map, or put them back. They stay in the list, and still notify you |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
@@ -265,15 +269,27 @@ left.
   is straight up. Both are off until you turn them on in the layers menu. While a past scan is on show, the sun is
   where it was then. `ui/sun.rs` draws the card and the ring.
 - `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
-  flood warnings, and tornado and severe thunderstorm watches.
+  flood warnings, and tornado and severe thunderstorm watches. A second request, each minute, gets every other
+  warning the Weather Service has, on land and at sea, which can be hundreds. The first never waits for it, and if either
+  fails the app says what's missing rather than that there are no warnings. Other watches, advisories and statements aren't shown.
+- `kinds.rs` lists the kinds of warning, how pressing each is, and which share a colour. A few times a day `alerts.rs` checks them
+  against the Weather Service's own list, and asks for any warning that has been added since.
+- `areas.rs` holds the outlines of the Weather Service's counties, forecast zones and fire weather zones, since most of these
+  warnings name zones rather than draw a shape. It joins the zones of a warning so that no border shows inside it. A zone
+  redrawn since the file was made is still listed and matched to your places, and the list says the map can't show it.
+- `gpu/others.rs` draws those warnings as thin outlines, with a faint tint under the radar where one is in force now. One
+  that's still to start has only a fainter outline. Tropical warnings are left to the hurricane tracks while those mark the coast.
 - `track.rs` projects a warned storm in a straight line from where the Weather Service last located
   it, until the warning ends. Arrival times are estimates: storms turn, speed up and slow down.
 - `places.rs` keeps your saved places, and `ui/places.rs` draws their pins and panel.
-- `zones.rs` looks up the county and forecast zone of each of your places, since watches name zones
-  rather than draw a shape. This sends the place's coordinates to the Weather Service. While the sun's
+- `zones.rs` looks up the county, forecast zone and fire weather zone of each of your places, since most warnings name one of
+  those rather than draw a shape, and looks again each day in case they're redrawn. Until it has all three, the
+  place says it can't be checked. This sends the place's coordinates to the Weather Service. While the sun's
   card or ring is on, it looks up time zones too: for the place shown, or for the middle of the view to about a kilometre.
 - `notify.rs` posts a notification when a warning or watch covers a saved place, and again only if it
-  gets worse or reaches another one. Watches come without a sound.
+  gets worse or reaches another one. Those that need acting on within minutes or threaten lives make a sound. Watches, and slow
+  warnings such as winter storms, floods and gales, don't, and several slow ones at once come as a single notification. What it has told
+  you is kept in `told.json`, so a warning that lasts for days isn't told again each time you open Doppler.
 - `panel.rs` decides what the warnings list and its button say.
 - `recovery.rs` notices sleep, a lost network and a hidden window, and has the feeds catch up. After a
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once

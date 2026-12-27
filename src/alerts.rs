@@ -1,69 +1,51 @@
-//! Active National Weather Service tornado, severe thunderstorm and flash flood warnings, and tornado
-//! and severe thunderstorm watches.
+//! Every National Weather Service warning in force, and tornado and severe thunderstorm watches.
+//!
+//! They come from two requests: a short one for tornadoes, severe thunderstorms and flash floods every 20 seconds, and
+//! a long one for every other warning each minute, which the first never waits for. Finding none is an all-clear only
+//! while both are answered.
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use crate::geo::{self, Camera, Point};
-use crate::net::Result;
+use crate::areas::Area;
+use crate::geo::{self, Camera, Point, RANGE_M};
+use crate::kinds;
+use crate::net::{Client, Result};
 use crate::places::Place;
 use crate::recovery::{Connection, Woke, now_ms};
 use crate::track::Track;
-use crate::{Link, State, panel, ui};
+use crate::{Link, State, panel, ui, zones};
 
-const POLL: Duration = Duration::from_secs(20);
-/// A request gives up after 20 seconds and the next follows 20 later, so slow answers can be 60 apart.
-const OVERDUE_MS: i64 = 70_000;
+pub use crate::kinds::{Kind, Source};
 
-/// Most urgent first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Kind {
-    Tornado,
-    Severe,
-    FlashFlood,
-    TornadoWatch,
-    SevereWatch,
-}
+const SERVICE: &str = "https://api.weather.gov/alerts";
 
-impl Kind {
-    const EVENTS: [(&str, Kind); 5] = [
-        ("Tornado Warning", Kind::Tornado),
-        ("Severe Thunderstorm Warning", Kind::Severe),
-        ("Flash Flood Warning", Kind::FlashFlood),
-        ("Tornado Watch", Kind::TornadoWatch),
-        ("Severe Thunderstorm Watch", Kind::SevereWatch),
-    ];
-
-    fn of(event: &str) -> Option<Self> {
-        Self::EVENTS.iter().find(|e| e.0 == event).map(|e| e.1)
+impl Source {
+    fn poll(self) -> Duration {
+        Duration::from_secs(match self {
+            Source::Storms => 20,
+            Source::Others => 60,
+        })
     }
 
-    /// Its name mid-sentence, such as "tornado watch".
-    pub fn name(self) -> String {
-        Self::EVENTS.iter().find(|e| e.1 == self).map_or_else(String::new, |e| e.0.to_lowercase())
-    }
-
-    /// Conditions are right for it over a wide area, rather than it happening or about to.
-    pub fn is_watch(self) -> bool {
-        matches!(self, Kind::TornadoWatch | Kind::SevereWatch)
-    }
-
-    /// sRGB, 0..=255. The service's own yellow for tornado watches and dark red for flash floods are
-    /// lost beside the other warnings and the echoes, so those two differ.
-    pub fn color(self) -> [u8; 3] {
+    /// How old a list may get. A request for the storms gives up after 20 seconds and the next follows 20 later, so slow
+    /// answers can be 60 apart. One for the others can take a minute, so they can be three.
+    fn overdue_ms(self) -> i64 {
         match self {
-            Kind::Tornado => [255, 69, 84],
-            Kind::Severe => [255, 196, 66],
-            Kind::FlashFlood => [84, 224, 92],
-            Kind::TornadoWatch => [168, 120, 255],
-            Kind::SevereWatch => [226, 116, 156],
+            Source::Storms => 70_000,
+            Source::Others => 200_000,
         }
+    }
+
+    /// Whether what was asked for then is too old to go by.
+    fn is_overdue(self, asked_ms: i64, now_ms: i64) -> bool {
+        (now_ms - asked_ms).abs() > self.overdue_ms()
     }
 }
 
@@ -75,7 +57,11 @@ pub struct Warning {
     pub event: String,
     pub areas: String,
     pub office: String,
+    /// When it comes into force, which may be a day ahead for the slow ones.
+    pub starts: Option<Timestamp>,
     pub expires: Timestamp,
+    /// No end has been set, and `expires` is only when the office will have said more: rivers can flood for weeks.
+    pub open_ended: bool,
     /// Hazard details worth reading first, such as "60 mph wind".
     pub tags: Vec<String>,
     /// The storm's motion in metres per second toward the east and north.
@@ -83,19 +69,25 @@ pub struct Warning {
     /// Where the storm was seen and is heading, when the office says.
     pub track: Option<Track>,
     pub body: String,
-    /// Empty for most watches, which name `zones` instead.
+    /// Empty for those that name `zones` instead, as watches and most of the slow warnings do.
     pub rings: Vec<Vec<Point>>,
-    /// The counties, or the forecast zones over water, it's in force for, such as `OKC109`.
+    /// The counties, forecast zones and fire weather zones it's in force for, such as `OKC109`, `OKZ025` and
+    /// `fire/OKZ025`.
     pub zones: Vec<String>,
+    /// The ground under it, for the warnings that are drawn from their zones.
+    pub area: Arc<Area>,
+    /// Its parts, if an office has more to say than one time and one text for all of it.
+    pub parts: Vec<Warning>,
 }
 
 impl Warning {
     /// The corners of the box around its shape, if it has one.
     pub fn bounds(&self) -> Option<(Point, Point)> {
-        self.rings.iter().flatten().fold(None, |found, p| {
+        let own = self.rings.iter().flatten().fold(None, |found, p| {
             let (lo, hi) = found.unwrap_or((*p, *p));
             Some((Point { x: lo.x.min(p.x), y: lo.y.min(p.y) }, Point { x: hi.x.max(p.x), y: hi.y.max(p.y) }))
-        })
+        });
+        self.area.bounds.or(own)
     }
 
     pub fn center(&self) -> Option<Point> {
@@ -118,7 +110,12 @@ impl Warning {
         self.number().map_or_else(|| self.event.clone(), |n| format!("{} {n}", self.event))
     }
 
+    /// Whether a point is in its shape, or on the ground its zones cover.
     pub fn contains(&self, p: Point) -> bool {
+        self.is_inside(p) || self.rings.is_empty() && self.area.contains(p)
+    }
+
+    fn is_inside(&self, p: Point) -> bool {
         self.rings.iter().any(|ring| {
             let mut inside = false;
             for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
@@ -133,12 +130,39 @@ impl Warning {
     /// The alert is in force at a saved place. Its shape decides, since a county is far bigger than
     /// the part of it warned; one without a shape goes by zones, once the place's are known.
     pub fn covers(&self, place: &Place) -> bool {
-        if self.rings.is_empty() { self.zones.iter().any(|z| place.zones.contains(z)) } else { self.contains(place.at()) }
+        match self.parts.as_slice() {
+            [] if self.rings.is_empty() => self.zones.iter().any(|z| zones::is_in(z, &place.zones)),
+            [] => self.is_inside(place.at()),
+            parts => parts.iter().any(|p| p.covers(place)),
+        }
     }
 
-    /// Whether it covers a place can't be told until the place's zones have been looked up.
+    /// Whether it covers a place can't be told until all the place's zones have been looked up.
     pub fn may_cover(&self, place: &Place) -> bool {
-        self.rings.is_empty() && place.zones.is_empty() && !place.outside
+        self.names_zones() && !place.is_checked() && !place.outside && !self.covers(place)
+    }
+
+    /// Some of it has no shape of its own.
+    pub fn names_zones(&self) -> bool {
+        self.parts().iter().any(|p| p.rings.is_empty())
+    }
+
+    /// Its parts, or itself if it's all one.
+    pub fn parts(&self) -> &[Warning] {
+        if self.parts.is_empty() { std::slice::from_ref(self) } else { &self.parts }
+    }
+
+    /// The part that these places are in, which has its own times, or all of it if they're in several.
+    pub fn at(&self, places: &[&Place]) -> &Warning {
+        let covering = |part: &&Warning| places.iter().all(|place| part.covers(place));
+        self.parts.iter().find(covering).filter(|_| !places.is_empty()).unwrap_or(self)
+    }
+
+    /// When it comes into force, if that's still ahead.
+    pub fn still_to_start(&self, now: Timestamp) -> Option<Timestamp> {
+        // A clock that's a little slow shouldn't make it seem to be.
+        const SLACK: Duration = Duration::from_secs(120);
+        self.starts.filter(|starts| *starts > now + SLACK)
     }
 }
 
@@ -156,40 +180,98 @@ pub fn whole(key: &str) -> &str {
 
 /// Polls for warnings, publishing each new list with when it was asked for, in Unix milliseconds;
 /// `None` when the service can't be reached. Send to have it poll at once. Nothing pauses it.
-pub fn start(publish: impl Fn(i64, Option<List>) + Send + 'static) -> Sender<()> {
-    let events: Vec<String> = Kind::EVENTS.iter().map(|e| e.0.replace(' ', "%20")).collect();
-    let url = format!("https://api.weather.gov/alerts/active?status=actual&event={}", events.join(","));
+pub fn start(source: Source, publish: impl Fn(i64, Option<List>) + Send + 'static) -> Sender<()> {
     let (tx, asks) = mpsc::channel();
     // Held by the thread too, so that it polls on whatever becomes of the other end.
     let held = tx.clone();
     let poll = move || {
         let _held = held;
-        let mut connection = Connection::new();
+        let mut connection = match source {
+            Source::Storms => Connection::new(),
+            // It lets the storms and the radar go first.
+            Source::Others => Connection::patient_unnamed(),
+        };
+        let mut names = Names::default();
         loop {
             let asked_ms = now_ms();
-            let answer = connection.client.text(&url);
-            let (list, pause) = hear(answer, &mut connection);
+            let answer = ask(&connection.client, source, &names.added);
+            let (list, pause) = hear(answer, &mut connection, source);
+            let heard = list.is_some();
             publish(asked_ms, list);
+            if source == Source::Others && heard && names.learn(&connection.client, Instant::now()) {
+                continue;
+            }
             if connection.wait(&asks, pause) != Woke::Due {
                 asks.try_iter().for_each(drop);
                 connection.reconnect();
             }
         }
     };
-    std::thread::Builder::new().name("warning-feed".into()).spawn(poll).expect("spawn the warning thread");
+    let name = match source {
+        Source::Storms => "warning-feed",
+        Source::Others => "other-warning-feed",
+    };
+    std::thread::Builder::new().name(name.into()).spawn(poll).expect("spawn the warning thread");
     tx
 }
 
+fn ask(client: &Client, source: Source, added: &[String]) -> Result<String> {
+    let url = address(source, added);
+    match source {
+        Source::Storms => client.text(&url),
+        // On a slow connection it may take a minute.
+        Source::Others => Ok(String::from_utf8(client.bytes_while(&url, || true)?.unwrap_or_default())?),
+    }
+}
+
+fn address(source: Source, added: &[String]) -> String {
+    let encoded = |name: &str| name.bytes().map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let events: Vec<String> = kinds::events(source, added).into_iter().map(encoded).collect();
+    format!("{SERVICE}/active?status=actual&event={}", events.join(","))
+}
+
+/// The warnings the service has added since this was written. It ignores a name it doesn't use rather than refusing the
+/// request, so one it renamed would go missing without a word.
+#[derive(Default)]
+struct Names {
+    added: Vec<String>,
+    /// When to look again.
+    due: Option<Instant>,
+}
+
+impl Names {
+    /// Looks at the service's own list of names now and then. Says whether there's more to ask for.
+    fn learn(&mut self, client: &Client, now: Instant) -> bool {
+        const OFTEN: Duration = Duration::from_secs(6 * 3600);
+        const RETRY: Duration = Duration::from_secs(10 * 60);
+        if self.due.is_some_and(|due| now < due) {
+            return false;
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Types {
+            event_types: Vec<String>,
+        }
+        let names = client.text(&format!("{SERVICE}/types")).and_then(|json| Ok(serde_json::from_str::<Types>(&json)?.event_types));
+        self.due = Some(now + if names.is_ok() { OFTEN } else { RETRY });
+        let Ok(names) = names else { return false };
+        let added = kinds::unknown(names);
+        let more = added != self.added && !added.is_empty();
+        self.added = added;
+        more
+    }
+}
+
 /// The list in an answer, or `None` when there is none to go by, and how long to wait before the next try.
-fn hear(answer: Result<String>, connection: &mut Connection) -> (Option<List>, Duration) {
+fn hear(answer: Result<String>, connection: &mut Connection, source: Source) -> (Option<List>, Duration) {
     match answer.and_then(|json| read(&json)) {
         Ok(list) => {
             connection.worked();
-            (Some(list), POLL)
+            (Some(list), source.poll())
         }
         Err(error) => {
             eprintln!("warnings: {error}");
-            (None, connection.failed().min(POLL))
+            (None, connection.failed().min(source.poll()))
         }
     }
 }
@@ -197,6 +279,9 @@ fn hear(answer: Result<String>, connection: &mut Connection) -> (Option<List>, D
 #[derive(Deserialize)]
 struct Collection {
     features: Vec<Value>,
+    /// Says where the rest is, if this isn't all of it.
+    #[serde(default)]
+    pagination: Value,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +310,13 @@ struct Properties {
     #[serde(default, deserialize_with = "lenient")]
     area_desc: String,
     event: String,
+    /// "Actual", unless it's a test.
+    status: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    urgency: String,
     sender_name: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    onset: Option<Timestamp>,
     expires: Timestamp,
     ends: Option<Timestamp>,
     description: Option<String>,
@@ -234,10 +325,19 @@ struct Properties {
     /// Links ending in each zone's code.
     #[serde(default, deserialize_with = "lenient")]
     affected_zones: Vec<String>,
+    /// Every earlier message about the same thing.
+    #[serde(default, deserialize_with = "lenient")]
+    references: Vec<Reference>,
     #[serde(default, deserialize_with = "lenient")]
     geocode: Geocode,
     #[serde(default, deserialize_with = "lenient")]
     parameters: Parameters,
+}
+
+#[derive(Deserialize)]
+struct Reference {
+    identifier: String,
+    sent: Timestamp,
 }
 
 #[derive(Default, Deserialize)]
@@ -258,55 +358,142 @@ struct Parameters {
     thunderstorm_damage_threat: Vec<String>,
     flash_flood_damage_threat: Vec<String>,
     flash_flood_detection: Vec<String>,
+    snow_squall_impact: Vec<String>,
+    waterspout_detection: Vec<String>,
     #[serde(rename = "VTEC")]
     vtec: Vec<String>,
 }
 
-/// The alerts in force, most urgent first.
-#[derive(Debug)]
+/// The alerts in force, the most pressing first.
+#[derive(Debug, Default)]
 pub struct List {
     pub warnings: Vec<Warning>,
     /// Some alerts couldn't be read, so finding none somewhere is not an all-clear.
     pub incomplete: bool,
+    pub drawn: Vec<Drawn>,
+}
+
+/// Everywhere one kind of warning is in force, or is to be, joined so that no border shows inside it.
+#[derive(Debug, PartialEq)]
+pub struct Drawn {
+    pub event: String,
+    pub kind: Kind,
+    /// It has yet to start.
+    pub ahead: bool,
+    pub area: Area,
+}
+
+/// How the answers to one of the two requests are coming.
+#[derive(Default)]
+pub struct Heard {
+    pub link: Link,
+    /// Some of the alerts in the last list couldn't be read.
+    pub incomplete: bool,
+    /// When the last list was asked for, in Unix milliseconds.
+    pub at_ms: Option<i64>,
+    /// Has the feed ask again.
+    pub feed: Option<Sender<()>>,
 }
 
 /// The alerts as they were last heard, and how far they can be trusted.
 #[derive(Default)]
 pub struct Warnings {
     pub list: Arc<Vec<Warning>>,
-    pub link: Link,
-    /// Some of the alerts in the last list couldn't be read.
-    pub incomplete: bool,
-    /// When the last list was asked for, in Unix milliseconds.
-    pub heard_ms: Option<i64>,
-    /// Has the feed ask again.
-    pub feed: Option<Sender<()>>,
+    /// The other warnings, as they're drawn.
+    pub drawn: Arc<Vec<Drawn>>,
+    pub storms: Heard,
+    pub others: Heard,
 }
 
 impl Warnings {
     /// Takes the answer to what was asked at `asked_ms`. The last list stays while a new one can't be had.
-    pub fn hear(&mut self, asked_ms: i64, answer: Option<List>) {
-        let Some(List { warnings, incomplete }) = answer else {
-            self.link = Link::Offline;
+    pub fn hear(&mut self, source: Source, asked_ms: i64, answer: Option<List>) {
+        let heard = self.heard_mut(source);
+        let Some(List { warnings, incomplete, drawn }) = answer else {
+            heard.link = Link::Offline;
             return;
         };
-        (self.link, self.incomplete, self.heard_ms) = (Link::Live, incomplete, Some(asked_ms));
-        if warnings != *self.list {
-            self.list = Arc::new(warnings);
+        (heard.link, heard.incomplete, heard.at_ms) = (Link::Live, incomplete, Some(asked_ms));
+        // A list keeps to what it was asked for, so that neither can lose or repeat what the other holds.
+        let (warnings, kept) = (warnings.into_iter().filter(|w| w.kind.source() == source).collect::<Vec<_>>(), self.list.iter().filter(|w| w.kind.source() != source));
+        if !self.list.iter().filter(|w| w.kind.source() == source).eq(&warnings) {
+            let mut list: Vec<Warning> = kept.cloned().chain(warnings).collect();
+            sort(&mut list);
+            self.list = Arc::new(list);
+        }
+        if source == Source::Others && drawn != *self.drawn {
+            self.drawn = Arc::new(drawn);
         }
     }
 
-    /// Stops calling them live once they're overdue, whatever has become of their feed.
+    pub fn heard(&self, source: Source) -> &Heard {
+        match source {
+            Source::Storms => &self.storms,
+            Source::Others => &self.others,
+        }
+    }
+
+    fn heard_mut(&mut self, source: Source) -> &mut Heard {
+        match source {
+            Source::Storms => &mut self.storms,
+            Source::Others => &mut self.others,
+        }
+    }
+
+    /// Whether the list as a whole is up to date. While only the others can't be had it is, but not complete.
+    pub fn link(&self) -> Link {
+        match (self.storms.link, self.others.link) {
+            (Link::Live, Link::Offline) => Link::Live,
+            (Link::Live, others) => others,
+            (storms, _) => storms,
+        }
+    }
+
+    /// Something in force may be missing from a list that's otherwise up to date.
+    pub fn is_incomplete(&self) -> bool {
+        self.storms.incomplete || self.others.incomplete || self.others.link == Link::Offline
+    }
+
+    /// Finding no warning is an all-clear.
+    pub fn is_whole(&self) -> bool {
+        self.link() == Link::Live && !self.is_incomplete()
+    }
+
+    /// Alerts of this kind are up to date.
+    pub fn is_live(&self, kind: Kind) -> bool {
+        self.heard(kind.source()).link == Link::Live
+    }
+
+    /// Neither list, or only one, has come since launch.
+    pub fn is_loading(&self) -> bool {
+        self.link() == Link::Connecting && [&self.storms, &self.others].iter().any(|h| h.link != Link::Live && h.at_ms.is_none())
+    }
+
+    pub fn links(&mut self) -> [&mut Link; 2] {
+        [&mut self.storms.link, &mut self.others.link]
+    }
+
+    /// Stops calling them live once they're overdue, whatever has become of their feeds.
     pub fn doubt(&mut self, now_ms: i64) {
-        if self.link == Link::Live && self.heard_ms.is_some_and(|at| is_overdue(at, now_ms)) {
-            self.link = Link::Offline;
+        for source in [Source::Storms, Source::Others] {
+            let heard = self.heard_mut(source);
+            if heard.link == Link::Live && heard.at_ms.is_some_and(|at| source.is_overdue(at, now_ms)) {
+                heard.link = Link::Offline;
+            }
         }
     }
 
     pub fn ask_again(&self) {
-        if let Some(feed) = &self.feed {
+        for feed in [&self.storms.feed, &self.others.feed].into_iter().flatten() {
             feed.send(()).ok();
         }
+    }
+
+    /// A list of a scene's or a test's own, as if it had just come.
+    pub fn stage(&mut self, mut list: Vec<Warning>) {
+        sort(&mut list);
+        (self.drawn, self.list) = (Arc::new(drawn(&list, Timestamp::now())), Arc::new(list));
+        self.links().into_iter().for_each(|link| *link = Link::Live);
     }
 }
 
@@ -325,8 +512,11 @@ impl State {
         let Some(((min, max), center)) = shape else { return };
         let radius = ((max.x - min.x).max(max.y - min.y) / center.per_metre()).max(70_000.0);
         // Watch it from a radar that sees it well.
-        if geo::distance_bearing(self.site.at, center).0 > self.site.reach_m().min(150_000.0) {
-            self.follow(geo::nearest_site(center));
+        let away = |site: &geo::Site| geo::distance_bearing(site.at, center).0;
+        let nearest = geo::nearest_site(center);
+        // Far out at sea there is none, and the one on show may as well stay.
+        if away(self.site) > self.site.reach_m().min(150_000.0) && away(nearest) < RANGE_M {
+            self.follow(nearest);
         }
         let mut to = Camera::around(center, radius, self.size);
         // Centre it in the part of the map the list leaves clear. Halves make room for the list.
@@ -345,13 +535,47 @@ impl State {
         }
     }
 
+    /// Shows or hides the warnings of one kind, when there are too many to list at once, closing any that's open.
+    pub fn show_group(&mut self, event: &str, open: bool) {
+        self.open_groups.retain(|e| e != event);
+        if open {
+            self.open_groups.push(event.to_owned());
+        } else if self.selected_warning().is_some_and(|w| w.event == event) {
+            self.selected = None;
+        }
+    }
+
+    /// Whether the map draws an alert. Watches are only listed.
+    pub fn is_on_map(&self, warning: &Warning) -> bool {
+        match warning.kind {
+            kind if kind.is_other() => self.are_others_on_map(&warning.event),
+            _ => !warning.rings.is_empty(),
+        }
+    }
+
+    /// Whether the map draws the other warnings with this name.
+    pub fn are_others_on_map(&self, event: &str) -> bool {
+        self.layers.warnings && !self.is_drawn_as_coast(event)
+    }
+
+    /// Hurricane tracks come with the coasts under tropical warnings, in the Hurricane Center's colours. The same coast in
+    /// two colours would say two things.
+    pub fn is_drawn_as_coast(&self, event: &str) -> bool {
+        matches!(event, "Hurricane Warning" | "Typhoon Warning" | "Tropical Storm Warning") && self.shown_hurricanes().iter().any(|h| h.marks_warned_coasts())
+    }
+
+    /// The other warning whose details are open, whose outline shows even while the rest are off the map.
+    pub fn chosen_other(&self) -> Option<&Warning> {
+        self.selected_warning().filter(|w| w.kind.is_other() && !self.is_drawn_as_coast(&w.event))
+    }
+
     /// Takes the alerts asked for at `asked_ms`, or that they couldn't be had. An answer that sat through a
     /// sleep is dropped: it's old, and the feed asks again on waking.
-    pub fn hear_alerts(&mut self, asked_ms: i64, answer: Option<List>) {
-        if is_overdue(asked_ms, now_ms()) {
+    pub fn hear_alerts(&mut self, source: Source, asked_ms: i64, answer: Option<List>) {
+        if source.is_overdue(asked_ms, now_ms()) {
             return;
         }
-        self.warnings.hear(asked_ms, answer);
+        self.warnings.hear(source, asked_ms, answer);
         if self.selected_warning().is_none() {
             self.selected = None;
         }
@@ -364,15 +588,18 @@ impl State {
         self.count_hidden(now_ms());
     }
 
-    /// Takes a list that was asked for just now, with nothing missing.
+    /// Takes a list of every kind that was asked for just now, with nothing missing.
     pub fn hear_warnings(&mut self, warnings: Option<Vec<Warning>>) {
-        self.hear_alerts(now_ms(), warnings.map(|warnings| List { warnings, incomplete: false }));
+        for source in [Source::Storms, Source::Others] {
+            let list = warnings.as_ref().map(|all| List { warnings: all.clone(), drawn: drawn(all, Timestamp::now()), incomplete: false });
+            self.hear_alerts(source, now_ms(), list);
+        }
     }
 }
 
-/// Whether what was asked for then is too old to go by.
-fn is_overdue(asked_ms: i64, now_ms: i64) -> bool {
-    (now_ms - asked_ms).abs() > OVERDUE_MS
+/// The most pressing first, and of each kind the first to end.
+fn sort(warnings: &mut [Warning]) {
+    warnings.sort_by_cached_key(|w| (kinds::rank(&w.event, w.kind), w.expires, w.key.clone()));
 }
 
 /// Reads the service's GeoJSON.
@@ -394,9 +621,33 @@ pub fn read(json: &str) -> Result<List> {
         eprintln!("warnings: skipped one: {error}");
         incomplete = true;
     }
-    let mut warnings = join_parts(warnings);
-    warnings.sort_by(|a, b| (a.kind, a.expires, &a.key).cmp(&(b.kind, b.expires, &b.key)));
-    Ok(List { warnings, incomplete })
+    let (others, storms): (Vec<_>, Vec<_>) = warnings.into_iter().partition(|w| w.kind.is_other());
+    let mut warnings = join_parts(storms);
+    warnings.extend(join_segments(others));
+    sort(&mut warnings);
+    Ok(List { drawn: drawn(&warnings, Timestamp::now()), warnings, incomplete: incomplete || collection.pagination.get("next").is_some_and(|next| !next.is_null()) })
+}
+
+/// The other warnings as they're drawn, the most pressing first.
+fn drawn(warnings: &[Warning], now: Timestamp) -> Vec<Drawn> {
+    let is_ahead = |w: &Warning| w.still_to_start(now).is_some();
+    let parts: Vec<&Warning> = warnings.iter().filter(|w| w.kind.is_other()).flat_map(Warning::parts).collect();
+    let mut drawn: Vec<Drawn> = Vec::new();
+    for w in &parts {
+        if drawn.iter().all(|d| (d.event.as_str(), d.ahead) != (w.event.as_str(), is_ahead(w))) {
+            let same = parts.iter().filter(|o| (&o.event, is_ahead(o)) == (&w.event, is_ahead(w))).copied();
+            drawn.push(Drawn { event: w.event.clone(), kind: w.kind, ahead: is_ahead(w), area: ground(same) });
+        }
+    }
+    drawn
+}
+
+/// The ground under some parts of warnings: the shapes of those that have one, and the zones that the rest name.
+fn ground<'a>(parts: impl Iterator<Item = &'a Warning>) -> Area {
+    let parts: Vec<&Warning> = parts.collect();
+    let mut area = Area::of(parts.iter().filter(|p| p.rings.is_empty()).flat_map(|p| p.zones.iter().map(String::as_str)));
+    parts.iter().flat_map(|p| &p.rings).for_each(|ring| area.include(ring));
+    area
 }
 
 /// The alerts that can be read.
@@ -433,26 +684,77 @@ fn join_parts(mut warnings: Vec<Warning>) -> Vec<Warning> {
     joined
 }
 
+/// An office sends a warning as several alerts under one key when its parts start or end at different times, or when it
+/// has different things to say about them. Joins them, so that it's listed, counted and told of once.
+fn join_segments(mut segments: Vec<Warning>) -> Vec<Warning> {
+    segments.sort_by(|a, b| (&a.key, a.starts, a.expires, &a.zones).cmp(&(&b.key, b.starts, b.expires, &b.zones)));
+    let whole = |segments: &[Warning]| {
+        let mut parts: Vec<Warning> = Vec::new();
+        for segment in segments {
+            let same = |p: &&mut Warning| (p.starts, p.expires, &p.body) == (segment.starts, segment.expires, &segment.body);
+            match parts.iter_mut().find(same) {
+                Some(part) => part.absorb(segment),
+                None => parts.push(segment.clone()),
+            }
+        }
+        let mut whole = parts[0].clone();
+        parts[1..].iter().for_each(|part| whole.absorb(part));
+        whole.parts = if parts.len() > 1 { parts } else { Vec::new() };
+        whole.area = Arc::new(ground(whole.parts().iter()));
+        whole
+    };
+    segments.chunk_by(|a, b| a.key == b.key).map(whole).collect()
+}
+
+impl Warning {
+    /// Adds another part of the same warning. It's in force from the first of them to the last.
+    fn absorb(&mut self, part: &Warning) {
+        let add = |all: &mut String, more: &str| if !all.split("; ").any(|one| one == more) {
+            *all = [all.as_str(), more].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
+        };
+        add(&mut self.areas, &part.areas);
+        add(&mut self.office, &part.office);
+        self.zones.extend_from_slice(&part.zones);
+        self.rings.extend_from_slice(&part.rings);
+        self.tags.extend(part.tags.iter().filter(|tag| !self.tags.contains(tag)).cloned().collect::<Vec<_>>());
+        (self.starts, self.expires) = (self.starts.min(part.starts), self.expires.max(part.expires));
+        self.open_ended |= part.open_ended;
+    }
+}
+
 fn warning(feature: Feature) -> Option<Warning> {
     let p = feature.properties;
-    let kind = Kind::of(&p.event)?;
+    let kind = Kind::of(&p.event, &p.urgency)?;
     let vtec = &p.parameters.vtec;
+    if p.status.as_ref().is_some_and(|status| status != "Actual") || (!vtec.is_empty() && vtec.iter().all(|v| v.trim_start_matches('/').starts_with("T."))) {
+        return None;
+    }
     // Word that an alert has ended is itself sent as an alert, and outlasts it.
     if p.message_type.as_deref() == Some("Cancel") || (!vtec.is_empty() && vtec.iter().all(|v| is_over(v))) {
         return None;
     }
-    let mut zones: Vec<String> = p.affected_zones.iter().filter_map(|z| Some(z.rsplit('/').next()?.to_owned())).chain(p.geocode.ugc).collect();
+    let mut zones: Vec<String> = p.affected_zones.iter().filter_map(|link| zones::linked(link)).collect();
+    // The codes alone don't say which map they're on, so a fire weather zone's would name other ground.
+    let bare = p.geocode.ugc.into_iter().filter(|code| !zones.iter().any(|z| z.ends_with(code.as_str())));
+    let prefix = if p.event == "Red Flag Warning" { zones::FIRE } else { "" };
+    let bare: Vec<String> = bare.map(|code| format!("{prefix}{code}")).collect();
+    zones.extend(bare);
     zones.sort();
     zones.dedup();
     let moving = p.parameters.event_motion_description.first();
     let motion = moving.and_then(|m| motion(m));
+    // One alert can both end an old event and start another.
+    let current = vtec.iter().find(|v| !is_over(v));
+    // Those without an event's number go by the first message about it.
+    let first = p.references.into_iter().min_by_key(|r| r.sent).map_or(p.id, |r| r.identifier);
     let mut warning = Warning {
-        // One alert can both end an old event and start another.
-        key: vtec.iter().find(|v| !is_over(v)).and_then(|v| event_key(v)).unwrap_or(p.id),
+        key: current.and_then(|v| event_key(v)).unwrap_or(first),
         kind,
         areas: p.area_desc,
         office: p.sender_name.unwrap_or_default(),
+        starts: p.onset.filter(|_| kind.is_other()),
         expires: p.ends.unwrap_or(p.expires),
+        open_ended: p.ends.is_none() && current.is_some_and(|v| v.trim_end_matches('/').ends_with("-000000T0000Z")),
         tags: tags(&p.parameters),
         motion,
         track: moving.zip(motion).and_then(|(m, motion)| Track::parse(m, motion)),
@@ -460,6 +762,8 @@ fn warning(feature: Feature) -> Option<Warning> {
         body: [p.description, p.instruction].into_iter().flatten().map(|t| unwrap_lines(&t)).collect::<Vec<_>>().join("\n\n"),
         rings: feature.geometry.map_or_else(Vec::new, rings),
         zones,
+        area: Arc::default(),
+        parts: Vec::new(),
     };
     let center = warning.center();
     warning.track = warning.track.filter(|t| center.is_some_and(|c| t.fits(c, warning.expires)));
@@ -498,24 +802,28 @@ fn motion(text: &str) -> Option<[f32; 2]> {
 }
 
 /// The office, phenomenon, significance and number from a VTEC line, such as `KPAH.TO.W.0108`:
-/// the part that stays put across updates.
+/// the part that stays put across updates. A tropical warning's number is the Hurricane Center's, and every office on the
+/// coast repeats it, so it goes without the office.
 fn event_key(vtec: &str) -> Option<String> {
     let fields: Vec<&str> = vtec.trim_matches('/').split('.').collect();
-    (fields.len() >= 7).then(|| fields[2..6].join("."))
+    let shared = matches!(fields.get(3), Some(&("HU" | "TR" | "TY" | "SS"))) && fields.get(5).is_some_and(|number| *number >= "1000");
+    (fields.len() >= 7).then(|| fields[if shared { 3..6 } else { 2..6 }].join("."))
 }
 
 fn tags(p: &Parameters) -> Vec<String> {
     let first = |values: &[String]| values.first().map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty());
     let number = |text: &str| text.trim_start_matches(|c: char| !c.is_ascii_digit() && c != '.').split_whitespace().next()?.parse::<f32>().ok().filter(|n| *n > 0.0);
     let mut out = Vec::new();
-    for threat in [&p.tornado_damage_threat, &p.thunderstorm_damage_threat, &p.flash_flood_damage_threat] {
+    for threat in [&p.tornado_damage_threat, &p.thunderstorm_damage_threat, &p.flash_flood_damage_threat, &p.snow_squall_impact] {
         out.extend(first(threat).map(|t| format!("{} threat", capitalize(&t))));
     }
-    if let Some(tornado) = first(&p.tornado_detection) {
-        out.push(if tornado == "possible" { "Tornado possible".into() } else { format!("Tornado: {tornado}") });
+    for (what, how) in [("Tornado", &p.tornado_detection), ("Waterspout", &p.waterspout_detection)] {
+        out.extend(first(how).map(|how| if how == "possible" { format!("{what} possible") } else { format!("{what}: {how}") }));
     }
     out.extend(first(&p.flash_flood_detection).map(|source| format!("Flooding: {source}")));
-    out.extend(first(&p.max_wind_gust).and_then(|w| number(&w)).map(|n| format!("{n:.0} mph wind")));
+    // Warnings at sea give knots.
+    let gust = first(&p.max_wind_gust).and_then(|w| Some((number(&w)?, if w.contains("kn") || w.contains("kt") { "kt" } else { "mph" })));
+    out.extend(gust.map(|(n, unit)| format!("{n:.0} {unit} wind")));
     out.extend(first(&p.max_hail_size).and_then(|h| number(&h)).map(|n| format!("{n}\u{2033} hail")));
     out
 }
@@ -552,6 +860,10 @@ pub fn examples() -> Vec<Warning> {
     }
     warnings
 }
+
+/// Real warnings of many slow kinds from 27 December 2026, trimmed, with a few alerts that aren't warnings.
+#[cfg(test)]
+pub const WARNINGS: &str = include_str!("../assets/example-warnings.json");
 
 #[cfg(test)]
 mod tests {
@@ -721,7 +1033,7 @@ mod tests {
     fn a_failure_is_never_an_empty_list_and_is_tried_again_within_a_poll() {
         let mut connection = Connection::new();
         let mut hear = |answer: Result<&str>| {
-            let (list, pause) = hear(answer.map(str::to_owned), &mut connection);
+            let (list, pause) = hear(answer.map(str::to_owned), &mut connection, Source::Storms);
             (list.map(|list| list.warnings.len()), pause.as_secs())
         };
         let lost = [(); 6].map(|()| hear(Err("no way through".into())));
@@ -773,7 +1085,7 @@ mod tests {
     fn an_alert_without_a_shape_opens_without_moving_the_map() {
         let mut s = State::new();
         s.size = [1280.0, 820.0];
-        s.warnings.list = Arc::new(examples());
+        s.warnings.stage(examples());
         s.site = geo::site("KJAX").unwrap();
         s.camera = Camera::around(Point::from_lat_lon(30.0, -80.0), 60_000.0, s.size);
         let site = s.site;
@@ -796,5 +1108,215 @@ mod tests {
         s.selected = Some(s.warnings.list[0].key.clone());
         s.show_elsewhere(false);
         assert!(s.selected.is_some(), "a warning isn't among them");
+    }
+
+    fn with<'a>(warnings: &'a [Warning], key: &str) -> &'a Warning {
+        warnings.iter().find(|w| w.key == key).unwrap_or_else(|| panic!("no {key}"))
+    }
+
+    fn living(zones: &[&str]) -> Place {
+        Place { zones: zones.iter().map(|z| z.to_string()).collect(), ..Place::new("Home", Point::from_lat_lon(0.0, 0.0)) }
+    }
+
+    fn when(text: &str) -> Timestamp {
+        text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_warning_sent_in_pieces_is_listed_once_with_the_times_of_each() {
+        let w = parse(WARNINGS).unwrap();
+        let sent = serde_json::from_str::<Value>(WARNINGS).unwrap()["features"].as_array().unwrap().iter().filter(|f| kinds::is_warning(f["properties"]["event"].as_str().unwrap())).count();
+        assert_eq!((sent, w.len()), (28, 14));
+        assert!(w.iter().all(|a| w.iter().filter(|b| b.key == a.key).count() == 1));
+
+        let gale = with(&w, "KMHX.GL.W.0043");
+        let first = gale.parts.iter().map(|p| p.starts.unwrap()).min();
+        assert_eq!((gale.starts, gale.expires), (first, when("2026-12-29T06:00:00Z")), "from the first of them to the last");
+        assert!(gale.parts.len() > 2 && gale.parts.iter().all(|p| p.zones.iter().all(|z| gale.zones.contains(z))));
+
+        let snow = with(&w, "KLWX.WS.W.0004");
+        assert_eq!(snow.parts.len(), 2);
+        let ends = |zones: &[&str]| snow.at(&[&living(zones)]).expires;
+        assert_eq!((ends(&["VAZ025"]), ends(&["VAZ507"])), (when("2026-12-28T14:00:00Z"), when("2026-12-28T17:00:00Z")), "a place gets its own part's");
+        assert_eq!(snow.zones, ["VAZ025", "VAZ026", "VAZ029", "VAZ507", "VAZ508"]);
+    }
+
+    #[test]
+    fn a_warning_keeps_its_key_until_it_is_over() {
+        let line = |action: &str| WARNINGS.replace("/O.CON.KLWX.WS.W.0004.", &format!("/O.{action}.KLWX.WS.W.0004."));
+        let before = parse(WARNINGS).unwrap();
+        for action in ["NEW", "CON", "EXT", "EXA", "EXB", "COR", "ROU"] {
+            let after = parse(&line(action)).unwrap();
+            assert_eq!(after.iter().map(|w| &w.key).collect::<Vec<_>>(), before.iter().map(|w| &w.key).collect::<Vec<_>>(), "{action}");
+        }
+        for action in ["CAN", "EXP", "UPG"] {
+            let after = parse(&line(action)).unwrap();
+            assert!(after.len() == before.len() - 1 && after.iter().all(|w| w.key != "KLWX.WS.W.0004"), "{action}");
+        }
+        // One of its two parts ends first.
+        let part = parse(&WARNINGS.replace("/O.CON.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/", "/O.EXP.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/")).unwrap();
+        assert_eq!(with(&part, "KLWX.WS.W.0004").zones, ["VAZ507", "VAZ508"]);
+        // An upgrade ends one warning and starts another in the same message.
+        let upgrade = |vtec: &str| vtec.replace("Winter Storm Warning", "Blizzard Warning").replace("\"/O.CON.KLWX.WS.W.0004.", "\"/O.UPG.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/\",\"/O.NEW.KLWX.BZ.W.0001.");
+        assert_eq!(with(&parse(&upgrade(WARNINGS)).unwrap(), "KLWX.BZ.W.0001").event, "Blizzard Warning");
+    }
+
+    #[test]
+    fn a_warning_issued_ahead_says_when_it_starts() {
+        let w = parse(WARNINGS).unwrap();
+        let wind = with(&w, "KBOX.HW.W.0009");
+        assert_eq!(wind.still_to_start(when("2026-12-27T18:00:00Z")), Some(when("2026-12-28T15:00:00Z")));
+        assert_eq!(wind.still_to_start(when("2026-12-28T15:00:00Z")), None);
+        let now = |text: &str| when(text).to_zoned(jiff::tz::TimeZone::UTC);
+        assert_eq!(panel::remaining(wind, &now("2026-12-27T18:00:00Z")), "Starts Mon 3:00 PM");
+        assert_eq!(panel::remaining(wind, &now("2026-12-28T16:00:00Z")), "Until Tue 3:00 AM");
+        let ahead = |text: &str| drawn(&w, when(text)).iter().filter(|d| d.event == "High Wind Warning").map(|d| d.ahead).collect::<Vec<_>>();
+        assert_eq!((ahead("2026-12-27T18:00:00Z").len(), ahead("2026-12-28T15:30:00Z")), (2, vec![false]), "the one in Wyoming has begun");
+    }
+
+    #[test]
+    fn a_flood_with_no_end_set_lasts_until_further_notice() {
+        let w = parse(WARNINGS).unwrap();
+        let now = when("2026-12-27T18:00:00Z").to_zoned(jiff::tz::TimeZone::UTC);
+        assert_eq!(panel::remaining(with(&w, "KTAE.FL.W.0023"), &now), "Until further notice");
+        assert_eq!(panel::remaining(with(&w, "KPHI.FA.W.0051"), &now), "Until 9:45 PM");
+    }
+
+    #[test]
+    fn a_place_is_matched_by_the_kind_of_zone_each_warning_names() {
+        let w = parse(WARNINGS).unwrap();
+        let at = |zones: &[&str]| w.iter().filter(|w| w.rings.is_empty() && w.covers(&living(zones))).map(|w| w.event.as_str()).collect::<Vec<_>>();
+        assert_eq!(at(&["VAC015", "VAZ025", "fire/VAZ025"]), ["Winter Storm Warning"]);
+        assert_eq!(at(&["ANZ633"]), ["Gale Warning"]);
+        // A fire weather zone can have the code of a forecast zone somewhere else.
+        assert_eq!(at(&["HIC001", "HIZ054", "fire/HIZ341"]), ["Red Flag Warning"]);
+        assert_eq!(at(&["HIC001", "HIZ341", "fire/HIZ054"]), [""; 0]);
+        // A place whose county is all that's known isn't clear.
+        let snow = with(&w, "KLWX.WS.W.0004");
+        assert!(!snow.covers(&living(&["VAC015"])) && snow.may_cover(&living(&["VAC015"])));
+        assert!(!snow.may_cover(&living(&["VAC540", "VAZ037", "fire/VAZ037"])));
+    }
+
+    #[test]
+    fn a_zone_the_map_lacks_is_still_listed_and_matched() {
+        let w = parse(&WARNINGS.replace("VAZ025", "VAZ999")).unwrap();
+        let snow = with(&w, "KLWX.WS.W.0004");
+        assert!(snow.covers(&living(&["VAC015", "VAZ999", "fire/VAZ999"])));
+        assert_eq!((snow.area.missing, snow.area.edges.is_empty()), (1, false));
+        let lost = parse(&WARNINGS.replace("ANZ", "XXZ")).unwrap();
+        assert_eq!(lost.len(), 14);
+        assert!(with(&lost, "KAKQ.GL.W.0030").area.edges.is_empty() && with(&lost, "KAKQ.GL.W.0030").bounds().is_none());
+    }
+
+    #[test]
+    fn the_offices_along_a_coast_share_a_hurricane_warning() {
+        let office = |office: &str, zone: &str, number: &str| {
+            alert("Hurricane Warning", "null", &format!("CON.{office}.HU.W.{number}"), &format!(r#","senderName":"{office}""#)).replace("zones/county/GAC069", &format!("zones/forecast/{zone}"))
+        };
+        let w = list(&[office("KCHS", "GAZ117", "1014"), office("KJAX", "GAZ154", "1014")]).unwrap();
+        assert_eq!(w.iter().map(|w| (w.key.as_str(), w.zones.len(), w.office.as_str())).collect::<Vec<_>>(), [("HU.W.1014", 2, "KCHS; KJAX")]);
+        let w = list(&[office("KCHS", "GAZ117", "0003"), office("KJAX", "GAZ154", "0003")]).unwrap();
+        assert_eq!(w.len(), 2, "these are the offices' own numbers");
+    }
+
+    #[test]
+    fn an_alert_without_a_code_keeps_the_key_of_its_first_message() {
+        let evacuate = |id: &str, references: &str| format!(r#"{{"geometry":null,"properties":{{"id":"{id}","areaDesc":"X","event":"Evacuation Immediate","expires":"2026-12-27T19:00:00Z","references":[{references}]}}}}"#);
+        let [first, second] = [("a", "17"), ("b", "18")].map(|(id, hour)| format!(r#"{{"identifier":"{id}","sent":"2026-12-27T{hour}:00:00Z"}}"#));
+        let key = |json: String| list(&[json]).unwrap()[0].key.clone();
+        assert_eq!([key(evacuate("a", "")), key(evacuate("b", &first)), key(evacuate("c", &format!("{second},{first}")))], ["a", "a", "a"]);
+    }
+
+    #[test]
+    fn a_warning_the_service_adds_is_listed_and_a_test_is_not() {
+        let one = |event: &str, vtec: &str, more: &str| list(&[alert(event, "null", vtec, more)]).unwrap().len();
+        assert_eq!(one("Meteotsunami Warning", "NEW.KBUF.MT.W.0001", ""), 1);
+        assert_eq!(one("Gale Warning", "NEW.KBUF.GL.W.0001", r#","status":"Test""#), 0);
+        assert!(list(&[alert("Gale Warning", "null", "NEW.KBUF.GL.W.0001", "").replace("/O.", "/T.")]).unwrap().is_empty());
+        let url = address(Source::Others, &["Meteotsunami Warning".to_owned()]);
+        assert!(url.contains("Gale%20Warning") && url.ends_with("Meteotsunami%20Warning") && !url.contains("Tornado"));
+        assert!(address(Source::Storms, &[]).ends_with("event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning,Tornado%20Watch,Severe%20Thunderstorm%20Watch"));
+    }
+
+    #[test]
+    fn an_answer_with_more_to_come_is_incomplete() {
+        let more = |pagination: &str| read(&format!(r#"{{"features":[]{pagination}}}"#)).unwrap().incomplete;
+        assert!(!more("") && more(r#","pagination":{"next":"https://api.weather.gov/alerts?cursor=x"}"#));
+    }
+
+    #[test]
+    fn neither_answer_loses_or_repeats_what_the_other_holds() {
+        let mut heard = Warnings::default();
+        heard.hear(Source::Storms, 0, read(EXAMPLES).ok());
+        assert_eq!((heard.list.len(), heard.link(), heard.is_loading()), (6, Link::Connecting, true));
+        heard.hear(Source::Others, 0, read(WARNINGS).ok());
+        assert_eq!((heard.list.len(), heard.is_whole()), (20, true));
+        assert!(heard.list.is_sorted_by_key(|w| kinds::rank(&w.event, w.kind)));
+        heard.hear(Source::Storms, 0, Some(List::default()));
+        assert_eq!(heard.list.len(), 14);
+        heard.hear(Source::Others, 0, None);
+        assert_eq!((heard.list.len(), heard.link(), heard.is_incomplete()), (14, Link::Live, true), "the last answer stays");
+        let before = heard.list.clone();
+        heard.hear(Source::Others, 0, read(WARNINGS).ok());
+        assert!(Arc::ptr_eq(&before, &heard.list), "and what hasn't changed isn't made again");
+    }
+
+    #[test]
+    fn taking_the_other_warnings_off_the_map_leaves_them_in_the_list() {
+        let mut s = State::new();
+        s.warnings.stage(parse(WARNINGS).unwrap());
+        assert!(s.warnings.list.iter().all(|w| s.is_on_map(w)));
+        let counts = panel::button(&s.warnings, false);
+        s.layers.warnings = false;
+        assert!(!s.warnings.list.iter().any(|w| s.is_on_map(w)));
+        assert_eq!((s.warnings.list.len(), panel::button(&s.warnings, false)), (14, counts));
+        s.select("KLWX.WS.W.0004");
+        assert!(s.chosen_other().is_some(), "the one being read shows where it is");
+    }
+
+    #[test]
+    fn a_coast_the_hurricane_tracks_mark_is_not_drawn_twice() {
+        let mut s = State::new();
+        s.warnings.stage(list(&[alert("Hurricane Warning", "null", "NEW.KTBW.HU.W.1014", ""), alert("Storm Surge Warning", "null", "NEW.KTBW.SS.W.1014", "")]).unwrap());
+        let shown = |s: &State| s.warnings.drawn.iter().filter(|d| s.are_others_on_map(&d.event)).map(|d| d.event.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&s), ["Hurricane Warning", "Storm Surge Warning"]);
+        s.show_two_hurricanes();
+        assert_eq!(shown(&s), ["Storm Surge Warning"], "the Hurricane Center's coasts don't show surge");
+        s.layers.hurricanes = false;
+        assert_eq!(shown(&s).len(), 2, "without the tracks the coast needs its own");
+    }
+
+    /// Prints how many there were. What the app lists is checked against the service's whole list, read on its own.
+    #[test]
+    #[ignore = "asks the Weather Service"]
+    fn every_warning_in_force_is_listed() {
+        let client = Client::unnamed();
+        let mut names = Names::default();
+        names.learn(&client, Instant::now());
+        assert_eq!(names.added, [""; 0], "the service has kinds of warning that aren't in the table");
+        let answers = [Source::Storms, Source::Others].map(|source| ask(&client, source, &names.added).unwrap());
+        let whole = String::from_utf8(client.bytes_while(&format!("{SERVICE}/active?status=actual"), || true).unwrap().unwrap()).unwrap();
+        let took = Instant::now();
+        let lists = answers.map(|json| read(&json).unwrap());
+        let took = took.elapsed();
+        assert!(lists.iter().all(|l| !l.incomplete));
+        let listed: Vec<&Warning> = lists.iter().flat_map(|l| &l.warnings).collect();
+
+        let whole: Value = serde_json::from_str(&whole).unwrap();
+        let text = |f: &Value, field: &str| f["properties"][field].as_str().unwrap_or_default().to_owned();
+        let codes = |f: &Value| f["properties"]["parameters"]["VTEC"].as_array().map_or_else(Vec::new, |all| all.iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>());
+        let ended = |f: &Value| text(f, "messageType") == "Cancel" || !codes(f).is_empty() && codes(f).iter().all(|v| [".CAN.", ".EXP.", ".UPG."].iter().any(|end| v.contains(end)));
+        let ours = |event: &str| event.contains("Warning") || event.contains("Evacuation") || event == "Tornado Watch" || event == "Severe Thunderstorm Watch";
+        let all = whole["features"].as_array().unwrap();
+        let sent: Vec<&Value> = all.iter().filter(|f| ours(&text(f, "event")) && !ended(f)).collect();
+        let is_listed = |f: &&&Value| {
+            let ugc: Vec<&str> = f["properties"]["geocode"]["UGC"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+            listed.iter().any(|w| w.event == text(f, "event") && ugc.iter().all(|c| w.zones.iter().any(|z| z.ends_with(c))))
+        };
+        let missing: Vec<String> = sent.iter().filter(|f| !is_listed(f)).map(|f| format!("{} {}", text(f, "event"), text(f, "areaDesc"))).collect();
+        let extra: Vec<&str> = listed.iter().filter(|w| !sent.iter().any(|f| text(f, "event") == w.event)).map(|w| w.key.as_str()).collect();
+        let undrawn: usize = listed.iter().map(|w| w.area.missing).sum();
+        println!("{} alerts in all, {} of them ours, in {} warnings; {} missing, {} extra; {undrawn} zones not on the map; read in {took:?}", all.len(), sent.len(), listed.len(), missing.len(), extra.len());
+        assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?}, extra {extra:?}");
     }
 }

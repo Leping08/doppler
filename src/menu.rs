@@ -16,7 +16,7 @@ use crate::satellite::kind::Kind;
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
     ("View", &[
-        &[Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::Layer(Layer::Fires), Command::Layer(Layer::Hurricanes), Command::Layer(Layer::Sun), Command::Layer(Layer::SunCard), Command::Layer(Layer::SunRing), Command::Layer(Layer::Names)],
+        &[Command::Layer(Layer::Warnings), Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::Layer(Layer::Fires), Command::Layer(Layer::Hurricanes), Command::Layer(Layer::Sun), Command::Layer(Layer::SunCard), Command::Layer(Layer::SunRing), Command::Layer(Layer::Names)],
         &[
             Command::Clouds(Kind::Infrared),
             Command::Clouds(Kind::WaterVapor),
@@ -201,7 +201,7 @@ mod tests {
         for &command in Command::ALL {
             assert!(listed.contains(&command), "{command:?} is in no menu");
             // Kinds of cloud picture share one that goes through them, and the rest are seldom changed.
-            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::PlayRuns | Command::OlderRun | Command::NewerRun | Command::NewestRun | Command::Sounding | Command::Layer(Layer::SunCard | Layer::SunRing)), "{command:?} shows no key");
+            assert!(shortcut(command).is_some() || matches!(command, Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::PlayRuns | Command::OlderRun | Command::NewerRun | Command::NewestRun | Command::Sounding | Command::Layer(Layer::Warnings | Layer::SunCard | Layer::SunRing)), "{command:?} shows no key");
         }
         assert_eq!(shortcut(Command::PreviousRadar).unwrap().to_string(), "shift+b");
         assert_eq!(shortcut(Command::Play).unwrap().to_string(), "space");

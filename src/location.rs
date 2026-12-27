@@ -33,7 +33,7 @@ impl Location {
     /// Takes the zones found for some coordinates, if it's still there.
     pub fn hear_zones(&mut self, at: &str, found: &[String]) {
         if self.at.is_some_and(|here| zones::coordinates(here) == at) {
-            (self.zones, self.outside) = (found.to_vec(), found.is_empty());
+            zones::take(&mut self.zones, &mut self.outside, found);
         }
     }
 }

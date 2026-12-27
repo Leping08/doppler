@@ -1,56 +1,99 @@
 //! What the warnings list and its button say: which alerts are at the user's places, and what has
 //! and hasn't been checked.
+//!
+//! Doppler doesn't have every watch, and no advisories, so nothing here may say there are none.
 
-use crate::Link;
+use jiff::{Timestamp, Zoned};
+
 use crate::alerts::{Kind, Warning, Warnings};
+use crate::kinds;
 use crate::places::Place;
+use crate::{Link, units};
 
-/// The list's parts. Each alert is in one of them, most urgent first.
+/// The list's parts, in order. Each alert is in one of them, the most pressing first.
 #[derive(Default)]
 pub struct Sections<'a> {
     /// Alerts in force at the user's places, with the names of those places.
-    pub yours: Vec<(&'a Warning, String)>,
-    pub warnings: Vec<&'a Warning>,
+    pub yours: Vec<Yours<'a>>,
+    /// Tornadoes, severe thunderstorms and flash floods.
+    pub urgent: Vec<&'a Warning>,
     pub watches: Vec<&'a Warning>,
+    /// The other warnings, on land and then at sea.
+    pub land: Vec<Group<'a>>,
+    pub sea: Vec<Group<'a>>,
+}
+
+pub struct Yours<'a> {
+    pub warning: &'a Warning,
+    /// The part of it the places are in, which has its own times.
+    pub part: &'a Warning,
+    pub places: String,
+}
+
+/// Every warning with one name.
+pub struct Group<'a> {
+    pub event: &'a str,
+    pub warnings: Vec<&'a Warning>,
+}
+
+impl Group<'_> {
+    /// There are too many to list without being asked: on a windy day there are a hundred gale warnings.
+    pub fn is_long(&self) -> bool {
+        self.warnings.len() > 3
+    }
 }
 
 pub fn sections<'a>(warnings: &'a [Warning], watched: &[Place]) -> Sections<'a> {
     let mut parts = Sections::default();
     for w in warnings {
-        let names: Vec<&str> = watched.iter().filter(|p| w.covers(p)).map(|p| p.name.as_str()).collect();
-        if !names.is_empty() {
-            parts.yours.push((w, names.join(", ")));
+        let covered: Vec<&Place> = watched.iter().filter(|p| w.covers(p)).collect();
+        if !covered.is_empty() {
+            let places = covered.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+            parts.yours.push(Yours { warning: w, part: w.at(&covered), places });
+        } else if w.kind.is_urgent() {
+            parts.urgent.push(w);
         } else if w.kind.is_watch() {
             parts.watches.push(w);
         } else {
-            parts.warnings.push(w);
+            let groups = if w.kind.is_at_sea() { &mut parts.sea } else { &mut parts.land };
+            match groups.last_mut().filter(|g| g.event == w.event) {
+                Some(group) => group.warnings.push(w),
+                None => groups.push(Group { event: &w.event, warnings: vec![w] }),
+            }
         }
     }
     parts
 }
 
-/// How many of each kind are in force, leaving out those with none. A watch counts once however many
-/// offices repeat it.
-pub fn counts<'a>(warnings: impl IntoIterator<Item = &'a Warning>) -> Vec<(Kind, usize)> {
-    let mut seen: Vec<(Kind, Option<u32>)> = warnings.into_iter().map(|w| (w.kind, w.number())).collect();
+/// How many are in force of each of the kinds that stand out, then of all the others, as `None`. Those with none are left
+/// out, and a watch counts once however many offices repeat it.
+pub fn counts<'a>(warnings: impl IntoIterator<Item = &'a Warning>) -> Vec<(Option<Kind>, usize)> {
+    let mut others = 0;
+    let mut seen: Vec<(Kind, Option<u32>)> = Vec::new();
+    for w in warnings {
+        if w.kind.is_other() { others += 1 } else { seen.push((w.kind, w.number())) }
+    }
     seen.sort();
     // Alerts without a number are each their own.
     seen.dedup_by(|a, b| a == b && a.1.is_some());
-    seen.chunk_by(|a, b| a.0 == b.0).map(|same| (same[0].0, same.len())).collect()
+    let counts = seen.chunk_by(|a, b| a.0 == b.0).map(|same| (Some(same[0].0), same.len()));
+    counts.chain((others > 0).then_some((None, others))).collect()
 }
 
 /// The button's counts, and the words after them. More than two counts leave no room for words in a
 /// narrow window, so a list that can't be trusted then gives a total instead. `ahead` says that the map
 /// shows a time to come, which the alerts know nothing of.
-pub fn button(warnings: &Warnings, ahead: bool) -> (Vec<(Kind, usize)>, String) {
-    let (list, incomplete) = (&*warnings.list, warnings.incomplete);
+pub fn button(warnings: &Warnings, ahead: bool) -> (Vec<(Option<Kind>, usize)>, String) {
+    let (list, incomplete) = (&*warnings.list, warnings.is_incomplete());
     let counts = counts(list);
     let crowded = counts.len() > 2;
     let total = || counts.iter().map(|c| c.1).sum::<usize>();
-    let words = match (warnings.link, list.is_empty()) {
+    let words = match (warnings.link(), list.is_empty()) {
         (Link::Live, true) if ahead && !incomplete => "No warnings now",
         (Link::Live, false) if ahead && !incomplete => "now",
-        (Link::Connecting, _) if warnings.heard_ms.is_none() => "Loading warnings",
+        // What has come already shows while the rest is on its way.
+        (Link::Connecting, _) if warnings.is_loading() && !crowded => "Loading warnings",
+        (Link::Connecting, false) if warnings.is_loading() => return (Vec::new(), format!("Loading, {} so far", total())),
         (Link::Connecting, false) if crowded => return (Vec::new(), format!("Updating {} alerts", total())),
         (Link::Connecting, _) => "Updating",
         (Link::Offline, true) => "Warnings unavailable",
@@ -69,28 +112,62 @@ pub fn button(warnings: &Warnings, ahead: bool) -> (Vec<(Kind, usize)>, String) 
 }
 
 pub fn button_spoken(warnings: &Warnings, ahead: bool) -> String {
-    let (list, incomplete) = (&*warnings.list, warnings.incomplete);
-    let status = match (warnings.link, list.is_empty()) {
-        (Link::Live, true) if ahead && !incomplete => "No warnings or watches now",
-        (Link::Live, false) if ahead && !incomplete => "Warnings and watches in effect now",
-        (Link::Connecting, _) if warnings.heard_ms.is_none() => "Loading warnings and watches",
+    let (list, incomplete) = (&*warnings.list, warnings.is_incomplete());
+    let status = match (warnings.link(), list.is_empty()) {
+        (Link::Live, true) if ahead && !incomplete => "No warnings now, and no tornado or severe thunderstorm watches",
+        (Link::Live, false) if ahead && !incomplete => "Warnings and watches as of now",
+        (Link::Connecting, _) if warnings.is_loading() => "Loading warnings and watches",
         (Link::Connecting, _) => "Updating warnings and watches",
         (Link::Offline, true) => "Warnings and watches unavailable",
         (Link::Offline, false) => "Warnings and watches not updating",
-        (Link::Live, _) if incomplete => "Warnings and watches, some of which couldn\u{2019}t be read",
-        (Link::Live, true) => "No warnings or watches",
+        (Link::Live, _) if incomplete => "Warnings and watches, some of which are missing",
+        (Link::Live, true) => "No warnings, and no tornado or severe thunderstorm watches",
         (Link::Live, false) => "Warnings and watches",
     };
-    let counts: Vec<String> = counts(list).into_iter().map(|(kind, n)| format!("{n} {}{}", kind.name(), if n == 1 { "" } else { "s" })).collect();
+    let counts = counts(list);
+    let alone = counts.len() == 1;
+    let several = |n: usize| if n == 1 { "" } else { "s" };
+    let words = |(kind, n): (Option<Kind>, usize)| match kind {
+        Some(Kind::Tornado) => format!("{n} tornado warning{}", several(n)),
+        Some(Kind::Severe) => format!("{n} severe thunderstorm warning{}", several(n)),
+        Some(Kind::FlashFlood) => format!("{n} flash flood warning{}", several(n)),
+        Some(Kind::TornadoWatch) => format!("{n} tornado watch{}", if n == 1 { "" } else { "es" }),
+        Some(Kind::SevereWatch) => format!("{n} severe thunderstorm watch{}", if n == 1 { "" } else { "es" }),
+        Some(Kind::Pressing(_) | Kind::Slow(_)) | None => format!("{n} {}warning{}", if alone { "" } else { "other " }, several(n)),
+    };
+    let counts: Vec<String> = counts.into_iter().map(words).collect();
     if counts.is_empty() { status.to_owned() } else { format!("{status}: {}", counts.join(", ")) }
 }
 
+/// What to know before trusting the list, and whether it's a cause for doubt.
+pub fn trust_note(warnings: &Warnings, now: &Zoned) -> Option<(String, bool)> {
+    let clock = |ms: i64| units::clock(Timestamp::from_millisecond(ms).unwrap_or_default(), now);
+    let (storms, others) = (warnings.storms.at_ms, warnings.others.at_ms);
+    // Never let a lost connection read as an all-clear.
+    let since = storms.map(|ms| others.map_or(ms, |other| ms.min(other))).map_or_else(String::new, |ms| match warnings.list.is_empty() {
+        true => format!(" Last checked at {}. There may be new alerts since.", clock(ms)),
+        false => format!(" These are from {} and may be out of date.", clock(ms)),
+    });
+    Some(match warnings.link() {
+        Link::Connecting if warnings.is_loading() && warnings.storms.link == Link::Live => ("Loading the rest of the warnings".to_owned(), false),
+        Link::Connecting if warnings.is_loading() => ("Loading warnings and watches".to_owned(), false),
+        Link::Connecting => (format!("Checking for new alerts.{since}"), true),
+        Link::Offline => (format!("Can\u{2019}t reach the National Weather Service. Trying again.{since}"), true),
+        Link::Live if warnings.others.link == Link::Offline => {
+            let rest = others.map_or_else(|| "The other warnings couldn\u{2019}t be loaded.".to_owned(), |ms| format!("The other warnings are from {} and may be out of date.", clock(ms)));
+            (format!("Tornado, severe thunderstorm and flash flood alerts are up to date. {rest} Trying again."), true)
+        }
+        Link::Live if warnings.is_incomplete() => ("Doppler couldn\u{2019}t read some of the alerts in force, so this list is incomplete. Check weather.gov.".to_owned(), true),
+        Link::Live => (none_note(&warnings.list)?.to_owned(), false),
+    })
+}
+
 /// What a list that is up to date holds none of.
-pub fn none_note(warnings: &[Warning]) -> Option<&'static str> {
+fn none_note(warnings: &[Warning]) -> Option<&'static str> {
     if warnings.is_empty() {
-        Some("No tornado, severe thunderstorm or flash flood warnings, and no tornado or severe thunderstorm watches")
+        Some("No warnings, and no tornado or severe thunderstorm watches. Other watches and advisories aren\u{2019}t listed here.")
     } else if warnings.iter().all(|w| w.kind.is_watch()) {
-        Some("No tornado, severe thunderstorm or flash flood warnings")
+        Some("No warnings")
     } else {
         None
     }
@@ -100,8 +177,7 @@ pub fn none_note(warnings: &[Warning]) -> Option<&'static str> {
 pub fn unchecked_note(warnings: &[Warning], watched: &[Place]) -> Option<String> {
     let unsure = |p: &&Place| warnings.iter().any(|w| w.may_cover(p));
     let names: Vec<&str> = watched.iter().filter(unsure).map(|p| p.name.as_str()).collect();
-    let what = if warnings.iter().any(|w| !w.kind.is_watch() && w.rings.is_empty()) { "every warning" } else { "watches" };
-    (!names.is_empty()).then(|| format!("Can\u{2019}t check {what} for {} yet. Trying again.", names.join(", ")))
+    (!names.is_empty()).then(|| format!("Can\u{2019}t check every warning for {} yet. Trying again.", names.join(", ")))
 }
 
 /// The heading over the other watches. They're elsewhere only if every place has been checked.
@@ -109,6 +185,25 @@ pub fn watches_heading(watches: &[&Warning], watched: &[Place]) -> String {
     let count: usize = counts(watches.iter().copied()).iter().map(|c| c.1).sum();
     let elsewhere = !watched.is_empty() && !watches.iter().any(|w| watched.iter().any(|p| w.may_cover(p)));
     format!("{count} watch{}{}", if count == 1 { "" } else { "es" }, if elsewhere { " elsewhere" } else { "" })
+}
+
+/// The heading over a long group, such as "96 gale warnings".
+pub fn group_heading(group: &Group<'_>) -> String {
+    format!("{} {}", group.warnings.len(), kinds::plural(group.event).to_lowercase())
+}
+
+/// How long is left of a warning, or when it starts.
+pub fn remaining(w: &Warning, now: &Zoned) -> String {
+    let starts = w.still_to_start(now.timestamp());
+    let minutes = (w.expires.as_second() - now.timestamp().as_second()).div_euclid(60);
+    match (starts, minutes) {
+        (Some(starts), _) => format!("Starts {}", units::clock(starts, now)),
+        _ if w.open_ended => "Until further notice".to_owned(),
+        (_, ..0) => "Expired".to_owned(),
+        (_, 0) => "Expiring".to_owned(),
+        (_, 1..60) => format!("{minutes} min left"),
+        _ => format!("Until {}", units::clock(w.expires, now)),
+    }
 }
 
 #[cfg(test)]
@@ -124,39 +219,48 @@ mod tests {
     #[test]
     fn alerts_at_the_users_places_come_first_and_only_once() {
         let all = examples();
-        let away = Place { zones: vec!["LAC003".into()], ..Place::new("Cabin", Point::from_lat_lon(30.65, -92.8)) };
+        let away = Place { zones: ["LAC003", "LAZ030", "fire/LAZ030"].map(str::to_owned).to_vec(), ..Place::new("Cabin", Point::from_lat_lon(30.65, -92.8)) };
         let parts = sections(&all, &[place("Home", &["GAC069"]), place("School", &["GAC069"]), away]);
-        let yours: Vec<_> = parts.yours.iter().map(|(w, names)| (w.kind, names.as_str())).collect();
+        let yours: Vec<_> = parts.yours.iter().map(|y| (y.warning.kind, y.places.as_str())).collect();
         let both = "Home, School";
         assert_eq!(yours, [(Kind::Severe, both), (Kind::FlashFlood, both), (Kind::TornadoWatch, both), (Kind::SevereWatch, "Cabin")]);
-        assert_eq!(parts.warnings.iter().map(|w| w.kind).collect::<Vec<_>>(), [Kind::Tornado]);
+        assert_eq!(parts.urgent.iter().map(|w| w.kind).collect::<Vec<_>>(), [Kind::Tornado]);
         assert_eq!(parts.watches.iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["KCHS.TO.A.0740"]);
-        assert_eq!(parts.yours.len() + parts.warnings.len() + parts.watches.len(), all.len());
+        assert_eq!(parts.yours.len() + parts.urgent.len() + parts.watches.len(), all.len());
     }
 
     #[test]
     fn a_watch_counts_once_however_many_offices_repeat_it() {
-        let one = |kind| (kind, 1);
+        let one = |kind| (Some(kind), 1);
         let kinds = [Kind::Tornado, Kind::Severe, Kind::FlashFlood, Kind::TornadoWatch, Kind::SevereWatch];
         assert_eq!(counts(&examples()), kinds.map(one));
         let mut warnings = examples();
         warnings.retain(|w| w.kind == Kind::Tornado);
         warnings.push(warnings[0].clone());
-        assert_eq!(counts(&warnings), [(Kind::Tornado, 2)], "warnings have no number to share");
+        assert_eq!(counts(&warnings), [(Some(Kind::Tornado), 2)], "warnings have no number to share");
     }
 
     #[test]
     fn the_button_says_what_is_in_force_and_when_that_is_not_known() {
         let all = examples();
-        let heard = |link, list: &[Warning]| Warnings { list: list.to_vec().into(), link, heard_ms: Some(0), ..Warnings::default() };
+        let heard = |link: Link, list: &[Warning]| {
+            let mut warnings = Warnings { list: list.to_vec().into(), ..Warnings::default() };
+            (warnings.storms.at_ms, warnings.others.at_ms) = (Some(0), Some(0));
+            warnings.links().into_iter().for_each(|l| *l = link);
+            warnings
+        };
+        let unread = |mut warnings: Warnings| {
+            warnings.storms.incomplete = true;
+            warnings
+        };
         let button_spoken = |link, list: &[Warning]| super::button_spoken(&heard(link, list), false);
         let spoken = "1 tornado warning, 1 severe thunderstorm warning, 1 flash flood warning, 1 tornado watch, 1 severe thunderstorm watch";
         assert_eq!(button_spoken(Link::Live, &all), format!("Warnings and watches: {spoken}"));
         assert_eq!(button_spoken(Link::Offline, &all), format!("Warnings and watches not updating: {spoken}"));
         assert_eq!(button_spoken(Link::Offline, &[]), "Warnings and watches unavailable");
-        assert_eq!(button_spoken(Link::Live, &[]), "No warnings or watches");
-        assert_eq!(button(&Warnings { incomplete: true, ..heard(Link::Live, &[]) }, true).1, "List incomplete", "not an all-clear");
-        assert_eq!(button(&Warnings { incomplete: true, ..heard(Link::Live, &all) }, true).1, "5 alerts, incomplete");
+        assert_eq!(button_spoken(Link::Live, &[]), "No warnings, and no tornado or severe thunderstorm watches", "there may be others");
+        assert_eq!(button(&unread(heard(Link::Live, &[])), true).1, "List incomplete", "not an all-clear");
+        assert_eq!(button(&unread(heard(Link::Live, &all)), true).1, "5 alerts, incomplete");
 
         let shown = |link, warnings: &[Warning]| {
             let (counts, words) = button(&heard(link, warnings), false);
@@ -182,21 +286,18 @@ mod tests {
     #[test]
     fn the_list_says_none_only_of_what_it_has_none_of() {
         let all = examples();
-        assert!(none_note(&[]).unwrap().contains("flash flood warnings, and no tornado or severe thunderstorm watches"));
-        assert_eq!(none_note(&all[3..]), Some("No tornado, severe thunderstorm or flash flood warnings"));
+        assert!(none_note(&[]).unwrap().contains("No warnings, and no tornado or severe thunderstorm watches. Other watches"));
+        assert_eq!(none_note(&all[3..]), Some("No warnings"));
         assert_eq!(none_note(&all), None);
     }
 
     #[test]
     fn a_place_whose_zones_are_unknown_is_said_to_be_unchecked() {
         let all = examples();
-        let places = [place("Home", &["OKC109"]), place("School", &[])];
-        assert_eq!(unchecked_note(&all, &places).unwrap(), "Can\u{2019}t check watches for School yet. Trying again.");
+        let places = [place("Home", &["OKC109", "OKZ025", "fire/OKZ025"]), place("School", &["OKC109"])];
+        assert_eq!(unchecked_note(&all, &places).unwrap(), "Can\u{2019}t check every warning for School yet. Trying again.");
         assert_eq!(unchecked_note(&all, &places[..1]), None);
-        assert_eq!(unchecked_note(&all[..3], &places), None, "there are no watches to check");
-
-        let shapeless = [Warning { rings: Vec::new(), ..all[0].clone() }];
-        assert!(unchecked_note(&shapeless, &places).unwrap().contains("every warning for School"));
+        assert_eq!(unchecked_note(&all[..3], &places), None, "their shapes say where they are");
         let abroad = [Place { outside: true, ..place("Toronto", &[]) }];
         assert_eq!(unchecked_note(&all, &abroad), None, "there's nothing to wait for");
 
@@ -204,5 +305,60 @@ mod tests {
         assert_eq!(watches_heading(&watches, &places), "2 watches", "one of them may yet be at School");
         assert_eq!(watches_heading(&watches, &places[..1]), "2 watches elsewhere");
         assert_eq!(watches_heading(&watches[..1], &[]), "1 watch");
+    }
+
+    /// Three warnings of a kind, or a hundred.
+    fn gales(count: usize) -> Vec<Warning> {
+        let one = crate::alerts::parse(crate::alerts::WARNINGS).unwrap().into_iter().find(|w| w.event == "Gale Warning").unwrap();
+        (0..count).map(|i| Warning { key: format!("KAKQ.GL.W.{i:04}"), ..one.clone() }).collect()
+    }
+
+    #[test]
+    fn losing_either_answer_never_reads_as_no_warnings() {
+        let now = Zoned::now();
+        let heard = |storms: Link, others: Link| {
+            let mut warnings = Warnings::default();
+            (warnings.storms.link, warnings.others.link) = (storms, others);
+            for (heard, link) in [(&mut warnings.storms, storms), (&mut warnings.others, others)] {
+                heard.at_ms = (link == Link::Live).then_some(0);
+            }
+            warnings
+        };
+        let says_none = |warnings: &Warnings| {
+            let note = trust_note(warnings, &now).map_or_else(String::new, |n| n.0);
+            [button(warnings, false).1, button(warnings, true).1, button_spoken(warnings, false), note].iter().any(|t| t.contains("No warnings"))
+        };
+        let links = [Link::Live, Link::Offline, Link::Connecting];
+        for (storms, others) in links.into_iter().flat_map(|a| links.map(|b| (a, b))) {
+            assert_eq!(says_none(&heard(storms, others)), (storms, others) == (Link::Live, Link::Live), "{storms:?} and {others:?}");
+        }
+        assert_eq!(button(&heard(Link::Live, Link::Offline), false).1, "List incomplete");
+        assert_eq!(button(&heard(Link::Offline, Link::Live), false).1, "Warnings unavailable");
+        assert!(trust_note(&heard(Link::Live, Link::Offline), &now).unwrap().0.starts_with("Tornado, severe thunderstorm and flash flood alerts are up to date."));
+    }
+
+    #[test]
+    fn every_other_warning_is_in_one_count() {
+        let mut all = examples();
+        all.extend(gales(96));
+        assert_eq!(counts(&all).last(), Some(&(None, 96)));
+        assert_eq!(counts(&all).len(), 6);
+        let mut warnings = Warnings::default();
+        warnings.stage(gales(96));
+        assert_eq!((button(&warnings, false).1.as_str(), button_spoken(&warnings, false).as_str()), ("Warnings", "Warnings and watches: 96 warnings"));
+    }
+
+    #[test]
+    fn a_long_group_is_folded_and_what_is_on_land_comes_before_the_sea() {
+        let mut warnings = Warnings::default();
+        warnings.stage(crate::alerts::parse(crate::alerts::WARNINGS).unwrap().into_iter().filter(|w| w.event != "Gale Warning").chain(gales(96)).chain(examples()).collect());
+        let parts = sections(&warnings.list, &[place("Cabin", &["VAC165", "VAZ026", "fire/VAZ026"])]);
+        assert_eq!(parts.yours.iter().map(|y| y.warning.event.as_str()).collect::<Vec<_>>(), ["Severe Thunderstorm Warning", "Flash Flood Warning", "Winter Storm Warning"]);
+        assert_eq!(parts.urgent.len(), 1);
+        let names = |groups: &[Group]| groups.iter().map(|g| g.event.to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(&parts.land), ["Winter Storm Warning", "High Wind Warning", "Red Flag Warning", "Flood Warning", "High Surf Warning"]);
+        assert_eq!(names(&parts.sea), ["Special Marine Warning", "Storm Warning", "Heavy Freezing Spray Warning", "Gale Warning", "Hazardous Seas Warning"]);
+        let long: Vec<String> = parts.sea.iter().chain(&parts.land).filter(|g| g.is_long()).map(group_heading).collect();
+        assert_eq!(long, ["96 gale warnings"]);
     }
 }

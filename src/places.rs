@@ -20,8 +20,9 @@ pub struct Place {
     pub name: String,
     pub lat: f64,
     pub lon: f64,
-    /// The Weather Service zones the place lies in, such as `OKC109` and `OKZ025`: alerts without a
-    /// shape name these instead. Empty until they've been looked up.
+    /// The Weather Service zones the place lies in, such as `OKC109`, `OKZ025` and `fire/OKZ025`: alerts without
+    /// a shape name these instead. Empty until they've been looked up, and short of some in lists saved by versions
+    /// up to 0.2.
     #[serde(default)]
     pub zones: Vec<String>,
     /// The Weather Service says it doesn't cover this place.
@@ -36,6 +37,11 @@ impl Place {
 
     pub fn at(&self) -> Point {
         Point::from_lat_lon(self.lat, self.lon)
+    }
+
+    /// Every zone it lies in is known, so that a warning can't pass it by.
+    pub fn is_checked(&self) -> bool {
+        zones::is_complete(&self.zones)
     }
 }
 
@@ -107,13 +113,12 @@ pub enum Status<'a> {
     Unknown,
     /// The Weather Service doesn't cover it.
     Outside,
-    /// None that could be read, but some alerts couldn't be.
+    /// None that could be had, but some alerts couldn't be.
     Incomplete,
-    /// Its zones aren't known yet, so alerts without a shape can't be checked: always watches, and
-    /// now and then a warning.
-    Unchecked { warnings: bool },
+    /// Its zones aren't all known yet, so most warnings can't be checked.
+    Unchecked,
     Clear,
-    /// The most urgent warning there, and how many others there are.
+    /// The most pressing warning there, or the part of it that is, and how many others there are.
     Warned(&'a Warning, usize),
 }
 
@@ -153,15 +158,15 @@ impl State {
     /// Whether a place is under a warning. The last list still counts while a new one can't be
     /// had, but only for what it warned of: it never makes a place clear.
     pub fn status(&self, place: &Place) -> Status<'_> {
-        let (live, now) = (self.warnings.link == Link::Live, jiff::Timestamp::now());
-        let mut covering = self.warnings.list.iter().filter(|w| w.covers(place) && (live || w.expires > now));
+        let now = jiff::Timestamp::now();
+        let mut covering = self.warnings.list.iter().filter(|w| w.covers(place) && (self.warnings.is_live(w.kind) || w.expires > now));
         match covering.next() {
-            Some(first) => Status::Warned(first, covering.count()),
+            Some(first) => Status::Warned(first.at(&[place]), covering.count()),
             None if place.outside => Status::Outside,
-            None if live && self.warnings.incomplete => Status::Incomplete,
-            None if live && place.zones.is_empty() => Status::Unchecked { warnings: self.warnings.list.iter().any(|w| !w.kind.is_watch() && w.may_cover(place)) },
-            None if live => Status::Clear,
-            None => Status::Unknown,
+            None if self.warnings.link() != Link::Live => Status::Unknown,
+            None if self.warnings.is_incomplete() => Status::Incomplete,
+            None if !place.is_checked() => Status::Unchecked,
+            None => Status::Clear,
         }
     }
 
@@ -271,18 +276,17 @@ impl State {
         }
     }
 
-    /// Looks up the zones of every watched place that lacks them, however it came to be there. Cheap
-    /// enough to call often: each is asked about once, and again a while after a failure.
+    /// Looks up the zones of every watched place that lacks any, however it came to be there, and of the rest once a day.
+    /// Cheap enough to call often: each is asked about once, and again a while after a failure.
     pub fn find_zones(&mut self) {
         // A scene's places are made up, and must not be saved over the user's.
         if rune::is_headless() || self.zone_finder.is_none() {
             return;
         }
-        let unknown = self.watched().into_iter().filter(|p| p.zones.is_empty());
-        for at in unknown.map(|p| zones::coordinates(p.at())).collect::<Vec<_>>() {
-            if let Some(finder) = &mut self.zone_finder {
-                finder.find(at, Instant::now());
-            }
+        for place in self.watched() {
+            let (at, now) = (zones::coordinates(place.at()), Instant::now());
+            let Some(finder) = &mut self.zone_finder else { return };
+            if place.is_checked() { finder.refresh(at, now) } else { finder.find(at, now) }
         }
     }
 
@@ -295,15 +299,13 @@ impl State {
         let Some(found) = found else { return };
         self.location.hear_zones(at, &found);
         let mut changed = false;
-        for place in self.places.iter_mut().filter(|p| p.zones.is_empty() && zones::coordinates(p.at()) == at) {
-            place.zones.clone_from(&found);
-            place.outside = found.is_empty();
-            changed |= !found.is_empty();
+        for place in self.places.iter_mut().filter(|p| zones::coordinates(p.at()) == at) {
+            changed |= zones::take(&mut place.zones, &mut place.outside, &found) && !found.is_empty();
         }
         if changed {
             self.save_places();
         }
-        // A watch already in force may turn out to cover one of them.
+        // An alert already in force may turn out to cover one of them.
         self.alert_places();
     }
 }
@@ -311,6 +313,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alerts::Source;
 
     /// An empty folder of the test's own.
     fn folder(name: &str) -> PathBuf {
@@ -361,7 +364,7 @@ mod tests {
     #[test]
     fn a_place_is_clear_only_while_warnings_are_coming_in() {
         let mut s = State::new();
-        let (inside, outside) = (Place::new("Home", Point::from_lat_lon(37.2, -87.2)), Place { zones: vec!["ILC001".into()], ..Place::new("Lake", Point::from_lat_lon(40.0, -90.0)) });
+        let (inside, outside) = (Place::new("Home", Point::from_lat_lon(37.2, -87.2)), Place { zones: ["ILC001", "ILZ095", "fire/ILZ095"].map(str::to_owned).to_vec(), ..Place::new("Lake", Point::from_lat_lon(40.0, -90.0)) });
         assert_eq!(s.status(&outside), Status::Unknown, "nothing has loaded");
 
         let mut list = crate::alerts::parse(
@@ -371,14 +374,19 @@ mod tests {
         .unwrap();
         s.hear_warnings(Some(list.clone()));
         assert_eq!(s.status(&outside), Status::Clear);
-        assert_eq!(s.status(&Place { zones: Vec::new(), ..outside.clone() }), Status::Unchecked { warnings: false }, "watches name zones");
+        for lacking in [0, 1, 2] {
+            let place = Place { zones: outside.zones[..lacking].to_vec(), ..outside.clone() };
+            assert_eq!(s.status(&place), Status::Unchecked, "with {lacking} of its zones a warning could pass it by");
+        }
         assert_eq!(s.status(&Place { zones: Vec::new(), outside: true, ..outside.clone() }), Status::Outside);
-        s.warnings.incomplete = true;
-        assert_eq!(s.status(&outside), Status::Incomplete, "one that can't be read may be there");
-        s.warnings.incomplete = false;
-        let shapeless = crate::alerts::Warning { rings: Vec::new(), ..list[0].clone() };
-        s.warnings.list = std::sync::Arc::new(vec![shapeless]);
-        assert_eq!(s.status(&Place { zones: Vec::new(), ..outside.clone() }), Status::Unchecked { warnings: true });
+        for heard in [Source::Storms, Source::Others] {
+            let unread = crate::alerts::read(r#"{"features":[]}"#).map(|list| crate::alerts::List { incomplete: true, ..list });
+            s.hear_alerts(heard, crate::recovery::now_ms(), unread.ok());
+            assert_eq!(s.status(&outside), Status::Incomplete, "one that can't be read may be there");
+            s.hear_warnings(Some(list.clone()));
+        }
+        s.hear_alerts(Source::Others, crate::recovery::now_ms(), None);
+        assert_eq!(s.status(&outside), Status::Incomplete, "without the long list, the short one isn't an all-clear");
         s.hear_warnings(Some(list.clone()));
         assert!(matches!(s.status(&inside), Status::Warned(_, 0)));
 

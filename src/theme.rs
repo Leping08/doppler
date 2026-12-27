@@ -4,6 +4,8 @@
 use rune::{Color, ColorScheme};
 use serde::{Deserialize, Serialize};
 
+use crate::kinds::{Family, Kind};
+
 /// The map the user chose. The controls go with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -185,6 +187,29 @@ impl Theme {
 
     pub fn sunset(self) -> Color {
         Color::srgb(self.pick(0xff945a, 0xc24a0c))
+    }
+
+    /// Warnings and watches, sRGB, 0..=255. The Weather Service's own yellow for tornado watches and dark red for flash
+    /// floods are lost beside the other warnings and the echoes, so those two differ. The rest go by what they're of, in
+    /// colours that the urgent ones and the strong echoes don't have.
+    pub fn warning(self, kind: Kind) -> [u8; 3] {
+        match kind {
+            Kind::Tornado => [255, 69, 84],
+            Kind::Severe => [255, 196, 66],
+            Kind::FlashFlood => [84, 224, 92],
+            Kind::TornadoWatch => [168, 120, 255],
+            Kind::SevereWatch => [226, 116, 156],
+            Kind::Pressing(family) | Kind::Slow(family) => match family {
+                Family::Civil => self.pick([240, 243, 250], [44, 50, 62]),
+                Family::Tropical => self.pick([255, 104, 218], [190, 20, 150]),
+                Family::Wind => self.pick([214, 178, 132], [138, 94, 36]),
+                Family::Winter => self.pick([138, 208, 255], [18, 116, 196]),
+                Family::Water => self.pick([64, 200, 188], [0, 124, 118]),
+                Family::Heat => self.pick([255, 142, 98], [190, 72, 22]),
+                Family::Sea => self.pick([116, 148, 206], [66, 92, 150]),
+                Family::New => self.pick([180, 188, 202], [92, 100, 112]),
+            },
+        }
     }
 
     /// Wildfires' names.

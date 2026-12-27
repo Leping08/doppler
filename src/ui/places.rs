@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::notify::{self, Remedy};
+use crate::panel;
 use crate::places::{Editing, NAME_MAX, Place, Status, tidy};
 
 const NAME: TextStyle = TextStyle::new(12.5, 600.0);
@@ -85,10 +86,10 @@ pub fn pins(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
 
 pub fn color(t: Theme, status: &Status) -> Color {
     match status {
-        Status::Unknown | Status::Outside | Status::Unchecked { warnings: false } => t.soft(),
-        Status::Incomplete | Status::Unchecked { warnings: true } => t.amber(),
+        Status::Unknown | Status::Outside => t.soft(),
+        Status::Incomplete | Status::Unchecked => t.amber(),
         Status::Clear => t.accent(),
-        Status::Warned(w, _) => rgb(w.kind.color()),
+        Status::Warned(w, _) => rgb(t.warning(w.kind)),
     }
 }
 
@@ -127,25 +128,26 @@ fn notes(s: &State) -> Vec<(&'static str, Color)> {
     } else if s.places.is_empty() {
         notes.push(("Save a place, such as home or a school, to be told when a warning covers it.", t.soft()));
     }
-    if s.warnings.link == Link::Offline && !s.places.is_empty() {
+    if s.warnings.link() == Link::Offline && !s.places.is_empty() {
         notes.push(("Can\u{2019}t reach the National Weather Service, so new warnings won\u{2019}t show. Trying again.", t.amber()));
+    } else if s.warnings.others.link == Link::Offline && !s.places.is_empty() {
+        notes.push(("Only tornado, severe thunderstorm and flash flood alerts are up to date. Trying again for the rest.", t.amber()));
     }
     notes
 }
 
 fn place_row(s: &State, index: usize, place: &Place) -> El {
     let t = s.theme;
-    let status = s.status(place);
+    let (status, now) = (s.status(place), jiff::Zoned::now());
     let (words, key) = match &status {
-        Status::Unknown if s.warnings.link == Link::Connecting => ("Checking for warnings".to_owned(), None),
+        Status::Unknown if s.warnings.link() == Link::Connecting => ("Checking for warnings".to_owned(), None),
         Status::Unknown => ("Unknown".to_owned(), None),
         Status::Outside => ("Not covered by the Weather Service".to_owned(), None),
-        Status::Incomplete => ("Some alerts couldn\u{2019}t be read".to_owned(), None),
-        Status::Unchecked { warnings: true } => ("Can\u{2019}t check every warning yet".to_owned(), None),
-        Status::Unchecked { warnings: false } => ("Can\u{2019}t check watches yet".to_owned(), None),
-        Status::Clear => ("No storm or flash flood alerts".to_owned(), None),
-        Status::Warned(w, 0) => (format!("{} \u{b7} {}", w.title(), warnings::remaining(w)), Some(w.key.clone())),
-        Status::Warned(w, more) => (format!("{} and {more} more \u{b7} {}", w.title(), warnings::remaining(w)), Some(w.key.clone())),
+        Status::Incomplete => ("Some warnings are missing".to_owned(), None),
+        Status::Unchecked => ("Can\u{2019}t check every warning yet".to_owned(), None),
+        Status::Clear => ("No warnings".to_owned(), None),
+        Status::Warned(w, 0) => (format!("{} \u{b7} {}", w.title(), panel::remaining(w, &now)), Some(w.key.clone())),
+        Status::Warned(w, more) => (format!("{} and {more} more \u{b7} {}", w.title(), panel::remaining(w, &now)), Some(w.key.clone())),
     };
     let spoken = format!("{}, {words}. Go there", place.name);
     let mut note = row().child(text(words).font(SMALL).color(if key.is_some() { t.ink() } else { t.soft() }).truncate());
@@ -252,7 +254,7 @@ fn alert_note(s: &State) -> El {
             note = note.child(row().child(action(t, "fix-alerts", name, move |s| s.fix_alerts(remedy))));
         }
     }
-    let needs = "Alerts cover tornadoes, severe thunderstorms and flash floods only. Doppler must be running, though you can close its window, and your Mac awake. A Focus can silence them.";
+    let needs = "Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. Doppler must be running, though you can close its window, and your Mac awake. A Focus can silence them.";
     note.child(text(needs).font(SMALL).color(t.soft()).wrap().w_full())
 }
 
@@ -266,18 +268,23 @@ pub fn scene(s: &mut State) {
         event: "Tornado Warning".into(),
         areas: "Canadian, OK; Oklahoma, OK".into(),
         office: "NWS Norman OK".into(),
+        starts: None,
         expires: jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 24 * 60).unwrap_or_default(),
+        open_ended: false,
         tags: vec!["Considerable threat".into(), "Tornado: observed".into()],
         motion: None,
         track: None,
         body: "A made-up warning.".into(),
         zones: Vec::new(),
         rings: vec![corners.to_vec()],
+        area: Default::default(),
+        parts: Vec::new(),
     };
     let places = [("Home", 48_000.0, 275.0), ("Lake house", 120_000.0, 140.0), ("Grandma and Grandpa\u{2019}s house", 95_000.0, 35.0)];
-    s.places = places.map(|(name, metres, bearing)| Place { zones: vec!["OKC109".into()], ..Place::new(name, at(metres, bearing)) }).to_vec();
+    s.places = places.map(|(name, metres, bearing)| Place { zones: ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned).to_vec(), ..Place::new(name, at(metres, bearing)) }).to_vec();
     s.location.at = Some(at(60_000.0, 200.0));
-    (s.warnings.list, s.warnings.link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
+    s.warnings.stage(vec![warning]);
+    s.staged = true;
     (s.open, s.notifications.permission) = (Some(Open::Places), Some(notify::Permission::Allowed));
     s.name_place(at(60_000.0, 200.0));
 }

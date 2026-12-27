@@ -4,7 +4,7 @@ use super::menus::{divider, toggle};
 use super::*;
 use crate::layers::Layer;
 
-const WEATHER: [Layer; 5] = [Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Hurricanes, Layer::Fires];
+const WEATHER: [Layer; 6] = [Layer::Warnings, Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Hurricanes, Layer::Fires];
 const ON_THE_MAP: [Layer; 3] = [Layer::Names, Layer::Sun, Layer::Values];
 /// What adds to the sun's layer, listed under it.
 const SUN: [Layer; 2] = [Layer::SunCard, Layer::SunRing];

@@ -175,7 +175,7 @@ pub fn scene(s: &mut State) {
     s.size = [1280.0, 820.0];
     s.site = geo::site("KPUX").expect("KPUX is embedded");
     s.camera = geo::Camera::around(geo::Point::from_lat_lon(38.42, -105.3), 75_000.0, s.size);
-    s.warnings.link = Link::Live;
+    s.warnings.stage(Vec::new());
 }
 
 /// The same under the example forecast's smoke.

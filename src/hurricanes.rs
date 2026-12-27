@@ -239,6 +239,11 @@ impl std::ops::Deref for Hurricane {
 }
 
 impl Hurricane {
+    /// The map shows its warnings along the coast.
+    pub fn marks_warned_coasts(&self) -> bool {
+        self.forecast.as_ref().is_some_and(|f| f.coasts.iter().any(|(coast, _)| !coast.is_watch()))
+    }
+
     pub fn title(&self) -> String {
         match &self.forecast {
             // It words the odd ones best, such as "Remnants of Nineteen-E".

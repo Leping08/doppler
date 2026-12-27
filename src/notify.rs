@@ -1,24 +1,29 @@
 //! Tells the user when a warning covers one of their saved places.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use jiff::{Timestamp, Zoned};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, Zoned};
 use rune::AppHandle;
 use rune_notify::{Notification, PermissionOptions};
+use serde::{Deserialize, Serialize};
 
 pub use rune_notify::Permission;
 
-use crate::alerts::{self, Warning};
+use crate::alerts::{self, Kind, Warning};
+use crate::kinds;
 use crate::places::Place;
 use crate::track;
 use crate::units::{self, Units};
-use crate::{Link, State};
+use crate::zones::Finder;
+use crate::{Link, State, files};
 
 /// The user-info entry that says which warning a notification is about.
 const WARNING: &str = "warning";
 
 /// How bad a warning's tags make it. An alert is posted again only when one of these goes up.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Severity {
     /// Considerable, then destructive or catastrophic.
     threat: u8,
@@ -54,7 +59,7 @@ impl Severity {
 }
 
 /// An alert already posted: one warning at one place.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Told {
     /// The warning's key, or that of the whole watch.
     key: String,
@@ -64,14 +69,22 @@ pub struct Told {
     expires: Timestamp,
 }
 
+impl Told {
+    /// Whether the same key would still mean the same warning. One that has ended is remembered for a day, since it may
+    /// have been extended while the Mac slept, but not into another year, when the offices start their numbers again.
+    fn is_fresh(&self, now: Timestamp) -> bool {
+        let year = |t: Timestamp| t.to_zoned(TimeZone::UTC).year();
+        self.expires > now || self.expires + SignedDuration::from_hours(24) > now && year(self.expires) == year(now)
+    }
+}
+
 /// An alert to post.
 #[derive(Debug, PartialEq)]
 pub struct Notice {
     /// The warning's key.
     pub key: String,
     event: String,
-    /// A watch: worth knowing, not worth a sound.
-    quiet: bool,
+    kind: Kind,
     /// Every saved place it covers, since this takes the place of the warning's last alert.
     places: Vec<String>,
     /// It got worse somewhere the user already knows about, and covers nowhere new.
@@ -79,32 +92,37 @@ pub struct Notice {
     tags: Vec<String>,
     /// When the storm comes near one of those places, if its path is known.
     arrival: Option<String>,
+    /// When it starts, if it hasn't yet.
+    starts: Option<Timestamp>,
     expires: Timestamp,
+    open_ended: bool,
+    /// The names of all the warnings, when it's of several.
+    of: Vec<String>,
 }
 
 /// The alerts to post, and what has been told once they are: each warning that newly covers a
-/// place, or has got worse since the user last heard.
-pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned, units: Units) -> (Vec<Notice>, Vec<Told>) {
+/// place, or has got worse since the user last heard. `may_tell` holds back those that can wait or aren't up to date.
+pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], may_tell: impl Fn(&Warning) -> bool, now: &Zoned, units: Units) -> (Vec<Notice>, Vec<Told>) {
+    // One that drops out of a list and comes back is the same warning.
+    let mut told: Vec<Told> = told.iter().filter(|t| t.is_fresh(now.timestamp())).cloned().collect();
     let mut notices = Vec::new();
-    // One that drops out of a list and comes back before it expires is the same warning.
-    let listed = |t: &Told| warnings.iter().any(|w| w.whole() == t.key);
-    let mut told: Vec<Told> = told.iter().filter(|t| listed(t) || t.expires > now.timestamp()).cloned().collect();
-    for w in warnings {
+    for w in warnings.iter().filter(|w| may_tell(w)) {
         let covered: Vec<&Place> = places.iter().filter(|p| w.covers(p)).collect();
         let (new, worse) = tell(&mut told, w, &covered);
         if !new.is_empty() || worse {
             notices.push(Notice::of(w, &covered, &new, now, units));
         }
     }
-    (notices, told)
+    (Notice::together(notices), told)
 }
 
 /// Counts a warning as told of at the places it covers. Says which of them it's news to, and whether
 /// it got worse at any of the others.
 fn tell(told: &mut Vec<Told>, w: &Warning, covered: &[&Place]) -> (Vec<[f64; 2]>, bool) {
-    let severity = Severity::of(&w.tags);
     let (mut new, mut worse) = (Vec::new(), false);
-    for at in covered.iter().map(|p| [p.lat, p.lon]) {
+    for place in covered {
+        let (at, w) = ([place.lat, place.lon], w.at(&[place]));
+        let severity = Severity::of(&w.tags);
         match told.iter_mut().find(|t| t.key == w.whole() && t.at == at) {
             Some(t) => {
                 worse |= severity.worse_than(t.severity);
@@ -125,16 +143,45 @@ impl Notice {
         // Where the storm is still to come matters most, then the places this is news to.
         let arrivals = covered.iter().filter_map(|p| Some((track::arrival(w, p, now.timestamp(), now.time_zone(), units)?, new.contains(&[p.lat, p.lon]))));
         let arrival = arrivals.min_by_key(|(a, new)| (a.past, !new, a.at)).map(|(a, _)| a.text);
+        let w = w.at(covered);
         Self {
             key: w.key.clone(),
             event: w.title(),
-            quiet: w.kind.is_watch(),
+            kind: w.kind,
             places: covered.iter().map(|p| p.name.clone()).collect(),
             worse: new.is_empty(),
             tags: w.tags.clone(),
             arrival,
+            starts: w.still_to_start(now.timestamp()),
             expires: w.expires,
+            open_ended: w.open_ended,
+            of: Vec::new(),
         }
+    }
+
+    /// Makes one alert of the slow warnings when there are several. The first launch, a new place and a winter storm can
+    /// all bring a handful at once, and none of them is worth more than a glance.
+    fn together(notices: Vec<Self>) -> Vec<Self> {
+        let (slow, mut notices): (Vec<_>, Vec<_>) = notices.into_iter().partition(|n| matches!(n.kind, Kind::Slow(_)));
+        if slow.len() < 2 {
+            notices.extend(slow);
+            return notices;
+        }
+        let mut places: Vec<String> = Vec::new();
+        for place in slow.iter().flat_map(|n| &n.places) {
+            if !places.contains(place) {
+                places.push(place.clone());
+            }
+        }
+        let of: Vec<String> = slow.iter().map(|n| n.event.clone()).collect();
+        let first = slow.into_iter().next().expect("there are at least two");
+        notices.push(Self { event: format!("{} warnings", of.len()), of, places, ..first });
+        notices
+    }
+
+    /// One that has the same takes its place on the screen. One of several must not take the place of the first's own.
+    fn id(&self) -> String {
+        if self.of.is_empty() { self.key.clone() } else { format!("{} and {} more", self.key, self.of.len() - 1) }
     }
 
     fn title(&self) -> String {
@@ -149,9 +196,19 @@ impl Notice {
     /// When it ends, on the Mac's clock, when the storm arrives, then what to expect most.
     fn body(&self, now: &Zoned) -> String {
         const MOST: usize = 2;
-        let ends = units::clock(self.expires, now);
+        if !self.of.is_empty() {
+            let mut names: Vec<(&str, usize)> = Vec::new();
+            for name in &self.of {
+                match names.iter_mut().find(|n| n.0 == name) {
+                    Some(n) => n.1 += 1,
+                    None => names.push((name, 1)),
+                }
+            }
+            return names.into_iter().map(|(name, n)| if n == 1 { name.to_owned() } else { format!("{n} {}", kinds::plural(name)) }).collect::<Vec<_>>().join(", ");
+        }
+        let lasts = units::lasts(self.starts, self.expires, self.open_ended, now);
         let hazard = self.tags.iter().take(MOST).cloned().collect::<Vec<_>>().join(", ");
-        let words = [if self.worse { "Now more severe." } else { "" }.to_owned(), format!("Until {ends}."), self.arrival.as_ref().map_or_else(String::new, |a| format!("{a}.")), hazard];
+        let words = [if self.worse { "Now more severe." } else { "" }.to_owned(), format!("{lasts}."), self.arrival.as_ref().map_or_else(String::new, |a| format!("{a}.")), hazard];
         words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
     }
 }
@@ -196,8 +253,8 @@ impl Notifier {
     }
 
     fn post(&self, notice: &Notice) {
-        let alert = Notification::new(&notice.key, notice.title()).body(notice.body(&Zoned::now()));
-        rune_notify::post(&alert.info(WARNING, &notice.key).sound(!notice.quiet));
+        let alert = Notification::new(notice.id(), notice.title()).body(notice.body(&Zoned::now()));
+        rune_notify::post(&alert.info(WARNING, &notice.key).sound(!notice.kind.is_quiet()));
     }
 }
 
@@ -240,6 +297,32 @@ pub struct Notifications {
     pub notifier: Option<Notifier>,
 }
 
+impl Notifications {
+    /// With what earlier launches told, so that a warning that lasts for days isn't told of again with each.
+    pub fn kept() -> Self {
+        let told = file().and_then(|file| std::fs::read_to_string(file).ok()).and_then(|json| serde_json::from_str(&json).ok());
+        Self { told: told.unwrap_or_default(), ..Self::default() }
+    }
+
+    /// Keeps what has been told. If it can't, the worst to come of it is an alert twice.
+    fn take(&mut self, told: Vec<Told>) {
+        if told == self.told {
+            return;
+        }
+        self.told = told;
+        // Snapshots and tests post nothing.
+        if let Some(file) = file().filter(|_| self.notifier.is_some())
+            && let Err(error) = files::replace(&file, &serde_json::to_string(&self.told).expect("what was told is plain data"), false)
+        {
+            eprintln!("notifications: {error}");
+        }
+    }
+}
+
+fn file() -> Option<PathBuf> {
+    Some(files::folder()?.join("told.json"))
+}
+
 impl State {
     /// Asks permission the first time; after that macOS answers for the user.
     pub fn ask_for_alerts(&self) {
@@ -258,7 +341,7 @@ impl State {
         self.notifications.permission = Some(permission);
         if !permission.is_allowed() {
             // Any just posted may never have shown.
-            self.notifications.told.clear();
+            self.notifications.take(Vec::new());
         }
         self.alert_places();
     }
@@ -277,11 +360,14 @@ impl State {
     /// Posts what's new at the saved places. Nothing counts as told while alerts are off, so
     /// turning them on brings any warning still in force.
     pub fn alert_places(&mut self) {
-        if self.warnings.link != Link::Live || !self.notifications.permission.is_some_and(Permission::is_allowed) {
+        if !self.notifications.permission.is_some_and(Permission::is_allowed) {
             return;
         }
-        let (notices, told) = decide(&self.places, &self.warnings.list, &self.notifications.told, &Zoned::now(), self.units);
-        self.notifications.told = told;
+        // Slow warnings wait for zones being looked up, so that a place's come together.
+        let asking = self.zone_finder.as_ref().is_some_and(Finder::is_asking);
+        let may_tell = |w: &Warning| self.warnings.is_live(w.kind) && !(asking && matches!(w.kind, Kind::Slow(_)));
+        let (notices, told) = decide(&self.places, &self.warnings.list, &self.notifications.told, may_tell, &Zoned::now(), self.units);
+        self.notifications.take(told);
         if let Some(notifier) = &self.notifications.notifier {
             notices.iter().for_each(|n| notifier.post(n));
         }
@@ -304,7 +390,7 @@ impl State {
             self.show_radar();
             self.show_newest();
             self.select(&key);
-        } else if self.warnings.link == Link::Live {
+        } else if self.warnings.link() == Link::Live && self.warnings.others.link == Link::Live {
             self.say("That alert isn\u{2019}t in the latest list. It may have ended");
         } else {
             self.notifications.clicked = Some(key);
@@ -315,7 +401,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::alerts::Kind;
     use crate::geo::Point;
 
     fn place(name: &str, lon: f64) -> Place {
@@ -331,13 +416,17 @@ mod tests {
             event: "Tornado Warning".into(),
             areas: String::new(),
             office: String::new(),
+            starts: None,
             expires: "2026-12-26T21:15:00Z".parse().unwrap(),
+            open_ended: false,
             tags: tags.iter().map(|t| t.to_string()).collect(),
             motion: None,
             track: None,
             body: String::new(),
             zones: Vec::new(),
             rings: vec![corners.to_vec()],
+            area: Arc::default(),
+            parts: Vec::new(),
         }
     }
 
@@ -352,7 +441,7 @@ mod tests {
     }
 
     fn decide(places: &[Place], warnings: &[Warning], told: &[Told], now: &Zoned) -> (Vec<Notice>, Vec<Told>) {
-        super::decide(places, warnings, told, now, Units::default())
+        super::decide(places, warnings, told, |_| true, now, Units::default())
     }
 
     /// The titles posted as each list of warnings arrives in turn.
@@ -415,7 +504,8 @@ mod tests {
     fn what_was_told_is_forgotten_once_the_warning_is_gone_and_expired() {
         let (_, told) = decide(&[place("Home", -97.5)], &[warning("A", -97.0, &[])], &[], &now());
         assert_eq!(decide(&[], &[], &told, &now()).1.len(), 1);
-        assert_eq!(decide(&[], &[], &told, &at("2026-12-26T21:16:00Z")).1, []);
+        assert_eq!(decide(&[], &[], &told, &at("2026-12-27T21:14:00Z")).1.len(), 1, "it may yet turn out to have been extended");
+        assert_eq!(decide(&[], &[], &told, &at("2026-12-27T21:16:00Z")).1, []);
     }
 
     #[test]
@@ -475,8 +565,8 @@ mod tests {
     fn a_watch_is_told_quietly_once_a_place_has_its_zones() {
         let home = Point::from_lat_lon(31.45, -82.885);
         let mut s = State::new();
-        (s.places, s.warnings.list) = (vec![Place::new("Home", home)], Arc::new(crate::alerts::examples()));
-        (s.warnings.link, s.notifications.permission) = (Link::Live, Some(Permission::Allowed));
+        s.warnings.stage(crate::alerts::examples());
+        (s.places, s.notifications.permission) = (vec![Place::new("Home", home)], Some(Permission::Allowed));
         let told = |s: &State| s.notifications.told.iter().filter(|t| s.warnings.list.iter().any(|w| w.key == t.key && w.kind.is_watch())).count();
         s.alert_places();
         assert_eq!(told(&s), 0, "its zones aren't known");
@@ -484,7 +574,7 @@ mod tests {
         assert!(told(&s) > 0);
         let (notices, _) = decide(&s.places, &s.warnings.list, &[], &now());
         for w in s.warnings.list.iter() {
-            assert!(notices.iter().filter(|n| n.key == w.key).all(|n| n.quiet == w.kind.is_watch()));
+            assert!(notices.iter().filter(|n| n.key == w.key).all(|n| n.kind.is_quiet() == w.kind.is_watch()));
         }
     }
 
@@ -517,8 +607,8 @@ mod tests {
     #[test]
     fn a_clicked_alert_shows_the_newest_radar_with_nothing_in_the_way() {
         let mut s = State::new();
-        (s.size, s.warnings.link) = ([1280.0, 820.0], Link::Live);
-        s.warnings.list = Arc::new(crate::alerts::examples());
+        s.size = [1280.0, 820.0];
+        s.warnings.stage(crate::alerts::examples());
         let key = s.warnings.list[0].key.clone();
         s.toggle_section();
         s.playback.at = Some(5);
@@ -527,5 +617,59 @@ mod tests {
         s.open_clicked();
         assert_eq!(s.selected, Some(key));
         assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest());
+    }
+
+    fn cabin() -> Place {
+        Place { zones: ["VAC165", "VAZ026", "fire/VAZ026"].map(str::to_owned).to_vec(), ..place("Cabin", -78.9) }
+    }
+
+    fn real() -> Vec<Warning> {
+        alerts::parse(alerts::WARNINGS).unwrap()
+    }
+
+    const NOON: &str = "2026-12-27T17:00:00Z";
+
+    #[test]
+    fn a_warning_sent_in_pieces_is_told_of_once_and_quietly() {
+        let (notices, told) = decide(&[cabin()], &real(), &[], &at(NOON));
+        assert_eq!(notices.iter().map(Notice::title).collect::<Vec<_>>(), ["Winter Storm Warning: Cabin"]);
+        assert!(notices[0].kind.is_quiet());
+        assert_eq!(notices[0].body(&at(NOON)), "From 11:00 PM until Mon 2:00 PM.");
+        let ridge = Place { zones: ["VAC113", "VAZ507", "fire/VAZ507"].map(str::to_owned).to_vec(), ..place("Ridge", -78.4) };
+        let (both, _) = decide(&[cabin(), ridge], &real(), &[], &at(NOON));
+        assert_eq!((both.len(), both[0].title().as_str(), both[0].body(&at(NOON)).as_str()), (1, "Winter Storm Warning: Cabin and Ridge", "From 11:00 PM until Mon 5:00 PM."), "they're in different parts of it");
+        for action in ["EXT", "EXA", "COR"] {
+            let next = alerts::parse(&alerts::WARNINGS.replace("/O.CON.KLWX.WS", &format!("/O.{action}.KLWX.WS"))).unwrap();
+            assert_eq!(decide(&[cabin()], &next, &told, &at(NOON)).0, [], "{action}");
+        }
+        let worse = alerts::parse(&alerts::WARNINGS.replace("Winter Storm Warning", "Blizzard Warning").replace(".KLWX.WS.W.0004.", ".KLWX.BZ.W.0001.")).unwrap();
+        assert_eq!(decide(&[cabin()], &worse, &told, &at(NOON)).0[0].title(), "Blizzard Warning: Cabin", "an upgrade is news");
+    }
+
+    #[test]
+    fn many_long_warnings_at_first_launch_make_one_quiet_alert() {
+        let home = Place { zones: ["VAC165", "VAZ026", "ANZ633", "AMZ180", "WYZ106", "fire/HIZ341"].map(str::to_owned).to_vec(), ..place("Home", -78.9) };
+        let mut all = real();
+        all.push(warning("A", -70.0, &[]));
+        let (notices, told) = decide(std::slice::from_ref(&home), &all, &[], &at("2026-12-26T21:00:00Z"));
+        assert_eq!(notices.iter().map(Notice::title).collect::<Vec<_>>(), ["Tornado Warning: Home", "5 warnings: Home"]);
+        assert_eq!(notices[1].body(&now()), "Winter Storm Warning, High Wind Warning, Red Flag Warning, 2 Gale Warnings");
+        assert!(!notices[0].kind.is_quiet() && notices[1].kind.is_quiet());
+        // The next launch reads back what was told.
+        let kept: Vec<Told> = serde_json::from_str(&serde_json::to_string(&told).unwrap()).unwrap();
+        assert_eq!((kept == told, decide(&[home], &all, &kept, &now()).0), (true, vec![]));
+    }
+
+    #[test]
+    fn slow_warnings_wait_while_the_others_are_not_up_to_date() {
+        let mut s = State::new();
+        (s.places, s.notifications.permission) = (vec![cabin()], Some(Permission::Allowed));
+        s.warnings.stage(real());
+        s.warnings.others.link = Link::Offline;
+        s.alert_places();
+        assert_eq!(s.notifications.told, []);
+        s.warnings.others.link = Link::Live;
+        s.alert_places();
+        assert_eq!(s.notifications.told.len(), 1);
     }
 }

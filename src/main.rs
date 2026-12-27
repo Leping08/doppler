@@ -4,6 +4,7 @@
 //! interface over the map, which `gpu` draws from the same state.
 
 mod alerts;
+mod areas;
 mod aside;
 mod cells;
 mod command;
@@ -16,6 +17,7 @@ mod forecast;
 mod geo;
 mod gpu;
 mod hurricanes;
+mod kinds;
 mod layers;
 mod level3;
 mod location;
@@ -60,7 +62,7 @@ use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, Key, KeyEvent, PointerEvent, Titlebar, Tx};
 
-use alerts::Warnings;
+use alerts::{Source, Warning, Warnings};
 use command::Command;
 use compare::Side;
 use geo::{Camera, Point, SITES, Site};
@@ -84,7 +86,7 @@ use units::Units;
 const FADE_SECONDS: f64 = 0.35;
 const NOTICE_SECONDS: f64 = 7.0;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Link {
     /// Waiting for a first answer, or for one after sleep or a lost network.
     #[default]
@@ -140,6 +142,8 @@ pub struct State {
     pub list_open: bool,
     /// The list shows watches that cover none of the user's places.
     pub elsewhere_open: bool,
+    /// The kinds of warning whose every one is listed, however many there are.
+    pub open_groups: Vec<String>,
     pub picker: Option<Picker>,
     /// The menu, card or panel that's open.
     pub open: Option<Open>,
@@ -243,6 +247,7 @@ impl State {
             selected: None,
             list_open: false,
             elsewhere_open: false,
+            open_groups: Vec::new(),
             picker: None,
             // Nothing is being watched then, which the panel says.
             open: places_unreadable.then_some(Open::Places),
@@ -276,7 +281,7 @@ impl State {
             places_unreadable,
             saved_places,
             editing: None,
-            notifications: Notifications::default(),
+            notifications: Notifications::kept(),
             location: Location::default(),
             // The clock starts at nought.
             notice: kept.unreadable.then_some(("Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones", NOTICE_SECONDS)),
@@ -387,20 +392,32 @@ impl State {
         } else if let Some(id) = ui::fire_at(self, at).map(|fire| fire.id.clone()) {
             self.close_cards();
             self.fires.selected = Some(id);
-        } else if let Some(key) = self.warnings.list.iter().find(|w| w.contains(ground)).map(|w| w.key.clone()) {
-            // Already in view: show its details without moving the map.
-            self.close_cards();
-            self.selected = Some(key);
-            self.list_open = true;
+        } else if let Some(key) = self.warning_at(ground, |w| !w.kind.is_other()) {
+            self.read_warning(key);
         } else if let Some(id) = ui::burned_at(self, ground).map(|fire| fire.id.clone()) {
             self.close_cards();
             self.fires.selected = Some(id);
         } else if let Some(id) = ui::cone_at(self, ground).map(|h| h.id.clone()) {
             self.select_hurricane(id);
+        } else if let Some(key) = self.warning_at(ground, |w| w.kind.is_other() && Some(&w.key) != self.selected.as_ref()) {
+            // These can cover half the map, so anything smaller comes first, and a second click puts one away.
+            self.read_warning(key);
         } else {
             self.close_cards();
             self.selected = None;
         }
+    }
+
+    /// The most pressing warning on the map at a point.
+    fn warning_at(&self, ground: Point, wanted: impl Fn(&Warning) -> bool) -> Option<String> {
+        self.warnings.list.iter().find(|w| wanted(w) && self.is_on_map(w) && w.contains(ground)).map(|w| w.key.clone())
+    }
+
+    /// Shows the details of a warning that's already in view, without moving the map.
+    fn read_warning(&mut self, key: String) {
+        self.close_cards();
+        self.selected = Some(key);
+        self.list_open = true;
     }
 
     pub fn on_pointer(&mut self, e: PointerEvent, tx: &mut Tx) {
@@ -507,12 +524,14 @@ fn start_feeds(app: AppHandle<State>) {
         s.hear_radar(site, update);
         s.refresh_menu();
     }));
-    let warnings = app.clone();
-    let warnings_feed = alerts::start(move |asked_ms, list| {
-        warnings.update(move |s, _| {
-            if !s.staged {
-                s.hear_alerts(asked_ms, list);
-            }
+    let [storms_feed, others_feed] = [Source::Storms, Source::Others].map(|source| {
+        let warnings = app.clone();
+        alerts::start(source, move |asked_ms, list| {
+            warnings.update(move |s, _| {
+                if !s.staged {
+                    s.hear_alerts(source, asked_ms, list);
+                }
+            })
         })
     });
     let national = app.clone();
@@ -545,7 +564,7 @@ fn start_feeds(app: AppHandle<State>) {
         s.zone_finder = Some(zone_finder);
         s.app = Some(own);
         s.radar.feed = Some(feed);
-        s.warnings.feed = Some(warnings_feed);
+        (s.warnings.storms.feed, s.warnings.others.feed) = (Some(storms_feed), Some(others_feed));
         national_feed.send(mosaic::Show::of(s.mosaics.wanted)).ok();
         s.mosaics.feed = Some(national_feed);
         s.ask();
@@ -577,7 +596,7 @@ fn main() {
         .settle_ready(Duration::from_secs(20), |s: &State| {
             // Without a network there is nothing to wait for.
             !s.online()
-                || s.warnings.link == Link::Live
+                || s.warnings.link() == Link::Live
                     && (!s.national || !s.mosaics.list.is_empty())
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()

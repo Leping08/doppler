@@ -6,6 +6,7 @@ mod fires;
 mod forecast;
 mod ground;
 mod hurricanes;
+mod others;
 mod sun;
 
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ use rune_gpu::{
 };
 
 use crate::State;
-use crate::alerts::Warning;
+use crate::alerts::{Kind, Warning};
 use crate::compare::Side;
 use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
 use crate::mosaic::{self, Grid, Mosaic, SHEET_TILES, TILE};
@@ -146,6 +147,7 @@ struct Engine {
     tracks: Option<cells::Tracks>,
     fires: Option<fires::Fires>,
     hurricanes: Option<hurricanes::Hurricanes>,
+    others: Option<others::Others>,
     path: Option<Path>,
     couplet: Option<Couplet>,
     ground: ground::Ground,
@@ -195,6 +197,7 @@ impl Engine {
             tracks: None,
             fires: None,
             hurricanes: None,
+            others: None,
             path: None,
             couplet: None,
             ground: ground::Ground::new(device),
@@ -347,6 +350,9 @@ impl Engine {
         if let Some(fires) = &self.fires {
             fires.draw_ground(pass, &pen, &paint);
         }
+        if let Some(others) = self.others.as_ref().filter(|_| !scene.ahead) {
+            others.draw_ground(pass, &pen, scene);
+        }
         if let Some(texture) = scene.grid.and_then(|grid| self.grids.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
             self.national(pass, texture, pipelines, scene, base);
         }
@@ -396,7 +402,10 @@ impl Engine {
         layer(Layer::State, line(3.0, halo, border[0]));
         layer(Layer::State, line(1.1, ink, border[1]));
 
-        // Warnings go over them: those are for the next minutes, not days.
+        if let Some(others) = &self.others {
+            others.draw_edges(pass, &pen, scene, halo);
+        }
+        // The urgent warnings go over them: those are for the next minutes, not days.
         if let Some(hurricanes) = &self.hurricanes {
             hurricanes.draw(pass, &pen, &paint, scene.hurricane);
         }
@@ -404,7 +413,7 @@ impl Engine {
             fires.draw_marks(pass, &pen, &paint, scene.fires, scene.fire);
         }
         if let Some(shapes) = &self.shapes {
-            shapes.draw(pass, &pen, scene.selected, scene.ahead);
+            shapes.draw(pass, &pen, scene);
         }
         // Over the warnings' shapes and under the selected storm's path.
         if let Some(tracks) = &self.tracks {
@@ -588,7 +597,8 @@ impl Shapes {
         let (mut vertices, mut segments, mut ranges) = (Vec::<[f32; 2]>::new(), Vec::<[f32; 4]>::new(), Vec::new());
         for warning in warnings.iter() {
             let (v, s) = (vertices.len() as u32, segments.len() as u32);
-            for ring in &warning.rings {
+            // The others are drawn on their own, so nothing is drawn for them here.
+            for ring in warning.rings.iter().filter(|_| !warning.kind.is_other()) {
                 let points: Vec<[f32; 2]> = ring.iter().map(|p| p.local()).collect();
                 let flat: Vec<f64> = ring.iter().flat_map(|p| [p.x - ORIGIN.x, p.y - ORIGIN.y]).collect();
                 vertices.extend(earcutr::earcut(&flat, &[], 2).unwrap_or_default().into_iter().map(|i| points[i]));
@@ -606,13 +616,14 @@ impl Shapes {
 
     /// Least urgent first, so a tornado warning is never under a thunderstorm's; the selected one on top. Over a forecast
     /// they're only outlines, since they say what's in effect now rather than then.
-    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, selected: Option<&str>, ahead: bool) {
-        if self.of.is_empty() {
-            return;
-        }
+    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, scene: &Scene<'_>) {
+        let (selected, ahead) = (scene.selected, scene.ahead);
         let (rest, top): (Vec<_>, Vec<_>) = self.of.iter().zip(&self.ranges).rev().partition(|(w, _)| Some(w.key.as_str()) != selected);
         for (chosen, (warning, (fill, outline))) in rest.into_iter().map(|w| (false, w)).chain(top.into_iter().map(|w| (true, w))) {
-            let [r, g, b] = warning.kind.color().map(|c| c as f32 / 255.0);
+            if outline.is_empty() {
+                continue;
+            }
+            let [r, g, b] = scene.theme.warning(warning.kind).map(|c| c as f32 / 255.0);
             if !ahead {
                 pen.fill(pass, [r, g, b, if chosen { 0.16 } else { 0.05 }]);
                 pass.set_vertex_buffer(0, self.vertices.slice(..));
@@ -797,6 +808,9 @@ struct Scene<'a> {
     site: &'static crate::geo::Site,
     hovered_site: Option<&'static crate::geo::Site>,
     selected: Option<&'a str>,
+    /// Which of the other warnings are on the map, by their place among those drawn, and the one whose details are open.
+    others: &'a [bool],
+    other: Option<Kind>,
     /// How many wildfires have a mark, and the one selected.
     fires: usize,
     fire: Option<&'a str>,
@@ -858,6 +872,7 @@ impl Compositor<State> for Map {
         if !hurricanes.is_some_and(|list| engine.hurricanes.as_ref().is_some_and(|h| h.is_of(list))) {
             engine.hurricanes = hurricanes.map(|list| hurricanes::Hurricanes::new(f.device, list));
         }
+        engine.others = others::Others::prepare(engine.others.take(), f.device, &state.warnings.drawn, state.chosen_other().map(|w| &w.area));
         // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
         engine.path = state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
@@ -869,6 +884,7 @@ impl Compositor<State> for Map {
             engine.ground.draw_roads(f.device, f.encoder, state.camera, size, density, state.theme);
         }
         let (device, clear, state) = (f.device, f.rt.clear_color(), &f.rt.state);
+        let others: Vec<bool> = state.warnings.drawn.iter().map(|d| state.are_others_on_map(&d.event)).collect();
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             let side = match site.mark {
                 MAP => Side::Left,
@@ -890,6 +906,8 @@ impl Compositor<State> for Map {
                 site: state.site,
                 hovered_site: state.hovered_site,
                 selected: state.selected.as_deref(),
+                others: &others,
+                other: state.chosen_other().map(|w| w.kind),
                 fires: state.fires.marked(state.camera).len(),
                 fire: state.fires.selected.as_deref(),
                 hurricane: state.hurricanes.selected.as_deref(),
