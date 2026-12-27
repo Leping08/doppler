@@ -14,7 +14,7 @@ use rune::AppHandle;
 use super::downloads::{Contents, Downloads, Files, Totals};
 use super::field::Field;
 use super::picture::{Picture, assemble_each};
-use super::{HOUR_MS, Lead, MODELS, Model, Run};
+use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
 use crate::State;
 use crate::feed::tags;
 use crate::net::{Client, Result, is_passing};
@@ -468,6 +468,10 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
     let &Frame { model: id, field, run, lead } = frame;
     let (model, wanted) = (MODELS[id], || shared.wants(frame));
     from_hosts(id, |host| {
+        let read = |path: &str, pieces: &[Piece]| {
+            let url = address(host, path);
+            shared.downloads.read(&url, pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
+        };
         let files = Files {
             find: &|lead| {
                 if !wanted() {
@@ -478,13 +482,18 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
                 // The next try reads a damaged one again.
                 model.find(&contents, run, lead, field).map(Some).inspect_err(|_| shared.contents.forget(&url))
             },
-            read: &|lead, pieces| {
-                let url = address(host, &model.file(run, lead, field));
-                shared.downloads.read(&url, pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
-            },
+            read: &|lead, pieces| read(&model.file(run, lead, field), pieces),
+        };
+        let beside = || {
+            let Some([file, contents]) = model.beside(run, lead, field).filter(|_| wanted()) else { return Ok(Some(Vec::new())) };
+            let url = address(host, &contents);
+            let pieces = model.find_beside(&shared.contents.get(client, &url)?, run, lead, field).inspect_err(|_| shared.contents.forget(&url))?;
+            read(&file, &pieces)
         };
         let picture = || {
-            let Some(pieces) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
+            let Some(mut pieces) = beside()? else { return Ok(None) };
+            let Some(own) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
+            pieces.extend(own);
             let _turn = shared.unpacking.lock().unwrap_or_else(|e| e.into_inner());
             if !wanted() {
                 return Ok(None);

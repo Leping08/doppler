@@ -28,7 +28,8 @@
 //!   Where two apply it's a mix. Without any, every echo looks like rain, which a note should mention.
 //! - **Pressure** needs nothing more: its lines, highs and lows are worked out in `isobars.rs`.
 //! - **Higher up**, a level is known by its pressure, such as 500 mb, and [`Field::level_mb`] says which one a field is on. Give a
-//!   [`Part::GroundPressure`] first where the level may be under mountains, and those places stay blank.
+//!   [`Part::GroundPressure`] first where the level may be under mountains, and those places stay blank. If that's in another
+//!   file, say which in [`Model::beside`].
 //!   Temperature there comes with the wind, as a [`Part::Value`] with a [`Part::East`] and a [`Part::North`]. Spin comes with a
 //!   [`Part::Height`], which its lines follow. It's relative vorticity in every model: a [`Part::Value`] if that's what the model
 //!   has, a [`Part::AbsoluteSpin`] if the earth's own turning is in it, or the wind, from which `spin.rs` works it out.
@@ -251,6 +252,16 @@ pub trait Model: Sync {
 
     /// Where a field lies in its file, from the list of contents. An error if the list is damaged or for another run.
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found>;
+
+    /// The addresses of a second file with some of a field's pieces, and of its list of contents, if there is one.
+    fn beside(&self, _: Run, _: Lead, _: Field) -> Option<[String; 2]> {
+        None
+    }
+
+    /// Where those lie in it. They go to [`picture::assemble`] before the rest.
+    fn find_beside(&self, _contents: &str, _: Run, _: Lead, field: Field) -> Result<Vec<Piece>> {
+        Err(format!("{} has no second file for {}", self.name(), field.name()).into())
+    }
 }
 
 /// Whose work a model is.

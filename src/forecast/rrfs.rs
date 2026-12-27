@@ -1,8 +1,8 @@
 //! RRFS, NOAA's Rapid Refresh Forecast System: the lower 48 states in 3 km cells, up to 3½ days out, and every 15 minutes for the
-//! first 18 hours. It took over from NAM in November 2026.
+//! first 18 hours. It took over from NAM in November 2026. What's on levels above the ground is in larger files of its own.
 
-use super::field::Field;
-use super::{Found, Lead, Model, Run, noaa};
+use super::field::{Field, Group};
+use super::{Found, Lead, Model, Piece, Run, noaa};
 use crate::net::Result;
 
 pub struct Rrfs;
@@ -28,6 +28,11 @@ impl Rrfs {
 
     fn folder(run: Run) -> String {
         run.stamp("rrfs.%Y%m%d/%H/rrfs.t%Hz.2dfld.3km.")
+    }
+
+    /// What the names of its files with levels begin with. An hour's comes out within a minute of its other one.
+    fn levels(run: Run) -> String {
+        run.stamp("rrfs.%Y%m%d/%H/rrfs.t%Hz.prslev.3km.")
     }
 
     /// The hour a listed file is for, if its list of contents is out. Alaska's files are in the same folder.
@@ -62,7 +67,11 @@ impl Model for Rrfs {
     }
 
     fn note(&self, field: Field) -> Option<&'static str> {
-        (field == Field::Helicity).then_some("The strongest in the hour before")
+        match field {
+            Field::Helicity => Some("The strongest in the hour before"),
+            Field::Spin => Some(noaa::AVERAGED),
+            _ => None,
+        }
     }
 
     /// The runs between these leave most fields out.
@@ -78,9 +87,9 @@ impl Model for Rrfs {
         noaa::QUARTER_HOURS
     }
 
-    /// Between hours it has no storm energy or smoke, and rotation only for the moment itself.
+    /// Between hours it has no storm energy, smoke or anything higher up, and rotation only for the moment itself.
     fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
-        lead.is_whole() || !matches!(field, Field::Cape | Field::Helicity | Field::Smoke | Field::SmokeOverhead)
+        lead.is_whole() || !(matches!(field, Field::Cape | Field::Helicity) || matches!(field.group(), Group::Smoke | Group::UpperAir))
     }
 
     fn ready_minutes(&self, run: Run) -> i64 {
@@ -103,9 +112,10 @@ impl Model for Rrfs {
         Self::hour(run, QUARTERS, key)
     }
 
-    fn file(&self, run: Run, lead: Lead, _: Field) -> String {
+    fn file(&self, run: Run, lead: Lead, field: Field) -> String {
+        let folder = if field.level_mb().is_some() { Self::levels(run) } else { Self::folder(run) };
         let kind = if lead.is_whole() { HOURLY } else { QUARTERS };
-        format!("{}{kind}{:03}.conus.grib2", Self::folder(run), lead.up_to_hours())
+        format!("{folder}{kind}{:03}.conus.grib2", lead.up_to_hours())
     }
 
     fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
@@ -114,6 +124,15 @@ impl Model for Rrfs {
 
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         noaa::storm_field(contents, run, lead, field, &NAMES)
+    }
+
+    /// The files with levels don't have the pressure at the ground.
+    fn beside(&self, run: Run, lead: Lead, field: Field) -> Option<[String; 2]> {
+        (field == Field::TemperatureAloft).then(|| [self.file(run, lead, Field::Pressure), self.contents(run, lead, Field::Pressure)])
+    }
+
+    fn find_beside(&self, contents: &str, run: Run, lead: Lead, _: Field) -> Result<Vec<Piece>> {
+        noaa::pieces(contents, run, &[noaa::ground(noaa::Time::At(lead))])
     }
 }
 
@@ -138,6 +157,7 @@ mod tests {
 36:31936184:d=2026122612:ASNOW:surface:0-18 hour acc fcst:
 0:53936184:d=2026122612:HGT:500 mb:18 hour fcst:
 0:75936184:d=2026122612:HGT:500 mb:18 hour fcst:
+70:76000000:d=2026122612:PRES:surface:18 hour fcst:
 74:77404881:d=2026122612:TMP:2 m above ground:18 hour fcst:
 76:80536264:d=2026122612:DPT:2 m above ground:18 hour fcst:
 83:90050031:d=2026122612:MASSDEN:8 m above ground:18 hour fcst:aerosol=Particulate organic matter dry:aerosol_size <2.5e-06:
@@ -153,13 +173,43 @@ mod tests {
 117:105618506:d=2026122612:CRAIN:surface:18 hour fcst:
 0:127618506:d=2026122612:HGT:500 mb:18 hour fcst:
 140:128888400:d=2026122612:CAPE:surface:18 hour fcst:
+142:130000000:d=2026122612:PWAT:entire atmosphere (considered as a single layer):18 hour fcst:
 144:130920206:d=2026122612:COLMD:entire atmosphere (considered as a single layer):18 hour fcst:aerosol=Particulate organic matter dry:aerosol_size <2.5e-06:
 145:131416846:d=2026122612:COLMD:entire atmosphere (considered as a single layer):18 hour fcst:aerosol=Dust dry:aerosol_size <2.5e-06:
 ";
 
+    /// Lines from the list of its file with levels, which has some water too, but only near the ground.
+    const LEVELS: &str = "\
+203:119607599:d=2026122612:UGRD:250 mb:18 hour fcst:
+204:120464511:d=2026122612:VGRD:250 mb:18 hour fcst:
+205:121324966:d=2026122612:ABSV:250 mb:18 hour fcst:
+338:140000000:d=2026122612:HGT:500 mb:18 hour fcst:
+344:150000000:d=2026122612:UGRD:500 mb:18 hour fcst:
+346:153000000:d=2026122612:ABSV:500 mb:18 hour fcst:
+347:155000000:d=2026122612:O3MR:500 mb:18 hour fcst:
+536:170000000:d=2026122612:TMP:850 mb:18 hour fcst:
+542:180000000:d=2026122612:UGRD:850 mb:18 hour fcst:
+543:182000000:d=2026122612:VGRD:850 mb:18 hour fcst:
+644:190000000:d=2026122612:PWAT:30-0 mb above ground:18 hour fcst:
+";
+
+    #[test]
+    fn levels_come_from_files_of_their_own_and_the_ground_from_the_others() {
+        let places = |field| Rrfs.find(LEVELS, RUN, Lead::hours(18), field).unwrap().pieces.iter().map(|p| p.from).collect::<Vec<_>>();
+        assert_eq!((places(Field::JetStream), places(Field::Spin)), (vec![119607599, 120464511], vec![140000000, 153000000]));
+        assert_eq!(places(Field::TemperatureAloft), [170000000, 180000000, 182000000]);
+        assert!(Rrfs.find(LEVELS, RUN, Lead::hours(18), Field::Moisture).is_err(), "not only the water near the ground");
+        let (levels, others) = ("rrfs.20261226/12/rrfs.t12z.prslev.3km.f006.conus.grib2", "rrfs.20261226/12/rrfs.t12z.2dfld.3km.f006.conus.grib2");
+        assert_eq!((Rrfs.file(RUN, Lead::hours(6), Field::Spin), Rrfs.file(RUN, Lead::hours(6), Field::Moisture)), (levels.to_owned(), others.to_owned()));
+        assert_eq!(Rrfs.beside(RUN, Lead::hours(6), Field::TemperatureAloft), Some([others.to_owned(), format!("{others}.idx")]));
+        assert_eq!(Rrfs.beside(RUN, Lead::hours(6), Field::Spin), None);
+        assert_eq!(Rrfs.find_beside(LIST, RUN, Lead::hours(18), Field::TemperatureAloft).unwrap()[0].from, 76000000);
+        assert!(Rrfs.find_beside(LEVELS, RUN, Lead::hours(18), Field::TemperatureAloft).is_err());
+    }
+
     #[test]
     fn every_field_is_found() {
-        for field in Rrfs.fields() {
+        for field in Rrfs.fields().iter().filter(|field| field.level_mb().is_none()) {
             let found = Rrfs.find(LIST, RUN, Lead::hours(18), *field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
             assert_eq!(found.earlier, None);
         }
@@ -178,7 +228,7 @@ mod tests {
         for field in [Field::Precipitation, Field::Snowfall] {
             assert!(Rrfs.has(RUN, Lead::minutes(315), field) && find(field).unwrap().earlier.is_none());
         }
-        for field in [Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead] {
+        for field in [Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead, Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture] {
             assert!(!Rrfs.has(RUN, Lead::minutes(315), field) && Rrfs.has(RUN, Lead::hours(5), field) && find(field).is_err());
         }
     }

@@ -1,8 +1,8 @@
 //! HRRR, NOAA's High-Resolution Rapid Refresh: the lower 48 states in 3 km cells, run every hour. Most fields come every 15
 //! minutes for the first 18 hours.
 
-use super::field::Field;
-use super::{Earlier, Found, Lead, Model, Run, noaa};
+use super::field::{Field, Group};
+use super::{Earlier, Found, Lead, Model, Part, Run, noaa};
 use crate::net::Result;
 
 pub struct Hrrr;
@@ -59,7 +59,11 @@ impl Model for Hrrr {
     }
 
     fn note(&self, field: Field) -> Option<&'static str> {
-        (field == Field::Helicity).then_some("The strongest in the hour before")
+        match field {
+            Field::Helicity => Some("The strongest in the hour before"),
+            Field::Spin => Some(noaa::AVERAGED),
+            _ => None,
+        }
     }
 
     fn runs(&self) -> &'static [u8] {
@@ -74,9 +78,10 @@ impl Model for Hrrr {
         noaa::QUARTER_HOURS
     }
 
-    /// Between hours it has no pressure, storm energy, snowfall or smoke, and rotation only for the moment itself.
+    /// Between hours it has no pressure, storm energy, snowfall, smoke or anything higher up, and rotation only for the moment
+    /// itself.
     fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
-        lead.is_whole() || !matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity | Field::Smoke | Field::SmokeOverhead)
+        lead.is_whole() || !(matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity) || matches!(field.group(), Group::Smoke | Group::UpperAir))
     }
 
     fn ready_minutes(&self, run: Run) -> i64 {
@@ -115,7 +120,14 @@ impl Model for Hrrr {
             let fell = [("APCP", noaa::GROUND, noaa::Time::Over { from: before, to: lead, what: "acc" }, noaa::AS_IS)];
             return Ok(Found { pieces: noaa::pieces(contents, run, &fell)?, earlier: (before > Lead::hours(0)).then_some(Earlier::Rest(before)) });
         }
-        noaa::storm_field(contents, run, lead, field, &NAMES)
+        let now = noaa::Time::At(lead);
+        let wanted = match field {
+            // It has the wind at 500 mb, but not how fast that turns.
+            Field::Spin => vec![("HGT", "500 mb", now, Part::Height), ("UGRD", "500 mb", now, Part::East), ("VGRD", "500 mb", now, Part::North)],
+            Field::TemperatureAloft => [vec![noaa::ground(now)], noaa::aloft(field, now)].concat(),
+            _ => return noaa::storm_field(contents, run, lead, field, &NAMES),
+        };
+        Ok(Found { pieces: noaa::pieces(contents, run, &wanted)?, earlier: None })
     }
 }
 
@@ -134,8 +146,18 @@ mod tests {
 6:2820593:d=2026122615:REFD:1000 m above ground:6 hour fcst:
 7:3096159:d=2026122615:REFD:4000 m above ground:6 hour fcst:
 10:4800000:d=2026122615:GUST:surface:6 hour fcst:
+11:5900000:d=2026122615:UGRD:250 mb:6 hour fcst:
+12:6700000:d=2026122615:VGRD:250 mb:6 hour fcst:
+15:8000000:d=2026122615:HGT:500 mb:6 hour fcst:
+16:8800000:d=2026122615:TMP:500 mb:6 hour fcst:
+18:9400000:d=2026122615:UGRD:500 mb:6 hour fcst:
+19:10000000:d=2026122615:VGRD:500 mb:6 hour fcst:
+25:14000000:d=2026122615:TMP:850 mb:6 hour fcst:
+28:16000000:d=2026122615:UGRD:850 mb:6 hour fcst:
+29:16700000:d=2026122615:VGRD:850 mb:6 hour fcst:
 41:28960007:d=2026122615:MSLMA:mean sea level:6 hour fcst:
 45:31000000:d=2026122615:MXUPHL:5000-2000 m above ground:5-6 hour max fcst:
+62:50000000:d=2026122615:PRES:surface:6 hour fcst:
 71:52000000:d=2026122615:TMP:2 m above ground:6 hour fcst:
 74:54000000:d=2026122615:DPT:2 m above ground:6 hour fcst:
 76:55000000:d=2026122615:MASSDEN:8 m above ground:6 hour fcst:
@@ -149,6 +171,7 @@ mod tests {
 95:65608855:d=2026122615:CFRZR:surface:6 hour fcst:
 96:65612149:d=2026122615:CRAIN:surface:6 hour fcst:
 107:73000000:d=2026122615:CAPE:surface:6 hour fcst:
+108:81000000:d=2026122615:PWAT:entire atmosphere (considered as a single layer):6 hour fcst:
 111:81501224:d=2026122615:AOTK:entire atmosphere (considered as a single layer):6 hour fcst:
 112:81901891:d=2026122615:COLMD:entire atmosphere (considered as a single layer):6 hour fcst:
 ";
@@ -164,7 +187,9 @@ mod tests {
         assert_eq!(places(Field::Radar)[1..3], [(65612149, Some(73000000)), (65580037, Some(65605511))]);
         assert_eq!(places(Field::Precipitation), [(61000000, Some(63000000))], "the total, not the past hour's");
         assert_eq!((places(Field::Smoke), places(Field::SmokeOverhead)), (vec![(55000000, Some(56000000))], vec![(81901891, None)]));
-        assert_eq!(places(Field::Cape), [(73000000, Some(81501224))]);
+        assert_eq!(places(Field::Cape), [(73000000, Some(81000000))]);
+        assert_eq!(places(Field::Spin), [(8000000, Some(8800000)), (9400000, Some(10000000)), (10000000, Some(14000000))], "from the wind");
+        assert_eq!(places(Field::TemperatureAloft).iter().map(|place| place.0).collect::<Vec<_>>(), [50000000, 14000000, 16000000, 16700000]);
         assert!(Hrrr.find(SIX, RUN, Lead::hours(7), Field::Radar).is_err(), "another hour");
         assert!(Hrrr.find(SIX, Run::new(RUN.ms - HOUR_MS), Lead::hours(6), Field::Radar).is_err(), "another run");
     }
@@ -195,7 +220,7 @@ mod tests {
     fn quarters_have_most_fields_and_rain_goes_on_from_the_hour() {
         let find = |minutes, field| Hrrr.find(QUARTERS_LIST, RUN, Lead::minutes(minutes), field);
         let (has, lacks): (Vec<Field>, Vec<Field>) = Hrrr.fields().iter().partition(|field| Hrrr.has(RUN, Lead::minutes(315), **field));
-        assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead]);
+        assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead, Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture]);
         assert!(has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field)));
         assert_eq!(find(315, Field::Wind).unwrap().pieces[0].from, 15789498, "at the moment, not lately");
         assert_eq!(find(330, Field::Radar).unwrap_err().to_string().split(" for").next(), Some("no CRAIN at surface"));

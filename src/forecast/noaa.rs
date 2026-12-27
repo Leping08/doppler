@@ -61,8 +61,11 @@ pub fn ground(at: Time<'_>) -> Wanted<'_> {
 /// What the two models that work out single storms have, HRRR and RRFS.
 pub const STORM_FIELDS: &[Field] = {
     use Field::*;
-    &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity, Smoke, SmokeOverhead]
+    &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity, Smoke, SmokeOverhead, JetStream, Spin, TemperatureAloft, Moisture]
 };
+
+/// What both should say of spin. See `spin.rs`.
+pub const AVERAGED: &str = "Averaged over 27 km";
 
 /// How one of the two names what the other names differently.
 pub struct Names {

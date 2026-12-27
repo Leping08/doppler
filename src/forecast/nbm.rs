@@ -40,7 +40,7 @@ impl Model for Nbm {
 
     fn fields(&self) -> &'static [Field] {
         use Field::*;
-        &[Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Cape]
+        &[Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Cape, Moisture]
     }
 
     fn note(&self, field: Field) -> Option<&'static str> {
@@ -106,6 +106,7 @@ impl Model for Nbm {
             Field::Wind => &[("WIND", TEN_M, now, AS_IS), ("WDIR", TEN_M, now, Part::Bearing)],
             Field::Gusts => &[("GUST", TEN_M, now, AS_IS)],
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
+            Field::Moisture => &noaa::aloft(field, now),
             _ => return Err(format!("the Blend has no {}", field.name()).into()),
         };
         let earlier = (field.is_total() && since > 0).then_some(Earlier::Rest(Lead::hours(since)));
@@ -127,6 +128,8 @@ mod tests {
 35:35274781:d=2026122612:DPT:2 m above ground:36 hour fcst:
 36:37200000:d=2026122612:DPT:2 m above ground:36 hour fcst:ens std dev
 0:59200000:d=2026122612:HGT:500 mb:36 hour fcst:
+79:72000000:d=2026122612:PWAT:entire atmosphere (considered as a single layer):36 hour fcst:
+80:73000000:d=2026122612:PWAT:entire atmosphere (considered as a single layer):36 hour fcst:50% level
 81:73900000:d=2026122612:APCP:surface:35-36 hour acc fcst:prob >0.254:prob fcst 255/255
 99:88232147:d=2026122612:APCP:surface:35-36 hour acc fcst:
 100:89297508:d=2026122612:APCP:surface:30-36 hour acc fcst:
@@ -157,6 +160,7 @@ mod tests {
             (Field::Wind, vec![175519313, 166028078], None),
             (Field::Gusts, vec![167383889], None),
             (Field::Cape, vec![12406553], None),
+            (Field::Moisture, vec![72000000], None),
         ];
         assert_eq!(known.len(), Nbm.fields().len());
         for (field, places, earlier) in known {

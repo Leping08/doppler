@@ -185,7 +185,6 @@ impl Model for Ecmwf {
         const ICE: Part = Part::Falling(|code| ice(code).then_some(Kind::Mix));
         let (as_is, celsius) = (Part::Value(|value| value), Part::Value(|kelvin| kelvin - 273.15));
         let (rain, snow) = (("tp", "", Part::Value(self.water())), ("sf", "", Part::Snow(self.water())));
-        // Each one's name, its level if it's on one, and what it's for.
         let wanted: &[(&str, &str, Part)] = match (field, self) {
             (Field::Rate, Ecmwf::Ifs) => &[rain, snow, ("ptype", "", ICE)],
             (Field::Rate, Ecmwf::Aifs) => &[rain, snow],
@@ -201,21 +200,36 @@ impl Model for Ecmwf {
             (Field::JetStream, _) => &[("u", "250", Part::East), ("v", "250", Part::North)],
             (Field::Spin, Ecmwf::Ifs) => &[("gh", "500", Part::Height), ("vo", "500", Part::Value(|a_second| a_second * 1e5))],
             (Field::Spin, Ecmwf::Aifs) => &[("gh", "500", Part::Height), ("u", "500", Part::East), ("v", "500", Part::North)],
+            // The pressure at the ground is in the other file.
+            (Field::TemperatureAloft, _) if run.fine => &[("t", "850", celsius), ("u", "850", Part::East), ("v", "850", Part::North)],
             (Field::TemperatureAloft, _) => &[("sp", "", Part::GroundPressure), ("t", "850", celsius), ("u", "850", Part::East), ("v", "850", Part::North)],
             (Field::Moisture, Ecmwf::Ifs) => &[("tcwv", "", as_is)],
             _ => return Err(format!("{} has no {}", self.name(), field.name()).into()),
         };
-        let lines = lines(contents, run, lead)?;
-        let find = |(name, level, part): &(&str, &str, Part)| {
-            // Gusts since three hours before have that in their name, from hour 93 to 144.
-            let is = |line: &&Line| line.level == *level && (line.param == *name || *name == "10fg" && line.param == "10fg3");
-            let line = lines.iter().find(is).ok_or_else(|| format!("no {name}{level} at {lead}"))?;
-            Ok(Piece { from: line.from, to: Some(line.from + line.length), nth: 0, part: *part })
-        };
         let before = self.before(run, lead);
         let earlier = (field == Field::Rate && before > Lead::hours(0)).then_some(Earlier::Before(before));
-        Ok(Found { pieces: wanted.iter().map(find).collect::<Result<_>>()?, earlier })
+        Ok(Found { pieces: pieces(contents, run, lead, wanted)?, earlier })
     }
+
+    fn beside(&self, run: Run, lead: Lead, field: Field) -> Option<[String; 2]> {
+        (run.fine && field == Field::TemperatureAloft).then(|| [self.file(run, lead, Field::Pressure), self.contents(run, lead, Field::Pressure)])
+    }
+
+    fn find_beside(&self, contents: &str, run: Run, lead: Lead, _: Field) -> Result<Vec<Piece>> {
+        pieces(contents, run, lead, &[("sp", "", Part::GroundPressure)])
+    }
+}
+
+/// Where each of these lies, from an index: its name, its level if it's on one, and what it's for.
+fn pieces(contents: &str, run: Run, lead: Lead, wanted: &[(&str, &str, Part)]) -> Result<Vec<Piece>> {
+    let lines = lines(contents, run, lead)?;
+    let find = |(name, level, part): &(&str, &str, Part)| {
+        // Gusts since three hours before have that in their name, from hour 93 to 144.
+        let is = |line: &&Line| line.level == *level && (line.param == *name || *name == "10fg" && line.param == "10fg3");
+        let line = lines.iter().find(is).ok_or_else(|| format!("no {name}{level} at {lead}"))?;
+        Ok(Piece { from: line.from, to: Some(line.from + line.length), nth: 0, part: *part })
+    };
+    wanted.iter().map(find).collect()
 }
 
 /// Whether a kind of precipitation is freezing rain or drizzle, a mix of rain and snow, or ice pellets.
@@ -301,6 +315,12 @@ mod tests {
         assert_eq!(fine, "20261226/06z/ifs/0p1/oper/20261226060000-24h-oper-fc-sfc.index");
         assert_eq!((Ecmwf::Ifs.listed(run.finer(), &fine), Ecmwf::Ifs.listed(run, &fine)), (Some(24), None));
         assert_eq!(Ecmwf::Ifs.listed(run.finer(), &fine.replace("-sfc", "-pl")), None, "what's above the ground");
+        let level = |run| Ecmwf::Ifs.file(run, Lead::hours(24), Field::Spin);
+        assert_eq!([level(run), level(run.finer())], ["20261226/06z/ifs/0p25/oper/20261226060000-24h-oper-fc.grib2", "20261226/06z/ifs/0p1/oper/20261226060000-24h-oper-fc-pl.grib2"]);
+        // The finer files with levels lack the pressure at the ground.
+        let beside = |run| Ecmwf::Ifs.beside(run, Lead::hours(24), Field::TemperatureAloft);
+        assert_eq!((beside(run), beside(run.finer()).map(|[_, contents]| contents)), (None, Some(fine)));
+        assert_eq!(Ecmwf::Ifs.beside(run.finer(), Lead::hours(24), Field::Spin), None);
     }
 
     /// Lines of an index, each 1000 bytes long. Those on a level have it after an @.
@@ -343,6 +363,9 @@ mod tests {
         let list = index("20261226", 6, &["u@850", "v@850", "u@250", "v@250", "t@925", "sp"]);
         let find = |contents: &str, field| Ecmwf::Ifs.find(contents, run, Lead::hours(6), field);
         assert_eq!(find(&list, Field::JetStream).unwrap().pieces.iter().map(|p| p.from).collect::<Vec<_>>(), [2000, 3000]);
+        let finer = index("20261226", 6, &["t@850", "u@850", "v@850"]);
+        assert_eq!(Ecmwf::Ifs.find(&finer, run.finer(), Lead::hours(6), Field::TemperatureAloft).unwrap().pieces.len(), 3);
+        assert_eq!(Ecmwf::Ifs.find_beside(&list, run.finer(), Lead::hours(6), Field::TemperatureAloft).unwrap()[0].from, 5000);
         assert_eq!(find(&list, Field::TemperatureAloft).unwrap_err().to_string(), "no t850 at 6:00", "a missing level says so");
         for other in [list.replace("\"fc\"", "\"pf\", \"number\": \"7\""), list.replace("\"fc\"", "\"em\"")] {
             assert!(find(&other, Field::JetStream).is_err(), "{other}");
