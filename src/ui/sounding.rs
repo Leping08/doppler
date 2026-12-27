@@ -161,7 +161,10 @@ fn reasons(s: &State, shown: &Shown, now: &Zoned) -> Vec<String> {
     let (choice, side) = (&shown.choice, s.sounding_side());
     let (map, maker) = (MODELS[s.forecast.model_in(side)].name(), choice.ask.maker.name());
     let mut reasons = Vec::new();
+    let many = MODELS[s.forecast.model_in(side)].members().is_some();
     match choice.other {
+        // Every forecast in it has air of its own, and an average of them is no air there could be.
+        _ if many => reasons.push(format!("This is one forecast, the {maker}, and not the many that {map} puts together on the map")),
         Other::No => {}
         Other::Parent if map == "HRRR" => reasons.push("The HRRR on the map is read at only a few heights, so this is from the RAP, the coarser model it starts from".to_owned()),
         Other::Parent => reasons.push(format!("The {map} on the map is read at only a few heights, so this is from the coarser RAP")),
@@ -637,6 +640,16 @@ mod tests {
         let (s, now) = staged(|choice| choice.ask.run = Run::new("2026-12-26T12:00:00Z".parse::<jiff::Timestamp>().unwrap().as_millisecond()));
         let shown = s.soundings.on.as_ref().unwrap().shown.as_ref().unwrap();
         assert_eq!(cell(&s, shown, &now), "5 AM run \u{b7} 13 km cells, nearest 3.2 mi away");
+    }
+
+    #[test]
+    fn over_an_average_it_says_it_is_one_forecast() {
+        for (i, model) in MODELS.iter().enumerate().filter(|(_, model)| model.members().is_some()) {
+            let (mut s, now) = staged(|choice| (choice.ask.maker, choice.other) = (Maker::Gfs, Other::FewHeights));
+            s.choose_model(i);
+            let said = reasons(&s, s.soundings.on.as_ref().unwrap().shown.as_ref().unwrap(), &now);
+            assert_eq!(said[0], format!("This is one forecast, the GFS, and not the many that {} puts together on the map", model.name()));
+        }
     }
 
     #[test]

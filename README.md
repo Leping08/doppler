@@ -46,6 +46,7 @@ Keys do the same things, and the menu bar lists them:
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
 | K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead. Under *Upper air*, the jet stream, spin, temperature and moisture higher up |
+| Click the model's name in the violet bar, then GEFS, Euro ensemble or REFS | See many forecasts together: their average, how far they disagree, or the chance of something like an inch of rain. The three buttons under them choose which, and are dim where there's no such thing |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Press play under the map, or Space | Play or pause the past hour, or a forecast |
@@ -155,6 +156,19 @@ left.
   until then. Euro AI (AIFS) goes 15 days out four times a day, only in 25 km cells. Neither has simulated radar, so they
   show how fast rain and snow fall, averaged since the step before. Euro AI has no moisture
   overhead, as its figure counts the water in clouds too. `forecast/aec.rs` unpacks their fields.
+- Three models run many forecasts from slightly different starts. `forecast/ensemble.rs` has the ways to look at them, with their
+  colours and limits. An average smooths out the worst weather and is no forecast of its own, so the bar, the value at the
+  pointer and each half's header always say it's one, and of how many. A file that doesn't say the same of itself is refused. How
+  far they disagree is the standard deviation: usually about two in three are within that much of the average. `ui/forecast/together.rs` has the words.
+- `forecast/gefs.rs` is NOAA's GEFS: 30 forecasts of the whole world in 25 km cells, out to 10 days four times a day. NOAA leaves
+  out the one that starts from its best guess, and works out no chances. The wind is that of the average, so
+  winds from opposite directions cancel out.
+- `forecast/euro_ensemble.rs` is ECMWF's: 51 forecasts of the whole world in 25 km cells, out to 15 days twice a day. What it works
+  out from them is pressure, the jet stream, temperature aloft, and chances of rain and gusts over 24 hours.
+- `forecast/refs.rs` is NOAA's REFS: up to 14 forecasts by RRFS and HRRR over the lower 48 states in 3 km cells, out to 60 hours four
+  times a day. Fewer of them go past 42 hours, and the count on show follows. Its chances of rain and snow are averaged over 6 to 60 miles
+  around, wider where the forecasts agree less, since storms are often a little off their place. Freezing is for the very spot.
+- A sounding over any of these is from one forecast, the GFS, and says so.
 - `sweep.rs` assembles each pass at each tilt into one byte per gate, and a second for the moments a radar sends in
   two. No value is rounded.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.

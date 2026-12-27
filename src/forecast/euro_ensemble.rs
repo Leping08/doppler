@@ -66,8 +66,8 @@ impl Model for EuroEnsemble {
 
     fn note(&self, field: Field) -> Option<&'static str> {
         match field {
-            Field::Chance(Chance::RainInch) => Some("Its limit is 25 mm, just under an inch"),
-            Field::Chance(Chance::RainTwoInches) => Some("Its limit is 50 mm, just under 2 inches"),
+            Field::Chance(Chance::RainInch) => Some("Over 25 mm, just under an inch"),
+            Field::Chance(Chance::RainTwoInches) => Some("Over 50 mm, just under 2 inches"),
             _ => None,
         }
     }

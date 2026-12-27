@@ -4,6 +4,7 @@
 //! Every scene can be had on the white and satellite maps too, with the look in `settings.json`.
 
 use super::*;
+use crate::forecast::ensemble::{Chance, Spread};
 use crate::sounding::Status;
 use crate::sounding::example::Example;
 
@@ -257,6 +258,23 @@ pub const SCENES: &[Scene] = &[
         s.theme = Theme::Light;
     }),
     ("forecast-beside-ended", forecast::scene_beside_ended),
+    ("forecast-average", |s| forecast::scene_many(s, "gefs", Field::Temperature)),
+    ("forecast-spread", |s| forecast::scene_many(s, "gefs", Field::Spread(Spread::Temperature))),
+    ("forecast-chance", |s| forecast::scene_many(s, "refs", Field::Chance(Chance::RainInch))),
+    ("forecast-many-models", |s| {
+        forecast::scene_many(s, "refs", Field::Temperature);
+        s.open = Some(Open::Models);
+    }),
+    ("forecast-many-fields", |s| {
+        forecast::scene_many(s, "refs", Field::Chance(Chance::RainInch));
+        s.open = Some(Open::Fields);
+    }),
+    ("forecast-beside-average", |s| forecast::scene_beside_average(s, Field::Temperature)),
+    ("forecast-average-rain", |s| forecast::scene_many(s, "refs", Field::Precipitation)),
+    ("forecast-beside-average-models", |s| {
+        forecast::scene_beside_average(s, Field::Temperature);
+        s.open = Some(Open::Models);
+    }),
     // These wait for the feed's own.
     ("sounding", |s| sounding::scene(s, Example::Stormy)),
     ("sounding-capped", |s| sounding::scene(s, Example::Capped)),
@@ -295,6 +313,17 @@ pub const SCENES: &[Scene] = &[
     ("forecast-live-beside-snow", |s| forecast::scene_live_beside(s, ["nbm", "gfs"], Field::Snowfall, 60)),
     ("forecast-live-beside-euro", |s| forecast::scene_live_beside(s, ["gfs", "ifs"], Field::Temperature, 120)),
     ("forecast-live-beside-ended", |s| forecast::scene_live_beside(s, ["rrfs", "gfs"], Field::Precipitation, 120)),
+    ("forecast-live-average", |s| forecast::scene_live(s, "gefs", Field::Temperature, 120)),
+    ("forecast-live-average-rain", |s| forecast::scene_live(s, "refs", Field::Precipitation, 36)),
+    ("forecast-live-average-pressure", |s| forecast::scene_live(s, "ifs_ens", Field::Pressure, 144)),
+    ("forecast-live-spread", |s| forecast::scene_live(s, "gefs", Field::Spread(Spread::Temperature), 120)),
+    ("forecast-live-spread-pressure", |s| forecast::scene_live(s, "ifs_ens", Field::Spread(Spread::Pressure), 144)),
+    ("forecast-live-chance", |s| forecast::scene_live(s, "refs", Field::Chance(Chance::RainHalfInch), 36)),
+    ("forecast-live-chance-freezing", |s| forecast::scene_live(s, "refs", Field::Chance(Chance::Freezing), 30)),
+    ("forecast-live-chance-euro", |s| forecast::scene_live(s, "ifs_ens", Field::Chance(Chance::RainInch), 96)),
+    ("forecast-live-beside-average", |s| forecast::scene_live_beside(s, ["hrrr", "refs"], Field::Temperature, 24)),
+    ("forecast-live-beside-average-rain", |s| forecast::scene_live_beside(s, ["gfs", "gefs"], Field::Precipitation, 96)),
+    ("forecast-live-beside-chances", |s| forecast::scene_live_beside(s, ["refs", "ifs_ens"], Field::Chance(Chance::RainInch), 48)),
     ("forecast-live-blend", |s| forecast::scene_live(s, "nbm", Field::Snowfall, 60)),
     ("offline", crate::recovery::outage),
     ("picker", |s| s.picker = Some(Default::default())),

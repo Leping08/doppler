@@ -6,10 +6,10 @@ use crate::forecast::field::Group;
 const FIELDS_W: f32 = 752.0;
 const MODELS_W: f32 = 412.0 + runs::W;
 pub(super) const PAD: f32 = 8.0;
-const HEAD_H: f32 = 22.0;
+pub const HEAD_H: f32 = 22.0;
 const FIELD_H: f32 = 27.0;
 const CELL_H: f32 = 44.0;
-const CELL_GAP: f32 = 6.0;
+pub const CELL_GAP: f32 = 6.0;
 const ACROSS: usize = 3;
 const HALVES_H: f32 = 34.0;
 
@@ -74,7 +74,8 @@ pub fn model_button(s: &State, now: &Zoned) -> El {
 
 /// The fields on offer, by what they're about.
 fn groups(s: &State) -> Vec<(Group, Vec<Field>)> {
-    let fields = s.forecast.fields();
+    // Seen one way at a time, which the other card chooses.
+    let fields: Vec<Field> = s.forecast.fields().into_iter().filter(|field| field.view() == s.forecast.field().view()).collect();
     let of = |group: Group| fields.iter().copied().filter(|field| field.group() == group).collect::<Vec<_>>();
     Group::ALL.into_iter().map(|group| (group, of(group))).filter(|(_, fields)| !fields.is_empty()).collect()
 }
@@ -84,8 +85,8 @@ pub fn height(s: &State) -> Option<f32> {
     let tall = match s.open.filter(|_| s.forecast.on)? {
         Open::Fields => HEAD_H + groups(s).iter().map(|g| g.1.len()).max().unwrap_or(0) as f32 * FIELD_H,
         Open::Models => {
-            let rows = MODELS.len().div_ceil(ACROSS) as f32;
-            (HEAD_H + rows * (CELL_H + CELL_GAP) + if s.forecast.is_split() { HALVES_H } else { 0.0 }).max(runs::height(s))
+            let rows = MODELS.iter().filter(|model| model.members().is_none()).count().div_ceil(ACROSS) as f32;
+            (HEAD_H + rows * (CELL_H + CELL_GAP) + together::GROUP_H + if s.forecast.is_split() { HALVES_H } else { 0.0 }).max(runs::height(s))
         }
         _ => return None,
     };
@@ -128,7 +129,7 @@ fn fields(s: &State) -> El {
     row().role("radiogroup").label("What to show").w(FIELDS_W).padding(PAD).gap(6.0).children(groups(s).into_iter().map(column))
 }
 
-fn head(t: Theme, name: &'static str) -> El {
+pub fn head(t: Theme, name: &'static str) -> El {
     row().h(HEAD_H).px(9.0).items_center().child(text(name).role("heading").font(CONTROL).color(t.soft()))
 }
 
@@ -143,29 +144,37 @@ fn models(s: &State) -> El {
         choices = choices.child(row().h(HALVES_H).child(halves));
     }
     choices = choices.child(head(t, "Model"));
-    let cells: Vec<El> = MODELS.iter().enumerate().map(|(i, model)| model_cell(s, i, *model)).collect();
+    let cells: Vec<El> = MODELS.iter().enumerate().filter(|(_, model)| model.members().is_none()).map(|(i, model)| model_cell(s, i, *model)).collect();
     let mut cells = cells.into_iter().peekable();
     while cells.peek().is_some() {
         choices = choices.child(row().w_full().pb(CELL_GAP).gap(CELL_GAP).children(cells.by_ref().take(ACROSS)));
     }
+    choices = choices.child(together::group(s));
     let line = el().w(1.0).h_full().fill(t.tint(0.09));
     row().w(MODELS_W).padding(PAD).gap(12.0).child(choices).child(line).child(runs::part(s, &now))
 }
 
 fn model_cell(s: &State, i: usize, model: &'static dyn Model) -> El {
-    let t = s.theme;
-    let on = i == s.forecast.model;
-    let across = s.forecast.is_split() && i == s.forecast.model_in(s.forecast.focus().across());
+    let detail = if i == s.forecast.model { Color::srgb(WHITE).alpha(0.85) } else { s.theme.soft() };
     let (cells, reach) = (cells_of(model), reach_of(model));
-    let (name, detail) = if on { (Color::srgb(WHITE), Color::srgb(WHITE).alpha(0.85)) } else { (t.ink(), t.soft()) };
+    pick(s, i, model, format!("{}, {cells}, {reach} ahead", model.name()), true).h(CELL_H).child(text(format!("{cells}, {reach}")).font(TICK).color(detail))
+}
+
+/// A model to choose, with its name. In a split map, one that has nothing in common with the other half's is dim.
+pub fn pick(s: &State, i: usize, model: &'static dyn Model, label: String, closes: bool) -> El {
+    let t = s.theme;
+    let (on, can) = (i == s.forecast.model, s.forecast.can_choose(i));
+    let across = s.forecast.is_split() && i == s.forecast.model_in(s.forecast.focus().across());
+    let help = if can { about_model(model) } else { format!("{} has nothing in common with {}", model.name(), model_in(s, s.forecast.focus().across()).name()) };
     let cell = col()
         .key(model.id())
         .role("radio")
-        .label(format!("{}, {cells}, {reach} ahead", model.name()))
-        .help(about_model(model))
+        .label(label)
+        .help(help)
         .checked(on)
+        .disabled(!can)
+        .opacity(if can { 1.0 } else { 0.4 })
         .w(118.0)
-        .h(CELL_H)
         .px(10.0)
         .gap(1.0)
         .justify_center()
@@ -175,10 +184,11 @@ fn model_cell(s: &State, i: usize, model: &'static dyn Model) -> El {
         .focusable(true)
         .on_press(move |s: &mut State| {
             s.choose_model(i);
-            s.close_menu();
+            if closes {
+                s.close_menu();
+            }
         })
-        .child(text(model.name()).font(STRONG).color(name))
-        .child(text(format!("{cells}, {reach}")).font(TICK).color(detail));
+        .child(text(model.name()).font(STRONG).color(if on { Color::srgb(WHITE) } else { t.ink() }));
     // The one in the half that isn't being chosen for.
     if across { cell.border(1.5, t.forecast()) } else { cell }
 }

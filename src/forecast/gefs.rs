@@ -52,7 +52,8 @@ impl Model for Gefs {
     }
 
     fn note(&self, field: Field) -> Option<&'static str> {
-        (field == Field::Wind).then_some("Winds from different directions cancel out, so this can be calmer than any one forecast")
+        // It can be calmer than any of the forecasts.
+        (field == Field::Wind).then_some("Opposing winds cancel out")
     }
 
     fn runs(&self) -> &'static [u8] {

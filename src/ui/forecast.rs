@@ -7,6 +7,7 @@
 mod choose;
 pub mod marks;
 mod runs;
+mod together;
 
 pub use choose::{card as choices, height as choices_h};
 pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_playing, scene_total};
@@ -14,6 +15,7 @@ pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_
 use jiff::{Timestamp, ToSpan, Zoned};
 
 use super::*;
+use crate::forecast::ensemble::View;
 use crate::forecast::field::{Field, Kind as Falls, LITTLE_OVERHEAD, LITTLE_SMOKE, LITTLE_SPIN, SNOW_BANDS, epa_category};
 use crate::forecast::picture::{Picture, Reading};
 use crate::forecast::view::{Source, Status, Step, along_steps};
@@ -100,7 +102,11 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
     let time = s.forecast_ms().map(|ms| (when(ms, now), ahead(ms, now_ms)));
     let statuses: Vec<Status> = s.forecast.sides().iter().map(|side| s.forecast.status_in(*side, now_ms)).collect();
     if s.forecast.is_split() {
-        let [left, right] = Side::BOTH.map(|side| model_in(s, side).name());
+        let halves = if s.forecast.models().any(|id| MODELS[id].members().is_some()) {
+            Side::BOTH.map(|side| together::title(s, side)).join(" and ")
+        } else {
+            format!("{} forecasts", Side::BOTH.map(|side| model_in(s, side).name()).join(" and "))
+        };
         // The halves' headers say how each of them is doing.
         let (words, bad) = match time {
             Some((time, ahead)) => (format!("{time} \u{b7} {ahead}"), false),
@@ -108,7 +114,7 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
             None if statuses.contains(&Status::Loading) => ("Finding the newest runs".to_owned(), false),
             None => (trouble(s).to_owned(), true),
         };
-        return (format!("{left} and {right} forecasts \u{b7} {words}"), bad);
+        return (format!("{halves} \u{b7} {words}"), bad);
     }
     let (words, bad) = match (statuses[0], time) {
         (Status::Shown, Some((time, ahead))) => (format!("{time} \u{b7} {}", runs::instead_of_ahead(s).unwrap_or(ahead)), false),
@@ -120,7 +126,14 @@ fn headline(s: &State, now: &Zoned) -> (String, bool) {
         (_, Some((time, _))) => (format!("{time} \u{b7} Loading"), false),
         (_, None) => ("Finding the newest run".to_owned(), false),
     };
-    (format!("{} forecast \u{b7} {words}", s.forecast.model().name()), bad)
+    let name = s.forecast.model().name();
+    let whose = together::what(s, Side::Left).map_or_else(|| format!("{name} forecast"), |what| format!("{name}: {}", lower_first(&what)));
+    (format!("{whose} \u{b7} {words}"), bad)
+}
+
+fn lower_first(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| first.to_lowercase().chain(letters).collect())
 }
 
 /// The run that a half's hour on show comes from.
@@ -189,7 +202,8 @@ fn cells_of(model: &dyn Model) -> String {
 fn about_model(model: &dyn Model) -> String {
     let (far, cells) = (reach_of(model), cells_of(model));
     let quarters = if model.quarters() > 0 { format!(", every 15 minutes for the first {} hours", model.quarters()) } else { String::new() };
-    format!("{}. {}, {cells}, up to {far} ahead{quarters}", model.full_name(), model.covers())
+    let many = together::about(model).map(|many| format!("{many}. ")).unwrap_or_default();
+    format!("{}. {many}{}, {cells}, up to {far} ahead{quarters}", model.full_name(), model.covers())
 }
 
 // ---- the strip
@@ -355,7 +369,7 @@ fn legend(s: &State) -> El {
         let label = row().key(format!("tick-{tick}")).absolute(field.along_legend(value) * LEGEND_W - 16.0, 20.0).w(32.0).justify_center();
         scale = scale.child(label.child(text(tick).font(TICK).color(t.soft())));
     }
-    if let Some(reading) = reading.filter(|r| says(field, r).is_some()) {
+    if let Some(reading) = reading.filter(|r| says(field, r).is_some() && field.along_legend(r.value) >= edges[0]) {
         let marker = el().w(3.0).h(18.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());
         scale = scale.child(marker.key("marker").absolute(field.along_legend(reading.value) * LEGEND_W - 1.5, 1.5).frame_motion(Anim::INSTANT));
     }
@@ -374,8 +388,7 @@ fn snow_band(mm: f32) -> Option<usize> {
 fn notes(s: &State, now: &Zoned) -> El {
     let (t, field, split) = (s.theme, s.forecast.field(), s.forecast.is_split());
     let place = col().key("forecast-notes").grow(1.0).shrink().min_w(0.0).justify_center();
-    let words: Vec<String> = if split { Vec::new() } else { purpose(field).map(str::to_owned).into_iter().chain(particulars(s, Side::Left, now)).collect() };
-    let words = words.join(". ");
+    let (words, more) = if split { Default::default() } else { small_print(s, now) };
     if field.has_kinds() {
         let kinds = Falls::ALL.map(|kind| {
             // A colour from the middle of each.
@@ -388,7 +401,20 @@ fn notes(s: &State, now: &Zoned) -> El {
         let place = place.gap(1.0).child(key);
         return if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).w_full().truncate()) };
     }
-    if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).wrap().w_full()) }
+    if words.is_empty() { place } else { place.help(more).child(text(words).font(SMALL).color(t.soft()).wrap().w_full()) }
+}
+
+/// What the bar has room to say of the colours, and all there is to say.
+fn small_print(s: &State, now: &Zoned) -> (String, String) {
+    let (what_for, others) = (purpose(s.forecast.field()).map(str::to_owned), particulars(s, Side::Left, now));
+    let Some(meaning) = together::meaning(s, now, others.is_empty()) else {
+        let words = what_for.into_iter().chain(others).collect::<Vec<_>>().join(". ");
+        return (words.clone(), words);
+    };
+    // That it's an average matters more than what the field is for.
+    let words = [vec![meaning], others].concat().join(". ");
+    let more = what_for.into_iter().fold(words.clone(), |words, more| format!("{words}. {more}"));
+    (words, more)
 }
 
 /// What a field that's higher up has to do with the weather down here, whichever model it's from.
@@ -405,6 +431,9 @@ fn purpose(field: Field) -> Option<&'static str> {
 /// Why the halves show another field than the one chosen.
 fn instead(s: &State) -> Option<String> {
     let (model, chosen) = s.forecast.lacks_chosen().filter(|_| s.forecast.field() != s.forecast.chosen())?;
+    if chosen.view() != View::Average && MODELS[model].members().is_none() {
+        return Some(format!("{} is one forecast, so this is the average", MODELS[model].name()));
+    }
     let name = if chosen == Field::Rate { "rain and snow rates".to_owned() } else { chosen.name().to_lowercase() };
     Some(format!("{} has no {name}", MODELS[model].name()))
 }
@@ -488,7 +517,8 @@ fn readout(s: &State) -> El {
                 Some(None) => "outside".to_owned(),
                 None => "\u{2013}".to_owned(),
             };
-            format!("{} {value}", model_in(s, side).name())
+            let whose = if model_in(s, side).members().is_some() && field.view() == View::Average { together::title(s, side) } else { model_in(s, side).name().to_owned() };
+            format!("{whose} {value}")
         };
         if readings.iter().all(Option::is_none) { (field.name().to_owned(), field.about().to_owned()) } else { (Side::BOTH.map(value).join(" \u{b7} "), place()) }
     } else {
@@ -496,7 +526,16 @@ fn readout(s: &State) -> El {
             Some(Some(reading)) => {
                 let kind = reading.kind.filter(|_| says(field, &reading).is_some()).map(|kind| format!("{} \u{b7} ", kind.name()));
                 let wind = reading.bearing.filter(|_| !field.is_wind()).map(|from| format!("{} wind \u{b7} ", geo::compass(from)));
-                (value_words(field, &reading, s.units), format!("{}{}", kind.or(wind).unwrap_or_default(), place()))
+                let detail = match together::short(s, Side::Left) {
+                    // Beside a total's long legend there's no room for the place too.
+                    Some(of) if field.is_total() => of,
+                    Some(of) => {
+                        width = 178.0;
+                        format!("{of} \u{b7} {}", place())
+                    }
+                    None => format!("{}{}", kind.or(wind).unwrap_or_default(), place()),
+                };
+                (value_words(field, &reading, s.units), detail)
             }
             Some(None) if is_underground(s, Side::Left) => ("Underground here".to_owned(), "The land is higher".to_owned()),
             Some(None) => ("No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
@@ -506,6 +545,7 @@ fn readout(s: &State) -> El {
     col()
         .key("readout")
         .w(width)
+        .shrink()
         .gap(1.0)
         .child(text(value).font(VALUE).color(t.ink()).w_full().truncate())
         .child(text(detail).font(SMALL).color(t.soft()).w_full().truncate())
@@ -549,8 +589,11 @@ pub fn header(s: &State, side: Side) -> El {
         .hover(t.tint(0.05))
         .focusable(true)
         .on_press(move |s: &mut State| s.focus_half(side))
-        .child(title);
+        .child(title)
+        // Set against a single forecast, an average has to say what it is as plainly as whose.
+        .children(together::what(s, side).map(|what| text(what).font(STRONG).color(if focused { t.ink() } else { t.soft() }).w_full()));
     let mut spoken = vec![name(s, side), cells];
+    spoken.extend(together::what(s, side));
     if let Some((run, old)) = source(s, side, &now) {
         words = words.child(small(run.clone(), if old { t.amber() } else { t.soft() }).truncate());
         spoken.push(run);
@@ -559,7 +602,7 @@ pub fn header(s: &State, side: Side) -> El {
         words = words.child(small(status.clone(), if bad { t.amber() } else { t.soft() }).wrap());
         spoken.push(status);
     } else {
-        let notes = particulars(s, side, &now);
+        let notes: Vec<String> = together::brief(s, side, &now).into_iter().chain(particulars(s, side, &now)).collect();
         if !notes.is_empty() {
             words = words.children(notes.iter().map(|note| small(note.clone(), t.soft()).truncate())).help(notes.join(". "));
         }
@@ -579,7 +622,7 @@ pub fn shade(s: &State, side: Side) -> El {
 
 /// What a half is called aloud.
 pub fn name(s: &State, side: Side) -> String {
-    format!("{} half, {} forecast", side.pick("Left", "Right"), model_in(s, side).name())
+    format!("{} half, {}", side.pick("Left", "Right"), together::title(s, side))
 }
 
 /// Why a half shows no forecast, and whether that's more than a wait.
@@ -748,6 +791,19 @@ pub fn scene_beside(s: &mut State, field: Field) {
     s.pointer = Some([330.0, 390.0]);
 }
 
+/// An average of many forecasts, how far they disagree, or a chance.
+pub fn scene_many(s: &mut State, id: &str, field: Field) {
+    scene_run(s, field, model(id), 6);
+}
+
+/// One forecast beside an average of many, which looks just as sure of itself.
+pub fn scene_beside_average(s: &mut State, field: Field) {
+    scene_run(s, field, model("hrrr"), 7);
+    s.show_example_beside(model("refs"));
+    s.enter(Side::Left);
+    s.pointer = Some([330.0, 390.0]);
+}
+
 /// Past the last hour of the one on the left.
 pub fn scene_beside_ended(s: &mut State) {
     scene_beside(s, Field::Temperature);
@@ -773,6 +829,7 @@ pub fn scene_live_beside(s: &mut State, [left, right]: [&str; 2], field: Field, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::ensemble::Chance;
 
     const NEW_YORK: &str = "2026-12-26T09:20[America/New_York]";
 
@@ -840,6 +897,80 @@ mod tests {
         said.dedup();
         assert_eq!(said.len(), 6, "{words}");
         assert!(words.contains("ahead") && words.contains("Loading") && words.contains("isn\u{2019}t loaded") && words.contains("No recent run"), "{words}");
+    }
+
+    /// Every field of every model that puts many forecasts together, with a picture of it on show.
+    fn each_of_many(mut see: impl FnMut(&State, &'static dyn Model, Field)) {
+        for (i, model) in MODELS.iter().enumerate().filter(|(_, model)| model.members().is_some()) {
+            for field in model.fields() {
+                let mut s = State::new();
+                scene_run(&mut s, *field, i, 6);
+                see(&s, *model, *field);
+            }
+        }
+    }
+
+    #[test]
+    fn many_forecasts_never_read_as_one_and_always_say_how_many_they_are() {
+        let now = Zoned::now();
+        each_of_many(|s, model, field| {
+            let (words, bad) = headline(s, &now);
+            let of = model.members().unwrap();
+            let what = match field.view() {
+                View::Average => format!("{}: average of {of} forecasts \u{b7} ", model.name()),
+                View::Disagreement => format!("{}: how far {of} forecasts disagree \u{b7} ", model.name()),
+                View::Chance => format!("{}: chance from {of} forecasts \u{b7} ", model.name()),
+            };
+            assert!(words.starts_with(&what) && !bad, "{field:?}: {words}");
+            let said = together::short(s, Side::Left).unwrap();
+            assert!(["Average of ", "Spread of ", "Chance"].iter().any(|word| said.starts_with(word)), "{field:?}: {said}");
+            assert!(!name(s, Side::Left).ends_with(" forecast"), "{field:?}");
+        });
+    }
+
+    #[test]
+    fn what_many_forecasts_mean_fits_in_three_lines_of_the_bar() {
+        let now = Zoned::now();
+        each_of_many(|s, model, field| {
+            let (words, more) = small_print(s, &now);
+            assert!(words.chars().count() <= 80 && more.starts_with(&words), "{} {field:?}: {words}", model.name());
+            let what = match field.view() {
+                View::Average => "nsemble mean",
+                View::Disagreement => "of the average (standard deviation)",
+                View::Chance => " to ",
+            };
+            assert!(words.contains(what) || field == Field::Chance(Chance::Freezing) && words.starts_with("At "), "{field:?}: {words}");
+        });
+    }
+
+    #[test]
+    fn many_forecasts_say_when_they_are_late_or_out_of_reach_as_one_does() {
+        let now = Zoned::now();
+        let mut s = State::new();
+        let run = Run::new(now_ms().div_euclid(HOUR_MS) * HOUR_MS);
+        s.show_example_forecast(model("gefs"), run, [6, 9].map(Lead::hours).to_vec(), Vec::new());
+        s.choose_field(Field::Temperature);
+        let (words, _) = headline(&s, &now);
+        assert!(words.starts_with("GEFS: average of many forecasts \u{b7} ") && words.contains("Loading"), "{words}");
+        s.forecast.links.fill(Link::Offline);
+        let (words, bad) = headline(&s, &now);
+        assert!(bad && words.contains("isn\u{2019}t loaded"), "{words}");
+        s.show_example_forecast(model("gefs"), run, Vec::new(), Vec::new());
+        s.forecast.links.fill(Link::Offline);
+        let (words, bad) = headline(&s, &now);
+        assert!(bad && words.starts_with("GEFS: average of many forecasts \u{b7} "), "{words}");
+    }
+
+    #[test]
+    fn an_average_beside_a_forecast_says_so_in_every_place_that_names_it() {
+        let now = Zoned::now();
+        let mut s = State::new();
+        scene_beside_average(&mut s, Field::Temperature);
+        assert!(headline(&s, &now).0.starts_with("HRRR forecast and REFS average \u{b7} "));
+        assert_eq!(Side::BOTH.map(|side| name(&s, side)), ["Left half, HRRR forecast", "Right half, REFS average"]);
+        assert_eq!(Side::BOTH.map(|side| together::what(&s, side)), [None, Some("Average of 14 forecasts".to_owned())]);
+        assert_eq!(together::brief(&s, Side::Left, &now), None);
+        assert_eq!(s.forecast.views(), [View::Average], "a single forecast has neither of the others");
     }
 
     #[test]

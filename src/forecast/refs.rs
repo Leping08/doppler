@@ -67,9 +67,9 @@ impl Model for Refs {
     fn note(&self, field: Field) -> Option<&'static str> {
         match field {
             Field::Chance(Chance::Freezing) => None,
-            // NOAA's circles are 10 to 100 km in radius.
-            Field::Chance(_) => Some("Counts what falls within 6 to 60 miles: farther where the forecasts agree less"),
-            _ if field.is_total() => Some("Fewer forecasts go past 42 hours"),
+            // Not the chance of it somewhere in there, which is higher: how much of the circle has it, over all the forecasts.
+            // NOAA's circles are 10 to 100 km in radius, larger where the forecasts agree less.
+            Field::Chance(_) => Some("Averaged over 6 to 60 miles"),
             _ => None,
         }
     }

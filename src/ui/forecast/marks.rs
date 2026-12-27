@@ -96,10 +96,15 @@ pub fn lines(s: &State, side: Side, taken: &mut Vec<[f32; 4]>) -> El {
 
 /// The number a value reads as, without its unit. `None` where there's nothing to speak of.
 fn number(field: Field, reading: &Reading, units: Units) -> Option<String> {
-    says(field, reading).filter(|value| field != Field::Cape || *value >= 100.0)?;
+    says(field, reading).filter(|value| match field {
+        Field::Cape => *value >= 100.0,
+        // As where the map starts to colour one. A field of zeros would only hide it.
+        Field::Chance(_) => *value >= 5.0,
+        _ => true,
+    })?;
     let words = field.format(reading.value, units);
     let number = words.split(' ').next()?.trim_end_matches('\u{b0}');
-    number.ends_with(|c: char| c.is_ascii_digit()).then(|| number.to_owned())
+    number.ends_with(|c: char| c.is_ascii_digit() || c == '%').then(|| number.to_owned())
 }
 
 /// The model's own values at points an even way apart, which stay with the ground. Only if asked for.
