@@ -1,17 +1,20 @@
 # /// script
 # dependencies = ["shapely>=2.1", "pyshp", "numpy", "mapbox-earcut>=1.0,<2"]
 # ///
-"""Builds assets/{basemap.bin,places.tsv,sites.tsv,counties.tsv,shields.tsv} from public-domain sources.
+"""Builds assets/{basemap.bin,places.tsv,sites.tsv,counties.tsv,shields.tsv,zones.bin} from public-domain sources.
 
     uv run tools/build_basemap.py <download-dir>          everything
     uv run tools/build_basemap.py <download-dir> names    only counties.tsv and shields.tsv
+    uv run tools/build_basemap.py <download-dir> zones    only zones.bin
 
-Sources: US Census cartographic boundaries and TIGER primary roads, Natural Earth 10m, and the
-NWS radar station list. Coordinates are Web Mercator, 0..1 over the world with y down, stored as
+Sources: US Census cartographic boundaries and TIGER primary roads, Natural Earth 10m, the NWS radar
+station list, and the NWS's own zones (weather.gov/gis), which it redraws about twice a year: put the new
+files' names in ZONES. Coordinates are Web Mercator, 0..1 over the world with y down, stored as
 offsets from ORIGIN so f32 keeps about a metre of precision across North America.
 """
-import csv, io, json, math, re, struct, sys, urllib.request, zipfile
+import csv, io, json, math, re, struct, sys, urllib.request, zipfile, zlib
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import mapbox_earcut, numpy as np, shapefile, shapely
@@ -29,6 +32,17 @@ URLS = {
     "2023_Gaz_place_national.zip": "https://www2.census.gov/geo/docs/maps-data/data/gazetteer/2023_Gazetteer/",
     "sub-est2023.csv": "https://www2.census.gov/programs-surveys/popest/datasets/2020-2023/cities/totals/",
 }
+WSOM = "https://www.weather.gov/source/gis/Shapefiles"
+# What warnings are for: counties, forecast zones on land, near the shore and far out, and fire weather zones,
+# whose codes look like forecast zones' but are other ground.
+ZONES = {
+    "c_16ap26.zip": lambda r: r["STATE"] + "C" + r["FIPS"][2:],
+    "z_16ap26.zip": lambda r: r["STATE_ZONE"][:2] + "Z" + r["STATE_ZONE"][2:],
+    "mz16ap26.zip": lambda r: r["ID"],
+    "oz16ap26.zip": lambda r: r["ID"],
+    "fz16ap26.zip": lambda r: "fire/" + r["STATE_ZONE"][:2] + "Z" + r["STATE_ZONE"][2:],
+}
+URLS |= {name: f"{WSOM}/{'County' if name.startswith('c_') else 'WSOM'}/" for name in ZONES}
 METRE = 1 / 40_075_017 / math.cos(math.radians(38))
 WEST, SOUTH, EAST, NORTH = -180, 7, -50, 74
 
@@ -249,6 +263,71 @@ def with_old_connecticut(counties):
     return counties[:at] + drawn + [c for c in counties[at:] if not ours(c[0])]
 
 
+def varints(numbers):
+    """Whole numbers of either sign, small ones in one byte."""
+    out = bytearray()
+    for n in numbers:
+        n = 2 * n if n >= 0 else -2 * n - 1
+        while n > 127:
+            out.append(n & 127 | 128)
+            n >>= 7
+        out.append(n)
+    return bytes(out)
+
+
+def zone_rings(name, code):
+    """The outline of each zone in a file, simplified so that neighbours still share their borders, on a grid
+    fine enough that no corner moves far and coarse enough that shared corners are the same whole numbers."""
+    # Outlines at sea are followed from farther off.
+    tolerance = 800 if name[:2] in ("mz", "oz") else 400
+    parts = defaultdict(list)
+    for record, geometry in area(load(name)):
+        parts[code(record)].append(geometry)
+    # Some zones come in pieces, one for each office.
+    whole = [shapely.union_all(g) for g in parts.values()]
+    rings = {}
+    for zone, geometry in zip(parts, shapely.coverage_simplify(whole, tolerance * METRE)):
+        found = sorted(polygons(geometry), key=lambda p: -p.area)
+        # An islet too small to see would only cost room.
+        found = [p for i, p in enumerate(found) if i == 0 or p.area > (900 * METRE) ** 2]
+        grids = []
+        for ring in (r for p in found for r in [p.exterior, *p.interiors]):
+            corners = np.round(np.asarray(ring.coords) * ZONE_GRID).astype(int)
+            corners = corners[np.r_[True, (np.diff(corners, axis=0) != 0).any(1)]][:-1]
+            if len(corners) > 2:
+                grids.append(corners)
+        if grids:
+            rings[zone] = grids
+    return rings
+
+
+# Steps across the world: about 60 metres each at 38°N.
+ZONE_GRID = 1 << 19
+
+
+def write_zones():
+    """Each zone's code, how many rings it has, and each ring's corners: the first where it is, the others as steps
+    from the one before. A fire weather zone that is the same ground as the forecast zone of its code has no rings."""
+    with ThreadPoolExecutor() as pool:
+        files = list(pool.map(lambda z: zone_rings(*z), ZONES.items()))
+    zones = {code: rings for file in files for code, rings in file.items()}
+    same = lambda a, b: len(a) == len(b) and all(np.array_equal(p, q) for p, q in zip(a, b))
+    out, shared = [struct.pack("<I", len(zones))], 0
+    for code, rings in sorted(zones.items()):
+        if code.startswith("fire/") and same(rings, zones.get(code.removeprefix("fire/"), [])):
+            rings, shared = [], shared + 1
+        numbers = [len(rings)]
+        for ring in rings:
+            numbers += [len(ring), *ring[0], *np.diff(ring, axis=0).ravel()]
+        out.append(struct.pack("<B", len(code)) + code.encode() + varints(map(int, numbers)))
+    raw = b"".join(out)
+    (OUT / "zones.bin").write_bytes(zlib.compress(raw, 9))
+    print("zones", len(zones), "of them shared", shared, "corners", sum(len(r) for z in zones.values() for r in z), "bytes", (OUT / "zones.bin").stat().st_size, "from", len(raw))
+
+
+if sys.argv[2:] == ["zones"]:
+    write_zones()
+    sys.exit()
 counties = with_old_connecticut(list(area(load("cb_2023_us_county_500k.zip"))))
 simple = shapely.coverage_simplify([g for _, g in counties], 160 * METRE)
 if sys.argv[2:] == ["names"]:
@@ -359,3 +438,4 @@ for f in json.load(urllib.request.urlopen(request))["features"]:
 (OUT / "sites.tsv").write_text("".join("\t".join(map(str, s)) + "\n" for s in sorted(sites) + sorted(airports)))
 print("places", len(places), "sites", len(sites))
 write_names(counties, simple)
+write_zones()
