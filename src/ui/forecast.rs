@@ -12,7 +12,7 @@ pub use choose::{card as choices, height as choices_h};
 use jiff::{Timestamp, ToSpan, Zoned};
 
 use super::*;
-use crate::forecast::field::{Field, Kind as Falls, LITTLE_OVERHEAD, LITTLE_SMOKE, SNOW_BANDS, epa_category};
+use crate::forecast::field::{Field, Kind as Falls, LITTLE_OVERHEAD, LITTLE_SMOKE, LITTLE_SPIN, SNOW_BANDS, epa_category};
 use crate::forecast::picture::{Picture, Reading};
 use crate::forecast::view::{Source, Status, Step, along_steps};
 use crate::forecast::{Credit, HOUR_MS, Lead, MODELS, Model, Run};
@@ -290,6 +290,17 @@ fn pointed(s: &State, side: Side) -> Option<Option<Reading>> {
     Some(s.forecast_picture(side)?.at(s.camera.unproject(s.pointer?, s.size)))
 }
 
+/// Where the pointer is, the field's level is under the ground, rather than off the model's map.
+fn is_underground(s: &State, side: Side) -> bool {
+    let place = s.pointer.map(|at| s.camera.unproject(at, s.size));
+    s.forecast_picture(side).zip(place).is_some_and(|(picture, place)| is_buried(picture, place))
+}
+
+/// Models leave nothing else out of a field on a level.
+fn is_buried(picture: &Picture, place: geo::Point) -> bool {
+    picture.field.level_mb().is_some() && picture.grid.cell(place).is_some() && picture.at(place).is_none()
+}
+
 fn legend(s: &State) -> El {
     let (t, field) = (s.theme, s.forecast.field());
     // Two marks would leave it unsaid which is whose.
@@ -383,6 +394,10 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
         Field::Rate => Some(averaged(s, side, from, now)),
         Field::Smoke => Some(smoke_words(s, side)),
         Field::SmokeOverhead => Some("The air at the ground can still be clear".to_owned()),
+        Field::JetStream => Some("Storms form near its fastest parts, and it carries them along".to_owned()),
+        Field::Spin => Some("Yellow to purple (relative vorticity) gives storms their push. Heights in decametres".to_owned()),
+        Field::TemperatureAloft => Some("Warm and cold air on the move, clear of the day\u{2019}s heating. The dark line is freezing".to_owned()),
+        Field::Moisture => Some("How deep the water would be if all the vapor in the sky fell".to_owned()),
         _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.ms, now).strftime("%a"), hour_of(&at(from.run.ms, now)))),
         _ => None,
     });
@@ -416,6 +431,7 @@ fn says(field: Field, reading: &Reading) -> Option<f32> {
         Field::Snowfall => snow_band(reading.value).is_some(),
         Field::Smoke => reading.value >= LITTLE_SMOKE,
         Field::SmokeOverhead => reading.value >= LITTLE_OVERHEAD,
+        Field::Spin => reading.value.abs() >= LITTLE_SPIN,
         _ => true,
     };
     seen.then_some(reading.value)
@@ -423,12 +439,13 @@ fn says(field: Field, reading: &Reading) -> Option<f32> {
 
 fn value_words(field: Field, reading: &Reading, units: Units) -> String {
     match (says(field, reading), reading.bearing) {
-        (Some(value), Some(from)) => format!("{} {}", geo::compass(from), field.format(value, units)),
-        (Some(value), None) => field.format(value, units),
+        (Some(value), Some(from)) if field.is_wind() => format!("{} {}", geo::compass(from), field.format(value, units)),
+        (Some(value), _) => field.format(value, units),
         (None, _) => match field {
             Field::Radar => "No echo",
             Field::Snowfall => "No new snow",
             Field::Smoke | Field::SmokeOverhead => "Little or no smoke",
+            Field::Spin => "Little or no spin",
             _ => "Dry",
         }
         .to_owned(),
@@ -447,6 +464,7 @@ fn readout(s: &State) -> El {
         let value = |side: Side| {
             let value = match &readings[side as usize] {
                 Some(Some(reading)) => value_words(field, reading, s.units),
+                Some(None) if is_underground(s, side) => "underground".to_owned(),
                 Some(None) => "outside".to_owned(),
                 None => "\u{2013}".to_owned(),
             };
@@ -457,8 +475,10 @@ fn readout(s: &State) -> El {
         match pointed(s, Side::Left) {
             Some(Some(reading)) => {
                 let kind = reading.kind.filter(|_| says(field, &reading).is_some()).map(|kind| format!("{} \u{b7} ", kind.name()));
-                (value_words(field, &reading, s.units), format!("{}{}", kind.unwrap_or_default(), place()))
+                let wind = reading.bearing.filter(|_| !field.is_wind()).map(|from| format!("{} wind \u{b7} ", geo::compass(from)));
+                (value_words(field, &reading, s.units), format!("{}{}", kind.or(wind).unwrap_or_default(), place()))
             }
+            Some(None) if is_underground(s, Side::Left) => ("Underground here".to_owned(), "The land is higher than this".to_owned()),
             Some(None) => ("No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
             None => (field.name().to_owned(), field.about().to_owned()),
         }
@@ -567,8 +587,23 @@ pub fn map_notes(s: &State) -> Vec<String> {
         (_, Some(checked)) => format!("Outlined warnings are from {}, not {then}", clock(checked)),
     });
     let outside: Vec<String> = s.forecast.sides().iter().filter(|side| s.forecast_picture(**side).is_some_and(|picture| reaches_past(s, picture))).map(|side| format!("{}\u{2019}s", model_in(s, *side).name())).collect();
-    let outside = (!outside.is_empty()).then(|| format!("Stripes are outside {} area{}", outside.join(" and "), if outside.len() > 1 { "s" } else { "" }));
-    warned.into_iter().chain(outside).collect()
+    let mut stripes = Vec::new();
+    if !outside.is_empty() {
+        stripes.push(format!("outside {} area{}", outside.join(" and "), if outside.len() > 1 { "s" } else { "" }));
+    }
+    if s.forecast.sides().iter().filter_map(|side| s.forecast_picture(*side)).any(|picture| shows_buried(s, picture)) {
+        stripes.push("where the land is higher than this".to_owned());
+    }
+    let stripes = (!stripes.is_empty()).then(|| format!("Stripes are {}", stripes.join(", or ")));
+    warned.into_iter().chain(stripes).collect()
+}
+
+/// Whether there's a stretch in view where the field's level is under the ground.
+fn shows_buried(s: &State, picture: &Picture) -> bool {
+    const ACROSS: usize = 24;
+    const DOWN: usize = 16;
+    let place = |i: usize| s.camera.unproject([(i % ACROSS) as f32 / (ACROSS - 1) as f32 * s.size[0], (i / ACROSS) as f32 / (DOWN - 1) as f32 * s.size[1]], s.size);
+    picture.field.level_mb().is_some() && (0..ACROSS * DOWN).any(|i| is_buried(picture, place(i)))
 }
 
 fn reaches_past(s: &State, picture: &Picture) -> bool {
@@ -645,6 +680,11 @@ fn scene_run(s: &mut State, field: Field, model: usize, hours_ago: i64) {
 pub fn scene_smoke(s: &mut State, field: Field) {
     scene(s, field);
     s.pointer = Some([590.0, 450.0]);
+}
+
+/// Higher up, as a model of the whole world has it.
+pub fn scene_aloft(s: &mut State, field: Field) {
+    scene_run(s, field, model("gfs"), 2);
 }
 
 pub fn scene_warned(s: &mut State) {
@@ -874,6 +914,41 @@ mod tests {
         assert!(value_words(Field::Wind, &read(10.0, None, Some(315.0)), units).starts_with("NW "));
         assert_eq!(whereabouts(geo::Point::from_lat_lon(-10.0, 100.0)), "10.0\u{b0} S, 100.0\u{b0} E");
         assert!(whereabouts(geo::Point::from_lat_lon(27.95, -82.46)).starts_with("Near "));
+    }
+
+    #[test]
+    fn what_is_higher_up_says_what_it_is_for_and_which_way_the_wind_blows() {
+        let units = Units::default();
+        let read = |value, bearing| Reading { value, kind: None, bearing };
+        assert_eq!(value_words(Field::JetStream, &read(60.0, Some(270.0)), units), format!("W {}", units.wind(60.0)));
+        assert_eq!(value_words(Field::TemperatureAloft, &read(-10.0, Some(315.0)), units), "14\u{b0}", "the wind isn't this many degrees");
+        assert_eq!(value_words(Field::Spin, &read(-2.0, None), units), "Little or no spin");
+        assert_eq!(value_words(Field::Spin, &read(24.3, None), units), "24 \u{d7} 10\u{207b}\u{2075}/s");
+        assert_eq!(value_words(Field::Moisture, &read(25.4, None), units), "1.0 in");
+        let mut s = State::new();
+        for field in [Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture] {
+            scene_run(&mut s, field, model("gfs"), 2);
+            assert!(!particulars(&s, Side::Left, &Zoned::now()).is_empty(), "{field:?}");
+        }
+    }
+
+    #[test]
+    fn land_higher_than_the_level_is_not_said_to_be_off_the_map() {
+        let mut s = State::new();
+        let run = Run::new(now_ms() / HOUR_MS * HOUR_MS);
+        scene_aloft(&mut s, Field::TemperatureAloft);
+        assert!(!map_notes(&s).iter().any(|note| note.contains("higher")));
+        let denver = geo::Point::from_lat_lon(39.7, -105.0);
+        let mut picture = Picture::example(Field::TemperatureAloft, run, Lead::hours(7));
+        let cell = picture.grid.cell(denver).unwrap();
+        for row in 0..40 {
+            picture.codes[cell + row * 640 - 20 * 640 - 20..][..40].fill(0);
+        }
+        assert!(is_buried(&picture, denver) && !is_buried(&picture, geo::Point::from_lat_lon(35.0, -90.0)) && !is_buried(&picture, geo::Point::from_lat_lon(60.0, -90.0)));
+        s.show_example_forecast(model("gfs"), run, vec![Lead::hours(7)], vec![picture]);
+        s.pointer = Some(s.camera.project(denver, s.size));
+        assert!(is_underground(&s, Side::Left));
+        assert_eq!(map_notes(&s), ["Stripes are where the land is higher than this"]);
     }
 
     #[test]

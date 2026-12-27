@@ -20,7 +20,7 @@ struct View {
     more: vec4<f32>,
     // How far apart the stripes over missing data are, and how far along them the slot's centre is.
     stripes: vec2<f32>,
-    // Pressure: how strongly the lines for every 2 hPa and for every 1 show, added up, then how many of the grid's columns the
+    // Pressure or height: how strongly the lines at the second step and at the third show, added up, then how many of the grid's columns the
     // smoothed copy has one of. Temperature: freezing's place along the scale, then how strongly its line shows. In steps:
     // nought's place along the scale, then how many cells there are to a pixel.
     lines: vec2<f32>,
@@ -36,7 +36,7 @@ var<immediate> view: View;
 @group(0) @binding(1) var colors: texture_2d<f32>;
 // Where the wind blows from, in 256ths of a turn.
 @group(0) @binding(2) var bearings: texture_2d<u32>;
-// Smoothed pressure in hPa, which isobars follow, and below 0 where there's none.
+// What lines follow, smoothed: pressure in hPa or height in decametres, and below 0 where there's none.
 @group(0) @binding(3) var smoothed: texture_2d<f32>;
 
 const TAU = 6.283185307;
@@ -48,6 +48,7 @@ const ARROWS = 16u;
 const ISOBARS = 32u;
 const FREEZING = 64u;
 const STEPPED = 128u;
+const HEIGHTS = 256u;
 const VALUE = 16383u;
 // The scale of pressure, in hPa.
 const PRESSURES = vec2<f32>(850.0, 1100.0);
@@ -231,7 +232,7 @@ fn step_color(s: Sample, slope: f32) -> vec4<f32> {
     return sum * 0.25;
 }
 
-// Smoothed pressure at a place in the grid, then how fast it changes along columns and rows. A blend of 16 values that's as
+// Smoothed pressure or height at a place in the grid, then how fast it changes along columns and rows. A blend of 16 values that's as
 // smooth as its slope is, so that lines have no corners.
 fn pressure_at(cell: vec2<f32>) -> vec3<f32> {
     let size = vec2<i32>(textureDimensions(smoothed));
@@ -260,7 +261,8 @@ fn covered(away: f32, half_width: f32) -> f32 {
     return clamp(half_width * view.density + 0.5 - away, 0.0, 1.0);
 }
 
-// Lines for every 4 hPa of pressure, and finer ones between as the map comes closer. The colour is premultiplied.
+// Lines at even steps of pressure or height, as `isobars.rs` has them, and finer ones between as the map comes closer. The
+// colour is premultiplied.
 fn isobars(px: vec2<f32>, cell: vec2<f32>) -> vec4<f32> {
     let at = pressure_at(cell);
     let right = cell_at(px + vec2<f32>(1.0, 0.0));
@@ -274,18 +276,27 @@ fn isobars(px: vec2<f32>, cell: vec2<f32>) -> vec4<f32> {
     var level = 0.0;
     let strengths = vec3<f32>(0.92, clamp(view.lines.x, 0.0, 1.0) * 0.62, clamp(view.lines.x - 1.0, 0.0, 1.0) * 0.45);
     let half_widths = vec3<f32>(0.75, 0.5, 0.4);
-    var step = 4.0;
+    var steps = select(vec3<f32>(4.0, 2.0, 1.0), vec3<f32>(6.0, 3.0, 1.0), has(HEIGHTS));
+    var edge = 0.0;
     for (var i = 0; i < 3; i++) {
-        let nearest = round(at.x / step) * step;
-        let there = covered(abs(at.x - nearest) / max(slope, 1e-9), half_widths[i]) * strengths[i];
+        let nearest = round(at.x / steps[i]) * steps[i];
+        let away = abs(at.x - nearest) / max(slope, 1e-9);
+        let there = covered(away, half_widths[i]) * strengths[i];
+        edge = max(edge, covered(away, half_widths[i] + 1.1) * strengths[i]);
         if there > line {
             line = there;
             level = nearest;
         }
-        step *= 0.5;
     }
     // Where it's flat a line would spread into a patch.
-    line *= smoothstep(0.0005, 0.003, length(at.yz) * view.lines.y);
+    let steep = smoothstep(0.0005, 0.003, length(at.yz) * view.lines.y);
+    line *= steep;
+    if has(HEIGHTS) {
+        // The colours under these are of something else, so they're the map's own ink, with an edge that sets them off from any.
+        let light = dot(view.ink.rgb, vec3<f32>(0.3, 0.59, 0.11)) > 0.5;
+        let halo = edge * steep * 0.45;
+        return over(vec4<f32>(view.ink.rgb * line, line), vec4<f32>(select(vec3<f32>(1.0), DARK, light) * halo, halo));
+    }
     // Each line is dark or light to stand out from its own pressure's colour, so it's the same all along.
     let under = color_of(Sample((level - PRESSURES.x) / (PRESSURES.y - PRESSURES.x), 0u));
     return vec4<f32>(select(vec3<f32>(1.0), DARK, dot(under.rgb, vec3<f32>(0.3, 0.59, 0.11)) > 0.36) * line, line);

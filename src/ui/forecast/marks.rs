@@ -1,5 +1,5 @@
-//! What a forecast writes on the map: highs, lows and the isobars' values over pressure, and if asked for, the field's
-//! own values all over.
+//! What a forecast writes on the map: highs, lows and the lines' values over pressure or a level's height, and if asked for,
+//! the field's own values all over.
 
 use super::*;
 use crate::forecast::isobars::{self, Center};
@@ -155,6 +155,14 @@ mod tests {
         assert!(count(&s, lines) > 5);
         let s = state(Field::Temperature);
         assert_eq!((count(&s, centers), count(&s, lines)), (0, 0));
+    }
+
+    #[test]
+    fn spin_has_its_levels_height_written_in_decametres() {
+        let mut s = State::new();
+        scene_aloft(&mut s, Field::Spin);
+        assert!(count(&s, lines) > 5);
+        assert!(standing_out(&s, Side::Left).iter().all(|(center, ..)| (480.0..600.0).contains(&center.value)));
     }
 
     #[test]

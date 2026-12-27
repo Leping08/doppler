@@ -94,7 +94,7 @@ impl Model for Gfs {
 
     fn fields(&self) -> &'static [Field] {
         use Field::*;
-        &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape]
+        &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, JetStream, Spin, TemperatureAloft, Moisture]
     }
 
     fn note(&self, field: Field) -> Option<&'static str> {
@@ -172,6 +172,8 @@ impl Model for Gfs {
             // Not PRMSL, which over high, cold ground makes highs of 1050 that aren't there.
             Field::Pressure => &[("MSLET", "mean sea level", now, noaa::HECTOPASCALS)],
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
+            Field::TemperatureAloft => &[&[noaa::ground(now)][..], &noaa::aloft(field, now)].concat(),
+            Field::JetStream | Field::Spin | Field::Moisture => &noaa::aloft(field, now),
             Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead => return Err(format!("GFS has no {}", field.name()).into()),
         };
         Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
@@ -190,28 +192,34 @@ mod tests {
 1:0:d=2026122606:PRMSL:mean sea level:123 hour fcst:
 9:3379174:d=2026122606:REFC:entire atmosphere:123 hour fcst:
 14:6541343:d=2026122606:GUST:surface:123 hour fcst:
-0:28541343:d=2026122606:HGT:500 mb:123 hour fcst:
-0:50541343:d=2026122606:HGT:500 mb:123 hour fcst:
-0:72541343:d=2026122606:HGT:500 mb:123 hour fcst:
-0:94541343:d=2026122606:HGT:500 mb:123 hour fcst:
-0:116541343:d=2026122606:HGT:500 mb:123 hour fcst:
+0:28541343:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:50541343:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:72541343:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:94541343:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:116541343:d=2026122606:O3MR:20 mb:123 hour fcst:
 151:119564067:d=2026122606:UGRD:10 mb:123 hour fcst:
 152:120048551:d=2026122606:VGRD:10 mb:123 hour fcst:
-0:142048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:164048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:186048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:208048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:230048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:252048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:274048551:d=2026122606:HGT:500 mb:123 hour fcst:
-0:296048551:d=2026122606:HGT:500 mb:123 hour fcst:
+0:142048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:164048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:186048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:208048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:230048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:252048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:274048551:d=2026122606:O3MR:20 mb:123 hour fcst:
+0:296048551:d=2026122606:O3MR:20 mb:123 hour fcst:
 400:300000000:d=2026122606:TMP:2 mb:123 hour fcst:
 401:300400000:d=2026122606:TMP:3 mb:123 hour fcst:
-0:322400000:d=2026122606:HGT:500 mb:123 hour fcst:
-0:344400000:d=2026122606:HGT:500 mb:123 hour fcst:
-0:366400000:d=2026122606:HGT:500 mb:123 hour fcst:
-0:388400000:d=2026122606:HGT:500 mb:123 hour fcst:
-0:410400000:d=2026122606:HGT:500 mb:123 hour fcst:
+340:320000000:d=2026122606:UGRD:250 mb:123 hour fcst:
+341:320600000:d=2026122606:VGRD:250 mb:123 hour fcst:
+400:340000000:d=2026122606:HGT:500 mb:123 hour fcst:
+401:340800000:d=2026122606:TMP:500 mb:123 hour fcst:
+405:342800000:d=2026122606:UGRD:500 mb:123 hour fcst:
+407:344600000:d=2026122606:ABSV:500 mb:123 hour fcst:
+480:366000000:d=2026122606:TMP:850 mb:123 hour fcst:
+484:369000000:d=2026122606:UGRD:850 mb:123 hour fcst:
+485:370000000:d=2026122606:VGRD:850 mb:123 hour fcst:
+500:390000000:d=2026122606:O3MR:20 mb:123 hour fcst:
+560:411000000:d=2026122606:PRES:surface:123 hour fcst:
 581:416583431:d=2026122606:TMP:2 m above ground:123 hour fcst:
 582:417400000:d=2026122606:SPFH:2 m above ground:123 hour fcst:
 583:418628069:d=2026122606:DPT:2 m above ground:123 hour fcst:
@@ -228,6 +236,7 @@ mod tests {
 605:429951080:d=2026122606:CSNOW:surface:120-123 hour ave fcst:
 606:429984508:d=2026122606:CICEP:surface:120-123 hour ave fcst:
 624:437450587:d=2026122606:CAPE:surface:123 hour fcst:
+627:437900000:d=2026122606:PWAT:entire atmosphere (considered as a single layer):123 hour fcst:
 710:438431549:d=2026122606:CAPE:180-0 mb above ground:123 hour fcst:
 742:439000000:d=2026122606:REFD:4000 m above ground:123 hour fcst:
 743:439280000:d=2026122606:REFD:1000 m above ground:123 hour fcst:
@@ -243,7 +252,12 @@ mod tests {
         assert_eq!(places(Field::Precipitation), [428052918], "the whole run's");
         assert_eq!(places(Field::Pressure), [428300000], "the one that holds up over mountains");
         assert_eq!(places(Field::Radar), [439280000, 429844105, 429803318, 429842996, 429843206], "what falls now, not lately");
+        assert_eq!((places(Field::JetStream), places(Field::Spin)), (vec![320000000, 320600000], vec![340000000, 344600000]), "each on its own level");
+        assert_eq!(places(Field::TemperatureAloft), [411000000, 366000000, 369000000, 370000000], "where it's under the ground comes first");
+        assert_eq!(places(Field::Moisture), [437900000]);
         assert!(Gfs.find(LIST, RUN, Lead::hours(120), Field::Radar).is_err(), "another hour");
+        let without = LIST.replace("ABSV:500 mb", "ABSV:550 mb");
+        assert_eq!(Gfs.find(&without, RUN, Lead::hours(123), Field::Spin).unwrap_err().to_string(), "no ABSV at 500 mb for At(Lead { minutes: 7380 })", "a missing level says so");
         assert!(Gfs.find(LIST, RUN, Lead::hours(123), Field::Helicity).is_err());
     }
 

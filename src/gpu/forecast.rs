@@ -33,6 +33,7 @@ const ARROWS: u32 = 16;
 const ISOBARS: u32 = 32;
 const FREEZING: u32 = 64;
 const STEPPED: u32 = 128;
+const HEIGHTS: u32 = 256;
 
 struct Uploaded {
     picture: Arc<Picture>,
@@ -176,10 +177,10 @@ impl Forecasts {
             view.arrows = [spacing as f32, along(spacing, center.x), along(spacing, center.y), 0.0];
         }
         if let Some(isobars) = &picture.isobars {
-            flags |= ISOBARS;
+            flags |= if isobars.steps == isobars::HEIGHT { ISOBARS | HEIGHTS } else { ISOBARS };
             view.lines = [isobars::finer(scene.camera.zoom).iter().sum(), isobars.every as f32];
         }
-        if picture.field == Field::Temperature {
+        if matches!(picture.field, Field::Temperature | Field::TemperatureAloft) {
             flags |= FREEZING;
             let (least, most) = picture.field.ends();
             // Over mountains it's everywhere, so from far out it's fainter.

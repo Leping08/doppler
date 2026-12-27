@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead]);
         assert!(has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field)));
         assert_eq!(find(315, Field::Wind).unwrap().pieces[0].from, 15789498, "at the moment, not lately");
-        assert_eq!(find(330, Field::Radar).unwrap_err().to_string().split(" for").next(), Some("no CRAIN"));
+        assert_eq!(find(330, Field::Radar).unwrap_err().to_string().split(" for").next(), Some("no CRAIN at surface"));
         for (minutes, from, before) in [(315, 26972096, Lead::hours(5)), (330, 73000000, Lead::minutes(315))] {
             let rain = find(minutes, Field::Precipitation).unwrap();
             assert_eq!((rain.pieces[0].from, rain.earlier), (from, Some(Earlier::Rest(before))));

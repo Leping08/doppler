@@ -2,9 +2,9 @@
 
 use super::field::{DRY_RATE, Field, Kind};
 use super::grib::Message;
-use super::grid::Grid;
+use super::grid::{Grid, Shape};
 use super::isobars::{self, Isobars, MISSING};
-use super::{HOUR_MS, Lead, Part, Run};
+use super::{HOUR_MS, Lead, Part, Run, spin};
 use crate::geo::Point;
 use crate::net::Result;
 
@@ -18,7 +18,7 @@ pub struct Picture {
     pub codes: Vec<u16>,
     /// Where the wind blows from, clockwise from true north in 256ths of a turn. Empty for other fields.
     pub bearings: Vec<u8>,
-    /// What goes over pressure, and nothing else.
+    /// The lines over pressure, or of how high the level is over spin. Nothing else has any.
     pub isobars: Option<Isobars>,
 }
 
@@ -61,6 +61,9 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
     let mut values: Option<Vec<f32>> = None;
     let (mut east, mut north) = (None, None);
     let (mut humidity, mut pressure) = (None, None);
+    let mut heights: Option<Vec<f32>> = None;
+    // Where the field's level is under the ground, and a model makes something up.
+    let mut buried: Vec<bool> = Vec::new();
     let mut bearings = Vec::new();
     let mut kinds: Vec<u8> = Vec::new();
     for piece in pieces {
@@ -91,7 +94,11 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
             Part::North => north = Some(message),
             Part::Humidity if field == Field::DewPoint => humidity = Some(message),
             Part::GroundPressure if field == Field::DewPoint => pressure = Some(message),
+            Part::GroundPressure if let Some(level) = field.level_mb() => buried = message.values.iter().map(|pascals| *pascals < level * 100.0).collect(),
             Part::Humidity | Part::GroundPressure => return Err("a dew point's piece in another field".into()),
+            Part::Height if field == Field::Spin => heights = Some(message.values.into_iter().map(|metres| metres / 10.0).collect()),
+            Part::AbsoluteSpin if field == Field::Spin => values = Some(spin::without_the_earths(&message.grid, message.values)),
+            Part::Height | Part::AbsoluteSpin => return Err("spin's piece in another field".into()),
             Part::Bearing => {
                 let lean = leans(&message);
                 bearings = message.values.iter().enumerate().map(|(i, from)| bearing(*from as f64 + lean(i))).collect();
@@ -121,17 +128,34 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
     } else if humidity.is_some() || pressure.is_some() {
         return Err("a dew point with a piece missing".into());
     }
-    let values = match (values, east, north) {
-        (Some(values), None, None) if bearings.is_empty() == (field != Field::Wind) => values,
-        (None, Some(east), Some(north)) if bearings.is_empty() => {
+    let mut values = match (values, east, north) {
+        (Some(values), None, None) if bearings.is_empty() != field.has_arrows() => values,
+        (Some(values), Some(east), Some(north)) if field.has_arrows() && !field.is_wind() && bearings.is_empty() => {
+            bearings = wind_bearings(&east, &north);
+            values
+        }
+        (None, Some(east), Some(north)) if field.is_wind() && bearings.is_empty() => {
             bearings = wind_bearings(&east, &north);
             east.values.into_iter().zip(north.values).map(|(u, v)| u.hypot(v)).collect()
         }
+        // Only the grid's own rows and columns will do on a cone.
+        (None, Some(east), Some(north)) if field == Field::Spin && (east.winds_follow_grid || matches!(grid.shape, Shape::LatLon { .. })) => spin::of(&grid, &east.values, &north.values),
         _ => return Err("a field with a piece missing".into()),
     };
+    if heights.is_some() != (field == Field::Spin) {
+        return Err("spin without its level's height".into());
+    }
+    if field == Field::Spin {
+        values = spin::averaged(&grid, values);
+    }
+    values.iter_mut().zip(buried).filter(|(_, buried)| *buried).for_each(|(value, _)| *value = f32::NAN);
     let kind = |i: usize| kinds.get(i).and_then(|code| Kind::ALL.get(code.checked_sub(1)? as usize)).copied();
     let codes = values.into_iter().enumerate().map(|(i, value)| field.code(value, kind(i))).collect();
-    Ok(Picture::new(field, run, lead, grid, codes, bearings))
+    let picture = Picture::new(field, run, lead, grid, codes, bearings);
+    Ok(match heights {
+        Some(heights) => picture.with_heights(&heights),
+        None => picture,
+    })
 }
 
 /// The temperature in degrees Celsius that air would have to cool to for dew, from the share of its weight that is water and its
@@ -245,6 +269,13 @@ impl Picture {
         Self { field, run, lead, grid, codes, bearings, isobars }
     }
 
+    /// Lines over it for how high its level is, in decametres.
+    fn with_heights(mut self, heights: &[f32]) -> Self {
+        let raw: Vec<f32> = heights.iter().map(|height| if height.is_nan() { MISSING } else { *height }).collect();
+        self.isobars = Some(Isobars::find(&self.grid, &raw, isobars::HEIGHT));
+        self
+    }
+
     /// When it's for, in Unix milliseconds.
     pub fn valid_ms(&self) -> i64 {
         self.run.at(self.lead)
@@ -265,7 +296,8 @@ impl Picture {
         let grid = Grid::lat_lon(COLS, ROWS, [23.0, -128.0], [52.9, -64.1], false).expect("it's sound");
         let hours = (run.at(lead) - run.ms) as f32 / HOUR_MS as f32;
         let edge = |inside: f32| (inside / 0.8).clamp(0.0, 1.0);
-        let mut bearings = Vec::new();
+        let bend = |x: f32| -3.0 - 5.0 * (-((x + 4.0) / 7.0).powi(2)).exp() + 4.0 * (-((x - 11.0) / 8.0).powi(2)).exp();
+        let (mut bearings, mut heights) = (Vec::new(), Vec::new());
         let codes = (0..COLS * ROWS).map(|i| {
             let (lon, lat) = (-128.0 + (i % COLS) as f32 * 0.1, 23.0 + (i / COLS) as f32 * 0.1);
             let (x, y) = ((lon + 95.0 - hours * 0.15) * 0.77, lat - 39.5);
@@ -301,8 +333,19 @@ impl Picture {
                     let plume = if along > 0.0 { (-(across / wide).powi(2)).exp() * (-along / (5.0 * high)).exp() / wide } else { 0.0 };
                     plume * 160.0 + 9.0 * (-(x / 9.0).powi(2) - (y / 6.0).powi(2)).exp()
                 }
+                // It dips south behind the storm and swings back north ahead of it.
+                Field::JetStream => 14.0 + 62.0 * (-((y - bend(x)) / 3.4).powi(2)).exp(),
+                Field::Spin => 32.0 * (-((x + 3.0) / 2.2).powi(2) - ((y + 1.0) / 3.5).powi(2)).exp() - 7.0 * (-((x - 10.0) / 5.0).powi(2) - ((y - 2.0) / 6.0).powi(2)).exp(),
+                Field::TemperatureAloft => warm - 7.0,
+                Field::Moisture => 8.0 + (warm + 12.0).max(0.0) * 0.85 + wet * 12.0,
             };
-            if field == Field::Wind {
+            if field == Field::Spin {
+                heights.push(566.0 - y * 1.3 - 17.0 * (-((x + 3.0) / 7.0).powi(2) - (y / 9.0).powi(2)).exp() + 7.0 * (-((x - 11.0) / 8.0).powi(2)).exp());
+            }
+            if field == Field::JetStream {
+                let rise = (bend(x + 0.5) - bend(x - 0.5)).atan().to_degrees();
+                bearings.push(((270.0 - rise).rem_euclid(360.0) / 360.0 * 256.0) as u16 as u8);
+            } else if field.has_arrows() {
                 // Round the low, against the clock and a little inward.
                 let from = (-y).atan2(x).to_degrees() + 160.0;
                 bearings.push((from.rem_euclid(360.0) / 360.0 * 256.0) as u16 as u8);
@@ -310,7 +353,8 @@ impl Picture {
             field.code(value, field.has_kinds().then_some(kind))
         });
         let codes = codes.collect();
-        Self::new(field, run, lead, grid, codes, bearings)
+        let picture = Self::new(field, run, lead, grid, codes, bearings);
+        if heights.is_empty() { picture } else { picture.with_heights(&heights) }
     }
 
     /// The memory it takes.
@@ -424,6 +468,54 @@ mod tests {
         assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0]))]).is_err(), "no bearing");
         assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::Bearing, still(&[10.0]))]).is_err(), "no speed");
         assert!(assemble(Field::Gusts, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
+    }
+
+    #[test]
+    fn a_temperature_on_a_level_comes_with_its_wind_and_is_blank_under_the_ground() {
+        let level = |values: &[f32]| Message { winds_follow_grid: false, ..message(small(), 6, 6, values) };
+        let wind = || [(Part::East, level(&[10.0])), (Part::North, level(&[0.0]))];
+        let picture = |parts: Vec<_>| assemble(Field::TemperatureAloft, RUN, Lead::hours(6), parts);
+        let warm = || (AS_IS, level(&[5.0, 6.0, 7.0, 8.0]));
+        // The ground is higher than 850 mb where less than that presses on it.
+        let ground = (Part::GroundPressure, level(&[101_300.0, 85_100.0, 84_900.0, 70_000.0]));
+        let made = picture([ground, warm()].into_iter().chain(wind()).collect()).unwrap();
+        assert_eq!((values(&made), made.bearings.as_slice()), (vec![Some(5), Some(6), None, None], &[192; 4][..]));
+        assert_eq!(values(&picture([warm()].into_iter().chain(wind()).collect()).unwrap()), [Some(5), Some(6), Some(7), Some(8)]);
+        assert!(picture(vec![warm()]).is_err(), "no wind");
+        assert!(picture(wind().into()).is_err(), "a wind is no temperature");
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), [warm()].into_iter().chain(wind()).collect()).is_err(), "nothing to do with a wind there");
+        assert!(assemble(Field::JetStream, RUN, Lead::hours(6), wind().into()).is_ok_and(|jet| values(&jet) == [Some(10); 4] && jet.bearings == [192; 4]));
+    }
+
+    #[test]
+    fn spin_is_the_same_whichever_way_a_model_gives_it() {
+        let grid = Grid::lat_lon(60, 40, [50.0, 240.0], [30.5, 269.5], false).unwrap();
+        let of = |values: Vec<f32>| Message { winds_follow_grid: false, ..message(grid, 6, 6, &values) };
+        let each = |value: &dyn Fn(f64) -> f64| (0..grid.len()).map(|i| value(grid.latitude(i % 60, i / 60)) as f32).collect::<Vec<_>>();
+        // Air that goes round the earth's axis with a tenth of its rate.
+        let (rate, earth) = (7.292e-6, 7.292_115e-5);
+        let height = || (Part::Height, of(vec![5520.0; 2400]));
+        let picture = |parts: Vec<_>| assemble(Field::Spin, RUN, Lead::hours(6), parts);
+        let ways = [
+            vec![(Part::Value(|spin| spin * 1e5), of(each(&|lat| 2.0 * rate * lat.sin())))],
+            vec![(Part::AbsoluteSpin, of(each(&|lat| 2.0 * (rate + earth) * lat.sin())))],
+            vec![(Part::East, of(each(&|lat| rate * 6_371_229.0 * lat.cos()))), (Part::North, of(vec![0.0; 2400]))],
+        ];
+        for way in ways {
+            let made = picture([height()].into_iter().chain(way.clone()).collect()).unwrap();
+            for cell in [0, 1230, 2399] {
+                let (value, wanted) = (Field::Spin.read(made.codes[cell]).unwrap().0 as f64, 2e5 * rate * grid.latitude(cell % 60, cell / 60).sin());
+                assert!((value - wanted).abs() < 0.03, "{:?}: {value} rather than {wanted}", way[0].0);
+            }
+            let lines = made.isobars.unwrap();
+            assert!(lines.steps == isobars::HEIGHT && lines.smooth.iter().all(|height| (height - 552.0).abs() < 0.01), "in decametres");
+            assert!(picture(way.clone()).is_err(), "without its height");
+        }
+        assert!(picture(vec![height()]).is_err(), "nothing but its height");
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![height(), (AS_IS, of(vec![1.0; 2400]))]).is_err());
+        // Toward true north the sums would need another grid's sides.
+        let cone = |part| (part, Message { winds_follow_grid: false, ..message(hrrr(), 6, 6, &[1.0]) });
+        assert!(picture(vec![cone(Part::Height), cone(Part::East), cone(Part::North)]).is_err());
     }
 
     /// Set against NOAA's own dew points for the same places, from `gfs.t06z.pgrb2.0p25.f006` of 26 December 2026.

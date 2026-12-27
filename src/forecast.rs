@@ -27,6 +27,11 @@
 //! - **What falls** colours simulated radar. A model that says gives each kind as a [`Part::Falling`].
 //!   Where two apply it's a mix. Without any, every echo looks like rain, which a note should mention.
 //! - **Pressure** needs nothing more: its lines, highs and lows are worked out in `isobars.rs`.
+//! - **Higher up**, a level is known by its pressure, such as 500 mb, and [`Field::level_mb`] says which one a field is on. Give a
+//!   [`Part::GroundPressure`] first where the level may be under mountains, and those places stay blank.
+//!   Temperature there comes with the wind, as a [`Part::Value`] with a [`Part::East`] and a [`Part::North`]. Spin comes with a
+//!   [`Part::Height`], which its lines follow. It's relative vorticity in every model: a [`Part::Value`] if that's what the model
+//!   has, a [`Part::AbsoluteSpin`] if the earth's own turning is in it, or the wind, from which `spin.rs` works it out.
 //! - **Look at it** with `--scene forecast-live`, and scenes like it in `ui.rs`, which wait for a model's own files. Set its
 //!   numbers against another decoder's too, such as `eccodes`.
 //! - **Finer files** beside the rest are the same run with [`Run::fine`] set. Say when they're usually out in
@@ -53,6 +58,7 @@ mod nbm;
 mod noaa;
 pub mod picture;
 mod rrfs;
+mod spin;
 pub mod view;
 
 use crate::net::Result;
@@ -308,10 +314,14 @@ pub enum Part {
     Share(fn(f32) -> f32),
     /// How much of a [`Field::Rate`]'s value is snow, in millimetres of water.
     Snow(fn(f32) -> f32),
-    /// The share of the air's weight that is water, and the air pressure at the ground in pascals, for a dew point worked out
-    /// here.
+    /// The share of the air's weight that is water, for a dew point worked out here.
     Humidity,
+    /// The air pressure at the ground in pascals, for the same, and to tell where a field on a level is under it.
     GroundPressure,
+    /// How high the field's level is, in metres.
+    Height,
+    /// Absolute vorticity a second, which has the earth's own turning in it.
+    AbsoluteSpin,
 }
 
 impl PartialEq for Part {

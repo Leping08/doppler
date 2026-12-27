@@ -3,6 +3,9 @@
 use crate::geo::Point;
 use crate::net::Result;
 
+/// As the models have it.
+const EARTH_M: f64 = 6_371_229.0;
+
 /// Cells in rows. Row and column nought is the first in the file, wherever that is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grid {
@@ -113,6 +116,31 @@ impl Grid {
                 let lat = 90.0 - 2.0 * across.hypot(down).powf(1.0 / cone).atan().to_degrees();
                 Point::from_lat_lon(lat, turn(up_lon + across.atan2(down).to_degrees() / cone))
             }
+        }
+    }
+
+    /// A cell's latitude, in radians.
+    pub fn latitude(&self, col: usize, row: usize) -> f64 {
+        match self.shape {
+            Shape::LatLon { lat, lat_step, .. } => (lat + row as f64 * lat_step).to_radians(),
+            Shape::Lambert { cone, .. } => std::f64::consts::FRAC_PI_2 - 2.0 * self.out(col, row).powf(1.0 / cone).atan(),
+        }
+    }
+
+    /// How far a cell on a cone is from the pole, where the equator is at 1.
+    fn out(&self, col: usize, row: usize) -> f64 {
+        let Shape::Lambert { reach, pole, .. } = self.shape else { return 0.0 };
+        ((col as f64 - pole[0]) / reach[0]).hypot((pole[1] - row as f64) / reach[1])
+    }
+
+    /// How far it is on the ground from a cell to the next along its row, and to the next along its column, in metres. Less than
+    /// nought where columns run west, or rows south.
+    pub fn cell_m(&self, col: usize, row: usize) -> [f64; 2] {
+        // Of one radian of longitude.
+        let across = EARTH_M * self.latitude(col, row).cos();
+        match self.shape {
+            Shape::LatLon { lat_step, lon_step, .. } => [across * lon_step.to_radians(), EARTH_M * lat_step.to_radians()],
+            Shape::Lambert { cone, reach, .. } => reach.map(|reach| across / (cone * self.out(col, row) * reach)),
         }
     }
 
@@ -247,6 +275,22 @@ mod tests {
         assert!(Grid::lat_lon(10, 10, [20.0, 0.0], [20.0, 9.0], false).is_err());
         assert!(Grid::lambert(10, 10, [21.0, 237.0], [0.0, 3000.0], 262.5, [38.5; 2], 6_371_229.0).is_err());
         assert!(Grid::lambert(10, 10, [21.0, 237.0], [3000.0; 2], 262.5, [0.0; 2], 6_371_229.0).is_err());
+    }
+
+    /// Measured on the globe, from one cell to the next.
+    #[test]
+    fn cells_are_as_large_as_the_ground_they_cover() {
+        let world = Grid::lat_lon(1440, 721, [90.0, 180.0], [-90.0, 179.75], false).unwrap();
+        for grid in [hrrr(), world] {
+            for (col, row) in [(1, 90), (700, 300), (1200, 529), (1400, 620)] {
+                let at = |col: usize, row: usize| grid.at(col as f64, row as f64);
+                let [across, up] = [at(col + 1, row), at(col, row + 1)].map(|next| crate::geo::distance_bearing(at(col, row), next).0);
+                let [wide, tall] = grid.cell_m(col, row);
+                assert!((wide / across - 1.0).abs() < 2e-3 && (tall.abs() / up - 1.0).abs() < 2e-3, "{col},{row}: {wide} by {tall} rather than {across} by {up}");
+                assert_eq!(tall > 0.0, at(col, row + 1).lat() > at(col, row).lat());
+                assert!((grid.latitude(col, row).to_degrees() - at(col, row).lat()).abs() < 1e-6);
+            }
+        }
     }
 
     /// The way from one cell to the one above it, worked out on the globe.

@@ -38,6 +38,26 @@ pub fn radar(at: Time<'_>) -> [Wanted<'_>; 5] {
     [("REFD", "1000 m above ground", at, AS_IS), rain, snow, pellets, freezing]
 }
 
+/// The depth of the air, as lists have it.
+const SKY: &str = "entire atmosphere (considered as a single layer)";
+
+/// What's higher up, or in all of the air, which every model here that has it gives alike. Nothing for other fields.
+pub fn aloft(field: Field, at: Time<'_>) -> Vec<Wanted<'_>> {
+    match field {
+        Field::JetStream => vec![("UGRD", "250 mb", at, Part::East), ("VGRD", "250 mb", at, Part::North)],
+        Field::Spin => vec![("HGT", "500 mb", at, Part::Height), ("ABSV", "500 mb", at, Part::AbsoluteSpin)],
+        Field::TemperatureAloft => vec![("TMP", "850 mb", at, CELSIUS), ("UGRD", "850 mb", at, Part::East), ("VGRD", "850 mb", at, Part::North)],
+        // Kilograms on a square metre are millimetres.
+        Field::Moisture => vec![("PWAT", SKY, at, AS_IS)],
+        _ => Vec::new(),
+    }
+}
+
+/// Goes before a field on a level that may be under the ground.
+pub fn ground(at: Time<'_>) -> Wanted<'_> {
+    ("PRES", GROUND, at, Part::GroundPressure)
+}
+
 /// What the two models that work out single storms have, HRRR and RRFS.
 pub const STORM_FIELDS: &[Field] = {
     use Field::*;
@@ -72,7 +92,8 @@ pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, names: &N
         Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
         Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, AS_IS)],
         Field::Smoke => &[("MASSDEN", "8 m above ground", now, MICROGRAMS)],
-        Field::SmokeOverhead => &[("COLMD", "entire atmosphere (considered as a single layer)", now, MILLIGRAMS)],
+        Field::SmokeOverhead => &[("COLMD", SKY, now, MILLIGRAMS)],
+        Field::JetStream | Field::Spin | Field::TemperatureAloft | Field::Moisture => &aloft(field, now),
     };
     let of = if matches!(field, Field::Smoke | Field::SmokeOverhead) { names.smoke } else { "" };
     Ok(Found { pieces: pieces_of(contents, run, wanted, of)?, earlier: None })
@@ -87,7 +108,7 @@ pub fn pieces(contents: &str, run: Run, wanted: &[Wanted<'_>]) -> Result<Vec<Pie
 fn pieces_of(contents: &str, run: Run, wanted: &[Wanted<'_>], of: &str) -> Result<Vec<Piece>> {
     let lines = lines(contents, run)?;
     let find = |(name, level, time, part): &Wanted<'_>| {
-        let line = lines.iter().find(|line| line.is(name, level, *time, of)).ok_or_else(|| format!("no {name} for {time:?}"))?;
+        let line = lines.iter().find(|line| line.is(name, level, *time, of)).ok_or_else(|| format!("no {name} at {level} for {time:?}"))?;
         Ok(line.piece(*part))
     };
     wanted.iter().map(find).collect()

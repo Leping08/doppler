@@ -36,6 +36,15 @@ pub enum Field {
     Smoke,
     /// All the smoke from the ground to the top of the sky, in milligrams over each square metre.
     SmokeOverhead,
+    /// The wind at 250 mb, about 10 km up, in m/s and with the bearing it blows from.
+    JetStream,
+    /// How fast the air turns on the spot at 500 mb, about 5.5 km up, in hundred-thousandths a second: relative vorticity, without
+    /// the earth's own turning. Against the clock is more than nought.
+    Spin,
+    /// In degrees Celsius at 850 mb, about 1.5 km up, with the bearing the wind there blows from.
+    TemperatureAloft,
+    /// All the water in the air from the ground to the top of the sky but for clouds' own, in millimetres if it all fell.
+    Moisture,
 }
 
 /// What fields are listed under.
@@ -45,11 +54,12 @@ pub enum Group {
     Temperature,
     Wind,
     Storms,
+    UpperAir,
     Smoke,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [Group::Falling, Group::Temperature, Group::Wind, Group::Storms, Group::Smoke];
+    pub const ALL: [Group; 6] = [Group::Falling, Group::Temperature, Group::Wind, Group::Storms, Group::UpperAir, Group::Smoke];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -57,6 +67,7 @@ impl Group {
             Group::Temperature => "Temperature",
             Group::Wind => "Wind and pressure",
             Group::Storms => "Storms",
+            Group::UpperAir => "Upper air",
             Group::Smoke => "Smoke",
         }
     }
@@ -104,7 +115,7 @@ const STEPS: f32 = (VALUE_BITS - 1) as f32;
 pub const COLORS: usize = 4096;
 
 impl Field {
-    pub const ALL: [Field; 13] = [
+    pub const ALL: [Field; 17] = [
         Field::Radar,
         Field::Rate,
         Field::Precipitation,
@@ -118,6 +129,10 @@ impl Field {
         Field::Helicity,
         Field::Smoke,
         Field::SmokeOverhead,
+        Field::JetStream,
+        Field::Spin,
+        Field::TemperatureAloft,
+        Field::Moisture,
     ];
 
     pub fn name(self) -> &'static str {
@@ -135,6 +150,10 @@ impl Field {
             Field::Helicity => "Storm rotation",
             Field::Smoke => "Smoke",
             Field::SmokeOverhead => "Smoke overhead",
+            Field::JetStream => "Jet stream",
+            Field::Spin => "Spin aloft",
+            Field::TemperatureAloft => "Temperature aloft",
+            Field::Moisture => "Moisture overhead",
         }
     }
 
@@ -155,6 +174,7 @@ impl Field {
             Field::Temperature | Field::DewPoint => Group::Temperature,
             Field::Wind | Field::Gusts | Field::Pressure => Group::Wind,
             Field::Cape | Field::Helicity => Group::Storms,
+            Field::JetStream | Field::Spin | Field::TemperatureAloft | Field::Moisture => Group::UpperAir,
             Field::Smoke | Field::SmokeOverhead => Group::Smoke,
         }
     }
@@ -175,7 +195,32 @@ impl Field {
             Field::Helicity => "In storms\u{2019} updrafts",
             Field::Smoke => "In the air near the ground",
             Field::SmokeOverhead => "From here to the top of the sky",
+            // What forecasters call them.
+            Field::JetStream => "250 mb wind, 6 miles up",
+            Field::Spin => "500 mb height, vorticity",
+            Field::TemperatureAloft => "850 mb, a mile up",
+            Field::Moisture => "Precipitable water",
         }
+    }
+
+    /// The pressure at the level it's on, if it's on one.
+    pub fn level_mb(self) -> Option<f32> {
+        match self {
+            Field::JetStream => Some(250.0),
+            Field::Spin => Some(500.0),
+            Field::TemperatureAloft => Some(850.0),
+            _ => None,
+        }
+    }
+
+    /// Its value is a wind's speed.
+    pub fn is_wind(self) -> bool {
+        matches!(self, Field::Wind | Field::JetStream)
+    }
+
+    /// Arrows show which way the wind blows.
+    pub fn has_arrows(self) -> bool {
+        self.is_wind() || self == Field::TemperatureAloft
     }
 
     /// Its colours depend on what falls.
@@ -194,8 +239,11 @@ impl Field {
             Field::Rate => (0.0, 300.0, Some(0.5)),
             Field::Precipitation => (0.0, 6553.5, Some(3.0)),
             Field::Snowfall => (0.0, 20_000.0, Some(10.0)),
-            Field::Temperature | Field::DewPoint => (-90.0, 65.0, None),
+            Field::Temperature | Field::DewPoint | Field::TemperatureAloft => (-90.0, 65.0, None),
             Field::Wind | Field::Gusts => (0.0, 120.0, None),
+            Field::JetStream => (0.0, 150.0, None),
+            Field::Spin => (-250.0, 250.0, None),
+            Field::Moisture => (0.0, 120.0, None),
             Field::Pressure => (850.0, 1100.0, None),
             Field::Cape => (0.0, 10_000.0, None),
             Field::Helicity => (0.0, 1500.0, None),
@@ -256,7 +304,7 @@ impl Field {
             Field::Radar | Field::Rate | Field::Precipitation | Field::Snowfall => &[],
             // The palest blue meets a dark teal at freezing. Lightness runs up to it, up again to mild and down through heat,
             // so that a couple of degrees show anywhere, and without telling red from green.
-            Field::Temperature => &[
+            Field::Temperature | Field::TemperatureAloft => &[
                 (-51.1, [255, 232, 224, 240]),
                 (-43.3, [222, 148, 147, 240]),
                 (-37.2, [152, 33, 88, 240]),
@@ -380,6 +428,51 @@ impl Field {
                 (1500.0, [60, 44, 98, 255]),
                 (5000.0, [150, 128, 180, 255]),
             ],
+            // Nothing until it's a jet. Then pale to deep blue, and through violet to a glow at its core.
+            Field::JetStream => &[
+                (22.0, [178, 214, 238, 0]),
+                (28.0, [166, 208, 236, 190]),
+                (36.0, [104, 166, 222, 235]),
+                (45.0, [54, 112, 200, 240]),
+                (54.0, [48, 48, 150, 240]),
+                (62.0, [104, 26, 130, 240]),
+                (71.0, [176, 36, 118, 240]),
+                (81.0, [226, 92, 76, 240]),
+                (92.0, [248, 168, 62, 240]),
+                (105.0, [254, 236, 150, 240]),
+            ],
+            // Against the clock is warm, and stands out. With it is a quiet blue, never as dark as the other's purple.
+            Field::Spin => &[
+                (-40.0, [22, 112, 180, 240]),
+                (-18.0, [58, 134, 188, 220]),
+                (-8.0, [96, 160, 196, 150]),
+                (-LITTLE_SPIN, [128, 180, 204, 0]),
+                (LITTLE_SPIN, [252, 232, 150, 0]),
+                (6.0, [252, 222, 120, 200]),
+                (10.0, [246, 184, 58, 240]),
+                (15.0, [234, 124, 34, 240]),
+                (21.0, [200, 52, 44, 240]),
+                (28.0, [140, 18, 70, 240]),
+                (37.0, [84, 16, 104, 240]),
+                (52.0, [184, 100, 196, 240]),
+                (80.0, [244, 214, 244, 240]),
+            ],
+            // Brown is dry and teal to violet is humid, as for dew points.
+            Field::Moisture => &[
+                (0.0, [62, 34, 22, 240]),
+                (5.0, [122, 76, 42, 240]),
+                (10.0, [190, 142, 88, 240]),
+                (16.0, [245, 236, 198, 240]),
+                (22.0, [131, 204, 181, 240]),
+                (28.0, [48, 157, 139, 240]),
+                (34.0, [0, 103, 99, 240]),
+                (40.0, [0, 63, 79, 240]),
+                (46.0, [0, 124, 171, 240]),
+                (52.0, [130, 193, 226, 240]),
+                (58.0, [93, 105, 203, 240]),
+                (66.0, [78, 21, 134, 240]),
+                (76.0, [203, 90, 183, 240]),
+            ],
         }
     }
 
@@ -434,6 +527,10 @@ impl Field {
             Field::Rate => (0.0, 20.0),
             Field::Precipitation | Field::Snowfall => return None,
             Field::Temperature => (-35.0, 45.0),
+            Field::TemperatureAloft => (-35.0, 35.0),
+            Field::JetStream => (15.0, 105.0),
+            Field::Spin => (-20.0, 50.0),
+            Field::Moisture => (0.0, 65.0),
             Field::DewPoint => (-25.0, 28.0),
             Field::Wind | Field::Gusts => (0.0, 50.0),
             Field::Pressure => (970.0, 1050.0),
@@ -476,12 +573,14 @@ impl Field {
             // Where EPA's steps begin, to the nearest one.
             Field::Smoke => return whole(&[9.0, 35.0, 55.0, 125.0, 225.0]),
             Field::SmokeOverhead => return whole(&[10.0, 50.0, 200.0, 500.0, 1000.0]),
+            // To the half inch.
+            Field::Moisture if !units.is_metric() => return (1..=5).map(|half| ((half as f64 * MM_PER_INCH / 2.0) as f32, (half as f64 / 2.0).to_string())).collect(),
             _ => {}
         }
         let Some((lo, hi)) = self.legend() else { return Vec::new() };
         let shown = |value: f32| match self {
-            Field::Temperature | Field::DewPoint => units.temperature_number(value as f64),
-            Field::Wind | Field::Gusts => units.wind_number(value as f64),
+            Field::Temperature | Field::DewPoint | Field::TemperatureAloft => units.temperature_number(value as f64),
+            Field::Wind | Field::Gusts | Field::JetStream => units.wind_number(value as f64),
             _ => value as f64,
         };
         let (from, to) = (shown(lo), shown(hi));
@@ -498,10 +597,11 @@ impl Field {
         match self {
             Field::Radar => format!("{value:.0} dBZ"),
             Field::Rate => units.rate(value),
-            Field::Precipitation => units.rain(value),
+            Field::Precipitation | Field::Moisture => units.rain(value),
             Field::Snowfall => units.snow(value),
-            Field::Temperature | Field::DewPoint => units.temperature(value),
-            Field::Wind | Field::Gusts => units.wind(value),
+            Field::Temperature | Field::DewPoint | Field::TemperatureAloft => units.temperature(value),
+            Field::Wind | Field::Gusts | Field::JetStream => units.wind(value),
+            Field::Spin => format!("{value:.0} \u{d7} 10\u{207b}\u{2075}/s"),
             Field::Pressure => format!("{value:.0} mb"),
             Field::Cape => format!("{} J/kg", crate::units::thousands((value / 10.0).round() as i64 * 10)),
             Field::Helicity => format!("{value:.0} m\u{b2}/s\u{b2}"),
@@ -536,6 +636,9 @@ const MIX_ECHO: &[Stop] = &[
 /// Less smoke than this isn't worth a word, near the ground and overhead. The models have a trace of it nearly everywhere.
 pub const LITTLE_SMOKE: f32 = 1.0;
 pub const LITTLE_OVERHEAD: f32 = 5.0;
+
+/// Air that turns no faster than this either way isn't worth a word.
+pub const LITTLE_SPIN: f32 = 3.0;
 
 /// To a tenth while that says something.
 fn smoke_number(value: f64) -> String {
@@ -656,6 +759,10 @@ mod tests {
             (Field::Smoke, 9.0, 0.01),
             (Field::Smoke, 5219.0, 4.0),
             (Field::SmokeOverhead, 120.0, 0.1),
+            (Field::JetStream, 71.3, 0.01),
+            (Field::Spin, -4.2, 0.02),
+            (Field::TemperatureAloft, -7.5, 0.01),
+            (Field::Moisture, 23.4, 0.01),
         ];
         for (field, value, close) in known {
             for kind in [None, Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix)] {
@@ -677,7 +784,7 @@ mod tests {
 
     #[test]
     fn what_a_model_leaves_out_and_calm_dry_weather_let_the_map_through() {
-        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE * 0.99), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0), (Field::Smoke, 0.5), (Field::SmokeOverhead, 3.0)] {
+        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE * 0.99), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0), (Field::Smoke, 0.5), (Field::SmokeOverhead, 3.0), (Field::JetStream, 20.0), (Field::Spin, 0.0)] {
             for kind in [None, Some(Kind::Snow), Some(Kind::Mix)] {
                 assert_eq!(field.color(value, kind)[3], 0, "{field:?}");
             }
@@ -825,6 +932,10 @@ mod tests {
             (Field::Wind, 0.0, 45.0, 1.35),
             (Field::Pressure, 972.0, 1050.0, 2.0),
             (Field::Cape, 400.0, 4500.0, 200.0),
+            // 10 mph, and a tenth of an inch.
+            (Field::JetStream, 28.0, 100.0, 4.5),
+            (Field::Spin, 6.0, 50.0, 3.0),
+            (Field::Moisture, 0.0, 70.0, 2.54),
         ];
         for (field, from, to, change) in fields {
             for (eye, cones) in EYES.iter().enumerate() {
@@ -834,6 +945,16 @@ mod tests {
                 let plain = steps.iter().filter(|step| **step >= 0.02).count() as f64 / count as f64;
                 let least = steps.iter().copied().fold(f64::MAX, f64::min);
                 assert!(plain > 0.9 && (eye > 0 || least > 0.008), "{field:?} for eye {eye}: {plain:.2} of steps show, the least by {least:.3}");
+            }
+        }
+    }
+
+    #[test]
+    fn spin_with_the_clock_never_looks_like_spin_against_it() {
+        for cones in &EYES {
+            for (with, against) in [(-6.0, 6.0), (-10.0, 10.0), (-20.0, 15.0), (-20.0, 28.0), (-40.0, 37.0)] {
+                let apart = look_apart(Field::Spin, with, against, cones);
+                assert!(apart > 0.1, "{with} and {against}: {apart:.3}");
             }
         }
     }
