@@ -96,7 +96,7 @@ pub fn toggle(s: &State, command: Command, note: Option<&'static str>) -> El {
 
 fn tools(s: &State) -> El {
     // A tool that reads the radar brings it back.
-    let reads_radar = s.radar_hidden().then_some("Shows the radar");
+    let reads_radar = s.radar_hidden().then_some(if s.layers.radar { "Shows the radar" } else { "Turns the radar on" });
     let far_out = (!s.can(Command::Section)).then_some("Zoom in to use");
     let tool = |command: Command, note| {
         toggle(s, command, note).on_press(move |s: &mut State, tx: &mut Tx| {
@@ -106,12 +106,12 @@ fn tools(s: &State) -> El {
     };
     col()
         .w_full()
-        .child(tool(Command::Measure, None))
+        .child(tool(Command::Measure, s.radar_off().then_some("Without beam height")))
         .child(tool(Command::Rotation, reads_radar))
         .child(tool(Command::Section, far_out.or(reads_radar)))
         .child(tool(Command::Sounding, (!s.can(Command::Sounding)).then_some("In a forecast")))
         .child(divider(s.theme))
-        .child(tool(Command::Compare, s.rainfall.shown.and(reads_radar)))
+        .child(tool(Command::Compare, reads_radar.filter(|_| !s.forecast.on)))
 }
 
 pub fn divider(t: Theme) -> El {
@@ -128,6 +128,7 @@ fn go_to(s: &State) -> El {
     };
     let country = match (s.national, s.forecast.on) {
         (true, true) => "Zoom back in",
+        (true, false) if !s.layers.radar => "Zoom back in",
         (true, false) => "Back to the radar",
         (false, _) => "The whole country",
     };

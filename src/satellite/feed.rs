@@ -223,7 +223,7 @@ impl Shelf {
         let good: Vec<i64> = listed.times().into_iter().filter(|&ms| !self.bad.contains(&(origin, ms))).collect();
         let most = if origin == Origin::Files { want.plan.most() } else { MOST };
         let needed = needed(&want.times, &good, most);
-        if needed.is_empty() && origin == Origin::Files && want.plan.frame.is_some() {
+        if (needed.is_empty() || has_stalled(want, &needed, now_ms())) && origin == Origin::Files && want.plan.frame.is_some() {
             return Err("none from around this time".into());
         }
         tidy(&mut self.held, &want.plan, &needed);
@@ -403,6 +403,13 @@ impl Listed {
     }
 }
 
+/// The newest picture is wanted, and it's so old that there may be a later one elsewhere.
+fn has_stalled(want: &Want, needed: &[i64], now_ms: i64) -> bool {
+    // The whole disk's can be past 20 minutes old when the next comes.
+    const STALLED_MS: i64 = 30 * 60_000;
+    want.times.is_empty() && needed.first().is_some_and(|ms| now_ms - ms > STALLED_MS)
+}
+
 /// Lets go of pictures that aren't needed once there are more than an hour's, and of any made for
 /// another view but the last before this, so that a view that keeps moving can't pile them up.
 fn tidy(held: &mut Vec<Arc<Picture>>, plan: &Plan, needed: &[i64]) {
@@ -462,6 +469,13 @@ mod tests {
         assert!(few.len() <= 8 && few[0] == 14 * 5 * MINUTE && next.iter().filter(|ms| !few.contains(ms)).count() == 1, "{few:?} {next:?}");
         assert!(hour(2).iter().all(|&ms| few.iter().any(|&p| fits(p, ms))), "every scan still has one");
         assert!(needed(&hour(2), &all, 5).len() <= 5);
+    }
+
+    #[test]
+    fn the_backup_is_tried_once_the_newest_file_is_old() {
+        let newest = Want { plan: plan(over(35.3, -97.3, 16.0)), times: Vec::new() };
+        assert!(!has_stalled(&newest, &[10 * MINUTE], 35 * MINUTE) && has_stalled(&newest, &[10 * MINUTE], 41 * MINUTE));
+        assert!(!has_stalled(&Want { times: vec![10 * MINUTE], ..newest }, &[10 * MINUTE], 90 * MINUTE), "the past is meant to be old");
     }
 
     #[test]

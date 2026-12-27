@@ -11,6 +11,9 @@ pub fn view(s: &State) -> El {
     if let Some(period) = s.rainfall.shown {
         return docked(s, rainfall::dock(s, period));
     }
+    if s.radar_off() {
+        return docked(s, radar_off::dock(s));
+    }
     let smooth = switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth);
     let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(smooth);
     docked(s, col().key("dock").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(timeline(s)).child(controls))
@@ -84,7 +87,7 @@ fn timeline(s: &State) -> El {
 }
 
 /// The past hour, with a mark for each frame. It fills in from the right as they load.
-fn scrubber(s: &State, width: f32) -> El {
+pub fn scrubber(s: &State, width: f32) -> El {
     let t = s.theme;
     const INSET: f32 = 7.0;
     let span = width - 2.0 * INSET;
@@ -107,6 +110,8 @@ fn scrubber(s: &State, width: f32) -> El {
             s.scrub((d.x - INSET) / (d.w - 2.0 * INSET));
         });
     let note = match s.history() {
+        // The clouds' own words are under it.
+        History::Failed if s.radar_off() => None,
         History::Failed => Some(("Past scans unavailable. Trying again.", t.amber())),
         History::Loading => Some(("Loading the past hour", t.soft())),
         History::Complete => None,
@@ -132,16 +137,22 @@ fn shown_time(s: &State) -> El {
     let t = s.theme;
     let Some(ms) = s.shown_ms() else { return el() };
     let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
-    let clock = time.to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
     let (color, note) = match (s.at_newest(), s.is_live()) {
         (true, true) => (t.live(), s.age().filter(|_| is_narrow(s)).map_or_else(|| "Live".to_owned(), |age| format!("Live \u{b7} {}", ago(age)))),
         (true, false) => (t.amber(), s.age().map_or_else(|| "Latest".to_owned(), ago)),
         (false, _) => (t.amber(), ago((jiff::Timestamp::now().as_second() - time.as_second()).max(0))),
     };
+    time_button(s, ms, note, color, "scan")
+}
+
+/// The time on show and a word on it, which goes back to the newest of `what` is on show.
+pub fn time_button(s: &State, ms: i64, note: String, color: Color, what: &str) -> El {
+    let t = s.theme;
+    let clock = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
     row()
         .key("time")
         .role("button")
-        .label(format!("Showing {clock}, {note}. Return to the newest scan"))
+        .label(format!("Showing {clock}, {note}. Return to the newest {what}"))
         .h(28.0)
         .px(8.0)
         .gap(8.0)

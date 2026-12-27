@@ -72,8 +72,11 @@ impl State {
         self.site = site;
         self.fit_products();
         self.radar = Radar { tilt: LOWEST_TILT, feed: self.radar.feed.take(), ..Radar::default() };
-        (self.playback.at, self.playback.next_frame) = (None, None);
-        self.aside.forget_radar();
+        // With the radar off the loop is the clouds', which go on as they were.
+        if self.layers.radar {
+            (self.playback.at, self.playback.next_frame) = (None, None);
+            self.aside.forget_radar();
+        }
         (self.nearby, self.chosen_for) = (None, None);
         // What it was pointed at may be out of this radar's reach.
         self.rotation = self.rotation.take().map(|_| Meter::default());
@@ -84,6 +87,7 @@ impl State {
     pub fn open_site(&mut self, site: &'static Site) {
         self.picker = None;
         self.hide_forecast();
+        self.turn_radar_on();
         self.follow(site);
         let home = self.home();
         self.fly(home);
@@ -179,6 +183,8 @@ impl State {
     }
 
     pub fn tell_radar(&self, want: Want) {
+        // Nothing else needs its scans, so it rests while the radar is off.
+        let want = if self.layers.radar { want } else { Want::Nothing };
         if let Some(feed) = &self.radar.feed {
             feed.ask(Ask { site: self.site, tilt: self.radar.tilt, want });
         }
@@ -211,6 +217,11 @@ impl State {
             Update::Reached => self.radar.link = Link::Live,
             Update::Skipped(id) => {
                 self.radar.doubt_offline();
+                if !self.layers.radar {
+                    // It was just turned off, so the gap won't be filled. Turning it on then starts afresh.
+                    self.radar.scans.clear();
+                    return;
+                }
                 self.hold_frame();
                 self.radar.history = History::Loading;
                 self.tell_radar(Want::Since(id));

@@ -91,6 +91,7 @@ impl Command {
         Command::Dealias,
         Command::Smooth,
         Command::Compare,
+        Command::Layer(Layer::Radar),
         Command::Layer(Layer::Warnings),
         Command::Layer(Layer::Cells),
         Command::Layer(Layer::Satellite),
@@ -262,8 +263,10 @@ impl State {
             }
             Command::Sounding => self.toggle_sounding(),
             Command::FindRadar => self.open_picker(tx),
-            Command::NextRadar => self.step_radar(1),
-            Command::PreviousRadar => self.step_radar(-1),
+            Command::NextRadar | Command::PreviousRadar => {
+                self.turn_radar_on();
+                self.step_radar(if command == Command::NextRadar { 1 } else { -1 });
+            }
             Command::Locate => self.locate(),
             Command::National => self.toggle_national(),
             Command::Recentre => self.recentre(),
@@ -275,6 +278,17 @@ impl State {
             Command::NextMap => self.next_map(),
             Command::Theme => self.toggle_theme(),
             Command::Settings => self.open_settings(tx),
+        }
+    }
+
+    /// Runs a command from its key. One that would change something of a radar that's off says so instead: a menu shows it's
+    /// dim, or that it's ticked, but a key shows nothing.
+    pub fn run_or_explain(&mut self, command: Command, tx: &mut Tx) {
+        let reads_radar = matches!(command, Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells));
+        if reads_radar && self.radar_off() {
+            self.say("That needs the radar, which is off. Turn it on at the top left");
+        } else {
+            self.run(command, tx);
         }
     }
 
@@ -319,12 +333,13 @@ impl State {
             Command::NewerRun => self.can_change_run() && self.forecast.older_run(now_ms()).is_some(),
             Command::NewestRun => self.forecast.chosen_run().is_some(),
             // The radar and its loop are out of sight.
-            Command::Play | Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::NextRadar | Command::PreviousRadar
-                if self.radar_hidden() => false,
+            Command::Play | Command::StepBack | Command::StepForward | Command::NextRadar | Command::PreviousRadar if self.is_replaced() => false,
+            Command::HigherTilt | Command::LowerTilt if self.radar_hidden() => false,
             Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.radar.tilts.len()),
             Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
-            Command::Play => self.is_playing() || self.times().len() > 1,
-            Command::StepBack | Command::StepForward => self.times().len() > 1,
+            Command::Play if self.is_playing() => true,
+            // The clouds' own hour is fetched once it's asked for.
+            Command::Play | Command::StepBack | Command::StepForward => self.times().len() > if self.layers.radar { 1 } else { 0 },
             Command::NextRadar | Command::PreviousRadar => !self.national,
             Command::Layer(layer) => self.can_toggle_layer(layer),
             // The national picture has no heights.

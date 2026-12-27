@@ -334,6 +334,12 @@ mod tests {
     }
 
     #[test]
+    fn the_radar_is_on_for_someone_whose_settings_are_from_before_its_switch() {
+        assert!(parse(r#"{"layers": {"satellite": true}}"#).unwrap().layers.radar);
+        assert!(!parse(r#"{"layers": {"radar": false}}"#).unwrap().layers.radar, "and stays off once it's turned off");
+    }
+
+    #[test]
     fn settings_come_back_as_they_were_saved() {
         let folder = temporary("round");
         assert_eq!(load(&folder), (Prefs::default(), false), "a first launch");

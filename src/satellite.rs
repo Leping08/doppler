@@ -5,6 +5,7 @@
 //! storm. Only the squares in view are fetched, and at no more detail than the screen can show. When the
 //! files can't be had, NOAA's nowCOAST stands in with coarser pictures.
 
+mod alone;
 pub mod feed;
 pub mod goes;
 mod hdf5;
@@ -276,6 +277,8 @@ pub struct Satellite {
     /// What the feed has finished fetching.
     done: Option<Want>,
     failing: bool,
+    /// Someone looked at the clouds' own past hour, so it's kept up.
+    looks_back: bool,
     /// The view when it last moved, and when that was.
     view: Option<(Camera, [f32; 2], f64)>,
     /// What the plan last asked for was found to serve.
@@ -357,7 +360,12 @@ impl State {
 
     /// The time the clouds should match.
     fn clouds_ms(&self) -> i64 {
-        self.shown_ms().unwrap_or_else(now_ms)
+        self.shown_ms().or(self.playback.at).unwrap_or_else(now_ms)
+    }
+
+    /// The time they say how old they are at: the scan's, or now for the newest by themselves.
+    fn clouds_due_ms(&self) -> i64 {
+        if self.clouds_lead() && self.at_newest() { now_ms() } else { self.clouds_ms() }
     }
 
     fn satellite_plan(&self) -> Option<&Plan> {
@@ -365,6 +373,11 @@ impl State {
             Ask::Show(want) => Some(&want.plan),
             _ => None,
         }
+    }
+
+    /// The feed can't fetch any more for now, though what it had may still show.
+    pub fn clouds_failing(&self) -> bool {
+        self.satellite.failing
     }
 
     /// The clouds to draw under what's on show.
@@ -391,7 +404,7 @@ impl State {
         let view = Area::of(self.camera, self.size);
         let done = matches!(&self.satellite.asked, Ask::Show(want) if self.satellite.done.as_ref() == Some(want));
         if let Some(picture) = self.clouds() {
-            let behind = self.clouds_ms() - picture.ms;
+            let behind = self.clouds_due_ms() - picture.ms;
             let [missing, dark] = picture.gaps(view);
             return Some(Status::Shown {
                 ms: picture.ms,
@@ -425,10 +438,12 @@ impl State {
         if self.staged {
             return;
         }
-        self.satellite.showing.store(self.clouds_ms(), Ordering::Relaxed);
+        self.satellite.showing.store(self.clouds_due_ms(), Ordering::Relaxed);
         let (camera, size, now) = (self.camera, self.size, self.now);
         if self.satellite.view.is_none_or(|(c, s, _)| (c, s) != (camera, size)) {
             self.satellite.view = Some((camera, size, now));
+            // An hour of every view on the way would be a lot to ask for.
+            self.satellite.looks_back &= !self.at_newest() || self.is_playing();
         }
         let ask = self.satellite_ask();
         if ask == self.satellite.asked {
@@ -436,7 +451,7 @@ impl State {
         }
         if ask == Ask::Off {
             (self.satellite.pictures, self.satellite.done, self.satellite.failing) = (Vec::new(), None, false);
-            (self.satellite.boxes, self.satellite.served) = (None, None);
+            (self.satellite.boxes, self.satellite.served, self.satellite.looks_back) = (None, None, false);
         }
         self.satellite.asked = ask.clone();
         self.tell_satellite(ask);
@@ -451,7 +466,7 @@ impl State {
         }
         let settled = self.satellite.view.is_some_and(|(.., since)| self.now - since >= SETTLE_SECONDS);
         // The past is fetched once someone looks at it.
-        let looping = !self.at_newest() || self.is_playing();
+        let looping = !self.at_newest() || self.is_playing() || self.satellite.looks_back;
         let need = (self.camera, self.size, self.layers.clouds, looping);
         let (camera, size, kind, _) = need;
         let boxes = self.satellite.boxes.as_deref().unwrap_or_default();
@@ -464,7 +479,7 @@ impl State {
         if settled {
             self.satellite.served = Some(need);
         }
-        let times = if looping { self.times() } else { self.shown_ms().into_iter().collect() };
+        let times = if self.clouds_lead() { Self::cloud_hour(looping) } else if looping { self.times() } else { self.shown_ms().into_iter().collect() };
         Ask::Show(Want { plan, times })
     }
 

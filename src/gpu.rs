@@ -430,9 +430,11 @@ impl Engine {
             pen.pick(pass, &Stroke { width, color, round: true });
             pass.draw(0..4, range);
         };
-        // The airports' come last. They'd crowd the whole country. A forecast isn't any radar's.
-        let count = if scene.ahead { 0 } else { SITES.partition_point(|s| !s.is_airport()) as u32 };
-        if !scene.national && !scene.ahead {
+        // The airports' come last. They'd crowd the whole country. A forecast isn't any radar's, and with the radar off
+        // there's none to choose between.
+        let dotted = scene.radar && !scene.ahead;
+        let count = if !dotted { 0 } else { SITES.partition_point(|s| !s.is_airport()) as u32 };
+        if !scene.national && dotted {
             let airports = count..SITES.len() as u32;
             dots(5.5, line(0.0, halo, 0.8).color, airports.clone());
             dots(3.0, line(0.0, paint.site, 0.9).color, airports);
@@ -442,7 +444,7 @@ impl Engine {
         if let Some(i) = hovered {
             dots(9.0, opaque(paint.current_site), i..i + 1);
         }
-        if !scene.national && !scene.ahead {
+        if !scene.national && dotted {
             dots(12.0, line(0.0, halo, 0.85).color, current..current + 1);
             dots(8.0, opaque(paint.current_site), current..current + 1);
         }
@@ -828,6 +830,8 @@ struct Scene<'a> {
     ahead: bool,
     sun: Option<crate::sun::Sun>,
     national: bool,
+    /// The radar is switched on, though something may be in its place.
+    radar: bool,
     product: Product,
     unfold: bool,
     /// The storm motion taken off velocities, in metres per second east and north.
@@ -920,6 +924,7 @@ impl Compositor<State> for Map {
                 ahead: state.forecast.on,
                 sun: state.sun(),
                 national: state.national,
+                radar: state.layers.radar,
                 product,
                 unfold: state.unfold,
                 motion: state.motion_removed(product),

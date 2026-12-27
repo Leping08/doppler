@@ -156,7 +156,7 @@ pub struct State {
     pub compare: Option<compare::Compare>,
     /// The half of the map the pointer is in.
     pub over: Option<Side>,
-    /// What's drawn on the map besides the radar and warnings.
+    /// What's drawn on the map.
     pub layers: Layers,
     pub cells: cells::Cells,
     pub satellite: satellite::Satellite,
@@ -335,8 +335,8 @@ impl State {
     }
 
     fn site_at(&self, at: [f32; 2]) -> Option<&'static Site> {
-        // A forecast isn't any radar's.
-        if self.forecast.on {
+        // A forecast isn't any radar's, and with the radar off there's none to choose between.
+        if self.forecast.on || !self.layers.radar {
             return None;
         }
         let away = |s: &Site| self.away(s.at, at);
@@ -489,13 +489,13 @@ impl State {
         }
         match &e.key {
             Key::Text(t) => match Command::for_key(t) {
-                Some(command) => self.run(command, tx),
+                Some(command) => self.run_or_explain(command, tx),
                 None => return false,
             },
             Key::Left => self.run(Command::StepBack, tx),
             Key::Right => self.run(Command::StepForward, tx),
-            Key::Up => self.run(Command::HigherTilt, tx),
-            Key::Down => self.run(Command::LowerTilt, tx),
+            Key::Up => self.run_or_explain(Command::HigherTilt, tx),
+            Key::Down => self.run_or_explain(Command::LowerTilt, tx),
             Key::Escape if self.picker.is_some() => self.picker = None,
             Key::Escape if self.close_menu() => {}
             Key::Escape if self.nearby_card().is_some() => self.close_nearby_card(),
@@ -508,7 +508,7 @@ impl State {
             Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
             Key::Escape if self.selected_fire().is_some() => self.fires.selected = None,
             Key::Escape if self.selected_hurricane().is_some() => self.hurricanes.selected = None,
-            Key::Escape if self.radar_hidden() => self.show_radar(),
+            Key::Escape if self.is_replaced() => self.show_live(),
             Key::Escape if self.selected_cell().is_some() => self.cells.selected = None,
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape if self.list_open => self.list_open = false,
@@ -565,8 +565,8 @@ fn start_feeds(app: AppHandle<State>) {
         s.app = Some(own);
         s.radar.feed = Some(feed);
         (s.warnings.storms.feed, s.warnings.others.feed) = (Some(storms_feed), Some(others_feed));
-        national_feed.send(mosaic::Show::of(s.mosaics.wanted)).ok();
         s.mosaics.feed = Some(national_feed);
+        s.tell_national(mosaic::Show::of(s.mosaics.wanted));
         s.ask();
     });
 }
@@ -597,13 +597,11 @@ fn main() {
             // Without a network there is nothing to wait for.
             !s.online()
                 || s.warnings.link() == Link::Live
-                    && (!s.national || !s.mosaics.list.is_empty())
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
                     && s.rainfall.settled()
                     && s.forecast_settled()
                     && s.sounding_settled()
                     && s.tiles_settled()
-                    && s.radar_settled()
         });
     app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());
     notify::on_click(app.handle());

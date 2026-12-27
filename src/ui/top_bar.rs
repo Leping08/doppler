@@ -19,7 +19,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(GAP)
         .child(showing(s))
         // A forecast isn't any radar's.
-        .children((!s.forecast.on).then(|| site_button(s)))
+        .children((!s.forecast.on).then(|| if s.layers.radar { site_button(s) } else { radar_off::button(s) }))
         .child(spacer())
         .child(menus::buttons(s))
         .child(warnings::button(s))
@@ -57,6 +57,8 @@ fn showing(s: &State) -> El {
             })
             .child(text(name).font(STRONG).color(if on { words } else { t.soft() }))
     };
+    // Without the radar it's still the way back from the other two, but it mustn't promise one.
+    let live = if s.layers.radar { "Radar" } else { "Live" };
     let words = row()
         .key("showing")
         .role("radiogroup")
@@ -65,7 +67,7 @@ fn showing(s: &State) -> El {
         .h(34.0)
         .px(3.0)
         .items_center()
-        .child(choice("Radar", !s.radar_hidden(), t.tint(0.13), t.ink(), State::show_radar))
+        .child(choice(live, !s.is_replaced(), t.tint(0.13), t.ink(), State::show_live))
         .child(choice("Rainfall", raining, t.tint(0.13), t.ink(), State::show_last_rainfall))
         .child(choice("Forecast", s.forecast.on, t.forecast(), Color::srgb(0xffffff), State::show_forecast));
     glass(t, words).radius(17.0)

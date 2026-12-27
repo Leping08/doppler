@@ -87,6 +87,8 @@ pub const SCENES: &[Scene] = &[
         crate::satellite::example_of(s, Clouds::WaterVapor, false);
         (s.open, s.options_of) = (Some(Open::Layers), Some(crate::layers::Layer::Satellite));
     }),
+    ("clouds-alone", |s| radar_off::scene(s, Clouds::Infrared)),
+    ("radar-off", |s| s.layers.radar = false),
     // The rest wait for the feed's own.
     ("satellite", |s| s.layers.satellite = true),
     ("satellite-visible", |s| (s.layers.satellite, s.layers.clouds) = (true, Clouds::Visible)),

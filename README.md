@@ -23,6 +23,9 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 Everything can be done with the mouse:
 
 - *Radar*, *Rainfall* and *Forecast* at the top left change what the map shows. The radar's name beside them finds another one.
+- To see satellite clouds by themselves, choose *Radar* in *Layers* to turn the radar off, and *Satellite clouds* to turn them on. The
+  bar at the bottom then plays the clouds' past hour and chooses the kind of picture. *Radar off* stands where the radar's name was: click
+  it to turn the radar back on. Until then the first of the three views is called *Live*, and *Rainfall* and *Forecast* work as ever.
 - *Layers* turns on what's drawn over the map, with a tick beside what's on and the number of them on the button. *Tools* measures,
   and puts two maps side by side. *Go to* has your location, the whole country, your places and other radars. *Map* has the three
   maps and the settings.
@@ -46,6 +49,7 @@ Keys do the same things, and the menu bar lists them:
 | Click a dot or the radar's name, or press ⌘K | Change radar |
 | Click a warning | Read it, see the storm's path, and when it comes near your places. Click again to close it |
 | Choose *Winter, wind and other warnings* in *Layers* | Take every warning but the tornado, severe thunderstorm and flash flood ones off the map, or put them back. They stay in the list, and still notify you |
+| Choose *Radar* in *Layers* | Turn the radar off, or on again. Off, it stays off the next time you open Doppler. Warnings still show and notify you. Choosing a radar, a product, rotation, a cross-section or side by side turns it back on, and so does clicking a notification. Storm cells leave the live map with it, and measuring gives no beam height |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge round the map, and violet words and a violet dot in the bar, mean it's a forecast, not radar. Same key or Esc for the radar |
@@ -67,7 +71,7 @@ Keys do the same things, and the menu bar lists them:
 | X | Cross-section: click two points to see a slice through the storm between them, by height. Striped areas weren't scanned |
 | Choose Sounding in *Tools*, over a forecast | See the air above a spot, from the ground up: click the map, and a panel draws its temperature, moisture and winds by height, and says what they mean for freezing and storms. Click elsewhere to move it, point at the diagram for values, and press its X to close it |
 | C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
-| I | Satellite clouds under the radar: infrared, water vapor, storm tops, true color or visible |
+| I | Satellite clouds under the radar, or by themselves with it off: infrared, water vapor, storm tops, true color or visible |
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | A | Wildfires burning now in the US, and the ground they've burned. Click one for its size, containment and latest report. Smaller ones appear as you zoom in |
@@ -136,7 +140,8 @@ left.
 - `forecast/isobars.rs` finds the highs and lows and where to write the lines' values, once for each picture. It works from
   a smoothed copy, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
   pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
-- `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place.
+- `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place, and turns
+  the radar off and on. Its feeds rest while it's off, but the scans it had stay in memory, so it's back at once.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
   four times a day. The first 18 hours come every 15 minutes, except snowfall, pressure, storm energy, rotation,
   smoke and everything higher up, which the bar marks "Hourly only". `forecast/noaa.rs` reads the lists of contents NOAA
@@ -221,7 +226,8 @@ left.
   every 5 minutes. Each satellite also scans two boxes about 600 miles across every minute, where forecasters
   point them, and a view inside one uses it. Alaska, and views that reach well past the states, use scans of
   the whole disk, every 10 minutes. The satellite is too low in the sky over Alaska's far northern tip, so
-  that stays empty.
+  that stays empty. With the radar off, `satellite/alone.rs` gives the clouds an hour of their own to play, so they never wait
+  for a radar. It's fetched once you play it or step back.
 - `satellite/kind.rs` holds the five kinds of picture and their colours. Infrared (channel 13) shows cold
   cloud tops day and night, so low cloud and fog may not show, and very cold ground can look like thin cloud.
   Water vapor (channel 9) shows moist and dry air a few miles up, not at the ground. The other three need the
@@ -304,8 +310,8 @@ left.
 - `names.rs` holds county names and interstate shields.
 - `menus.rs` keeps track of which menu, card or panel is open: one at a time, and a click on the map closes most of them.
 - `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
-  `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom, the
-  panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
+  `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom,
+  `ui/radar_off.rs` for what takes the radar's place in both bars while it's off, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 

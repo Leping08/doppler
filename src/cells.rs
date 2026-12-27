@@ -142,7 +142,7 @@ pub enum Showing<'a> {
 impl State {
     /// Has the feed follow the radar on show while the layer is on, unless it should rest.
     pub fn follow_cells(&mut self, resting: bool) {
-        let wanted = (self.layers.cells && !self.national && !resting).then_some(self.site);
+        let wanted = (self.layers.cells && !self.national && !self.radar_off() && !resting).then_some(self.site);
         let same = |a: Option<&Site>, b: Option<&Site>| a.map(|s| s.id) == b.map(|s| s.id);
         let Some(feed) = self.cells.feed.as_ref().filter(|_| !self.staged && !same(wanted, self.cells.told)) else { return };
         feed.send(Ask::Follow(wanted)).ok();
@@ -183,13 +183,13 @@ impl State {
         }
     }
 
-    /// `None` while the layer is off, or a forecast is on: these are the radar's, and of now.
+    /// `None` while the layer or the radar is off, or a forecast is on: these are the radar's, and of now.
     pub fn showing_cells(&self) -> Option<Showing<'_>> {
         self.showing_cells_at(now_ms())
     }
 
     fn showing_cells_at(&self, now_ms: i64) -> Option<Showing<'_>> {
-        if !self.layers.cells || self.forecast.on {
+        if !self.layers.cells || self.radar_off() || self.forecast.on {
             return None;
         }
         if self.national {
@@ -233,7 +233,7 @@ impl State {
 
     /// Whether every cell is loaded, or known not to be coming.
     pub fn cells_settled(&self) -> bool {
-        !self.layers.cells || self.national || self.staged || self.cells.complete || self.cells.link == Some(Link::Offline)
+        !self.layers.cells || self.radar_off() || self.national || self.staged || self.cells.complete || self.cells.link == Some(Link::Offline)
     }
 
     /// Puts real cells on the map for a scene: central Oklahoma's on the night of 6 May 2024, as if

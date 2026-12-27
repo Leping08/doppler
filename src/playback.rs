@@ -124,17 +124,26 @@ pub struct Playback {
 }
 
 impl State {
-    /// When each frame of the loop began, oldest first, in Unix milliseconds.
+    /// When each frame of the loop began, oldest first, in Unix milliseconds. With the radar off it's the clouds' loop.
     pub fn times(&self) -> Vec<i64> {
+        if !self.layers.radar {
+            return self.cloud_times();
+        }
         if self.national { self.mosaics.list.iter().map(|m| m.ms).collect() } else { self.frames().map(|s| s.start_ms).collect() }
     }
 
     pub fn shown_ms(&self) -> Option<i64> {
+        if !self.layers.radar {
+            return self.shown_cloud_ms();
+        }
         if self.national { self.mosaic().map(|m| m.ms) } else { self.scan().map(|s| s.start_ms) }
     }
 
     /// How much of the loop on show has loaded.
     pub fn history(&self) -> History {
+        if !self.layers.radar {
+            return self.cloud_history();
+        }
         if self.national { self.mosaics.history } else { self.radar.history }
     }
 
@@ -152,7 +161,8 @@ impl State {
             self.playback.next_frame = None;
         } else {
             self.playback.next_frame = Some(self.now);
-            if self.playback.pace.ending == Ending::Stop && self.at_newest() {
+            self.look_back();
+            if self.playback.pace.ending == Ending::Stop && self.at_newest() && !self.awaits_clouds() {
                 self.show_frame(0);
                 self.playback.next_frame = Some(self.now + self.frame_seconds());
             }
@@ -180,7 +190,8 @@ impl State {
     /// Shows the loop's `index`th frame. The last one goes back to following the newest.
     pub fn show_frame(&mut self, index: usize) {
         let times = self.times();
-        self.playback.at = times.get(index).copied().filter(|_| index + 1 < times.len());
+        let newest_is_here = times.last().is_none_or(|&last| self.cloud_end(last) == last);
+        self.playback.at = times.get(index).copied().filter(|_| index + 1 < times.len() || !newest_is_here);
         self.forget_lost_cell();
     }
 
@@ -192,6 +203,7 @@ impl State {
     /// Pauses on the frame nearest a point along the timeline, from 0 an hour back to 1 now.
     pub fn scrub(&mut self, along: f32) {
         (self.playback.next_frame, self.playback.way) = (None, Way::Onward);
+        self.look_back();
         let away = |ms: i64| (self.along(ms) - along).abs();
         let nearest = self.times().into_iter().enumerate().min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map(|(i, _)| i);
         self.show_frame(nearest.unwrap_or(0));
@@ -199,7 +211,7 @@ impl State {
 
     /// Where a time sits on the timeline.
     pub fn along(&self, ms: i64) -> f32 {
-        let newest = self.times().last().copied().unwrap_or(ms);
+        let newest = self.times().last().map_or(ms, |&last| self.cloud_end(last));
         1.0 - (newest - ms) as f32 / (HISTORY_SECONDS * 1000) as f32
     }
 
@@ -211,6 +223,7 @@ impl State {
     /// Pauses, then moves by whole frames.
     pub fn step(&mut self, by: i32) {
         (self.playback.next_frame, self.playback.way) = (None, Way::Onward);
+        self.look_back();
         let last = self.times().len().saturating_sub(1);
         self.show_frame(self.frame_index().saturating_add_signed(by as isize).min(last));
     }
@@ -220,8 +233,18 @@ impl State {
         if self.playback.next_frame.is_none_or(|at| self.now < at) {
             return false;
         }
+        if self.awaits_clouds() {
+            self.playback.next_frame = Some(self.now + LOOP_REST_SECONDS);
+            return false;
+        }
         let (index, count) = (self.frame_index(), self.times().len());
         let ending = self.playback.pace.ending;
+        // It was waiting for the clouds, and begins now that they're in.
+        if ending == Ending::Stop && self.at_newest() && count > 1 {
+            self.show_frame(0);
+            self.playback.next_frame = Some(self.now + self.frame_seconds());
+            return true;
+        }
         let Some((next, way)) = ending.after(index, count, self.playback.way) else {
             self.playback.next_frame = None;
             return true;

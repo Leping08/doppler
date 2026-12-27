@@ -611,12 +611,13 @@ mod tests {
         s.warnings.stage(crate::alerts::examples());
         let key = s.warnings.list[0].key.clone();
         s.toggle_section();
+        s.toggle_layer(crate::layers::Layer::Radar);
         s.playback.at = Some(5);
         s.show_rainfall(crate::rainfall::Period::Day);
         s.notifications.clicked = Some(key.clone());
         s.open_clicked();
         assert_eq!(s.selected, Some(key));
-        assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest());
+        assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest() && !s.radar_hidden());
     }
 
     fn cabin() -> Place {

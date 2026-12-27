@@ -12,7 +12,7 @@ pub const KEY_H: f32 = 38.0;
 pub fn note(s: &State) -> Option<(String, bool)> {
     let status = s.satellite_status()?;
     let trouble = !matches!(status, Status::Shown { dark: Dark::None | Dark::Some, .. } | Status::Loading);
-    Some((words(s.layers.clouds, status, s.shown_ms().is_some()), trouble))
+    Some((words(s.layers.clouds, status, s.layers.radar && s.shown_ms().is_some()), trouble))
 }
 
 /// `scanned` says whether there's a radar scan to set the clouds against.
@@ -34,20 +34,8 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
                 Some(behind) => format!(", {gap} min {} the radar", if behind > 0 { "before" } else { "after" }),
             };
             // By night it's another picture, and is called what it is.
-            let night = kind.has_night() && dark == Dark::All;
-            let mut words = format!("{} from {}{when}", if night { "Infrared clouds" } else { name }, clock(ms));
-            for (is, more) in [
-                (night, if kind == Kind::TrueColor { "Too dark for true color" } else { "Too dark for storm tops" }),
-                (dark == Dark::Some && kind.has_night(), "Infrared where it's dark"),
-                (dark == Dark::Some && !kind.has_night(), "Too dark where striped"),
-                (partial, "Not all of this view"),
-                (origin == Origin::NowCoast, if kind == Kind::TrueColor && !night { "Backup source, without color" } else { "Backup source, less sharp" }),
-            ] {
-                if is {
-                    words += &format!(" \u{b7} {more}");
-                }
-            }
-            words
+            let name = if kind.has_night() && dark == Dark::All { "Infrared clouds" } else { name };
+            std::iter::once(format!("{name} from {}{when}", clock(ms))).chain(remarks(kind, partial, dark, origin).map(str::to_owned)).collect::<Vec<_>>().join(" \u{b7} ")
         }
         Status::Loading => format!("Loading {plain}"),
         Status::Offline => format!("No {plain} while offline"),
@@ -57,8 +45,50 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
     }
 }
 
-/// What the colours mean, with a mark at the pointer's. Visible clouds look like clouds.
+/// What to know about a picture besides its name and time.
+fn remarks(kind: Kind, partial: bool, dark: Dark, origin: Origin) -> impl Iterator<Item = &'static str> {
+    let night = kind.has_night() && dark == Dark::All;
+    let all = [
+        (night, if kind == Kind::TrueColor { "Too dark for true color" } else { "Too dark for storm tops" }),
+        (dark == Dark::Some && kind.has_night(), "Infrared where it's dark"),
+        (dark == Dark::Some && !kind.has_night(), "Too dark where striped"),
+        (partial, "Not all of this view"),
+        (origin == Origin::NowCoast, if kind == Kind::TrueColor && !night { "Backup source, without color" } else { "Backup source, less sharp" }),
+    ];
+    all.into_iter().filter(|remark| remark.0).map(|remark| remark.1)
+}
+
+/// The words for a bar that already has the picture's name and time, and whether they tell of trouble.
+pub fn about(s: &State) -> (String, bool) {
+    let kind = s.layers.clouds;
+    match s.satellite_status() {
+        Some(Status::Shown { .. }) if !s.online() => ("Offline. These are the last that came.".to_owned(), true),
+        Some(Status::Shown { .. }) if s.clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
+        Some(Status::Shown { dark: Dark::All, .. }) if !kind.has_night() => ("Too dark for visible clouds. Infrared shows them at night.".to_owned(), true),
+        Some(Status::Shown { partial, dark, origin, .. }) => {
+            let remarks = remarks(kind, partial, dark, origin).collect::<Vec<_>>().join(" \u{b7} ");
+            (if remarks.is_empty() { meaning(kind).to_owned() } else { remarks }, dark == Dark::All)
+        }
+        _ => note(s).unwrap_or_default(),
+    }
+}
+
+fn meaning(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Infrared | Kind::StormTops => "Temperature of cloud tops",
+        Kind::WaterVapor => "Moisture a few miles up",
+        Kind::TrueColor | Kind::Visible => "Clouds in sunlight, as seen from space",
+    }
+}
+
+/// The key on a surface of its own.
 pub fn key(s: &State) -> Option<El> {
+    let place = row().key("satellite-key").label(meaning(s.layers.clouds)).h(KEY_H).px(13.0).items_center().child(scale(s)?);
+    Some(glass(s.theme, place).radius(13.0))
+}
+
+/// What the colours mean, with a mark at the pointer's. Visible clouds look like clouds.
+pub fn scale(s: &State) -> Option<El> {
     const STEPS: usize = 88;
     let t = s.theme;
     let kind = s.layers.clouds;
@@ -71,7 +101,6 @@ pub fn key(s: &State) -> Option<El> {
         let [r, g, b, a] = kind.key_color(t, from + (to - from) * (i as f32 + 0.5) / STEPS as f32);
         bar = bar.child(el().w(KEY_W / STEPS as f32).h(8.0).fill(rgb([r, g, b]).alpha(a as f32 / 255.0)));
     }
-    let title = if kind == Kind::WaterVapor { "Moisture a few miles up" } else { "Temperature of cloud tops" };
     let mut scale = el().w(KEY_W).h(KEY_H - 8.0).child(bar);
     for (at, mark) in kind.marks(s.units) {
         let x = (at - from) / (to - from) * KEY_W;
@@ -81,8 +110,7 @@ pub fn key(s: &State) -> Option<El> {
         let marker = el().w(3.0).h(14.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());
         scale = scale.child(marker.key("cloud-marker").absolute(along * KEY_W - 1.5, 2.0).frame_motion(Anim::INSTANT));
     }
-    let place = row().key("satellite-key").label(title).h(KEY_H).px(13.0).items_center().child(scale);
-    Some(glass(t, place).radius(13.0))
+    Some(scale)
 }
 
 /// The kinds of picture, to choose one from: those that work day and night, then those that need the sun.
@@ -91,13 +119,13 @@ pub fn kinds(s: &State) -> El {
     let mut group = col().key("cloud-kinds").role("radiogroup").label("Cloud picture").w_full().padding(2.5).gap(1.0).radius(8.0).fill(t.tint(0.05));
     for by_day in [false, true] {
         let some = Kind::ALL.into_iter().filter(|k| k.needs_sun() == by_day);
-        group = group.child(some.fold(row().w_full(), |line, kind| line.child(choice(s, kind))));
+        group = group.child(some.fold(row().w_full(), |line, kind| line.child(choice(s, kind).grow(1.0).justify_center())));
     }
     row().w_full().px(9.0).pb(6.0).child(group)
 }
 
-fn choice(s: &State, kind: Kind) -> El {
-    segment(s.theme, kind.name(), kind.name(), s.layers.clouds == kind).h(23.0).grow(1.0).justify_center().on_press(move |s: &mut State| s.show_clouds(kind))
+pub fn choice(s: &State, kind: Kind) -> El {
+    segment(s.theme, kind.name(), kind.name(), s.layers.clouds == kind).h(23.0).on_press(move |s: &mut State| s.show_clouds(kind))
 }
 
 #[cfg(test)]

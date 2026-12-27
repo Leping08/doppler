@@ -14,6 +14,7 @@ mod names;
 mod picker;
 mod places;
 mod playing;
+mod radar_off;
 mod rainfall;
 mod satellite;
 mod scenes;
@@ -27,6 +28,10 @@ mod top_bar;
 mod warnings;
 
 pub use cells::cell_at;
+#[cfg(test)]
+pub use dock::beam_m;
+#[cfg(test)]
+pub use satellite::about as about_clouds;
 pub use fires::{burned_at, fire_at};
 pub use hurricanes::{cone_at, hurricane_at};
 pub use places::place_at;
@@ -84,7 +89,11 @@ fn rgb([r, g, b]: [u8; 3]) -> Color {
 
 /// How tall the bar at the bottom is.
 fn dock_h(s: &State) -> f32 {
-    if s.forecast.on { forecast::H } else { DOCK_H }
+    match () {
+        _ if s.forecast.on => forecast::H,
+        _ if s.radar_off() && !s.layers.satellite => radar_off::BARE_H,
+        _ => DOCK_H,
+    }
 }
 
 /// The surface every control sits on.
@@ -201,8 +210,10 @@ fn notes(s: &State) -> Vec<(El, f32)> {
         let line = text(words).font(SMALL).color(if doubtful { t.amber() } else { t.soft() });
         (glass(t, row().key(key).role("status").h(NOTE_H - 6.0).px(11.0).items_center().child(line)).radius(13.0).inert(), NOTE_H)
     };
-    let key = satellite::key(s).map(|key| (key.inert(), satellite::KEY_H + 6.0));
-    let notes = [hurricanes::list(s), hurricanes::note(s).map(|n| line("hurricanes", n)), cells::note(s).map(|n| line("cells", n)), key, satellite::note(s).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)), streets::note(s).map(|n| line("streets", n))];
+    // By themselves the clouds have the bar for this.
+    let clouds = (!s.radar_off()).then_some(s);
+    let key = clouds.and_then(satellite::key).map(|key| (key.inert(), satellite::KEY_H + 6.0));
+    let notes = [hurricanes::list(s), hurricanes::note(s).map(|n| line("hurricanes", n)), cells::note(s).map(|n| line("cells", n)), key, clouds.and_then(satellite::note).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)), streets::note(s).map(|n| line("streets", n))];
     let ahead = forecast::map_notes(s).into_iter().zip(["forecast-warnings", "forecast-area"]).map(|(words, key)| line(key, (words, false)));
     ahead.chain(notes.into_iter().flatten()).collect()
 }
@@ -267,7 +278,7 @@ fn map(s: &State, side: Side) -> El {
     };
     effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
         .key("map")
-        .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else { "Radar map".to_owned() })
+        .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else if s.radar_off() { "Live map, radar off".to_owned() } else { "Radar map".to_owned() })
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
