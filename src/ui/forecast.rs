@@ -478,7 +478,7 @@ fn readout(s: &State) -> El {
                 let wind = reading.bearing.filter(|_| !field.is_wind()).map(|from| format!("{} wind \u{b7} ", geo::compass(from)));
                 (value_words(field, &reading, s.units), format!("{}{}", kind.or(wind).unwrap_or_default(), place()))
             }
-            Some(None) if is_underground(s, Side::Left) => ("Underground here".to_owned(), "The land is higher than this".to_owned()),
+            Some(None) if is_underground(s, Side::Left) => ("Underground here".to_owned(), "The land is higher".to_owned()),
             Some(None) => ("No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
             None => (field.name().to_owned(), field.about().to_owned()),
         }

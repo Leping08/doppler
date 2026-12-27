@@ -41,7 +41,7 @@ Keys do the same things, and the menu bar lists them:
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
-| K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead |
+| K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead. Under *Upper air*, the jet stream, spin, temperature and moisture higher up |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Press play under the map, or Space | Play or pause the past hour, or a forecast |
@@ -108,35 +108,44 @@ left.
   and leaves the edges crisp, and each cell's centre keeps its own colour. Without it you see the model's square cells. From far
   out a pixel blends the colours of all the cells under it, so that small showers neither vanish nor flicker.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
-  line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Smoothing rounds off the
-  cells and never goes past the values around it. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and
-  `ui/forecast/choose.rs` has the cards that choose the field and the model.
-  Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
+  line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Over spin, lines of equal
+  height do the same at 6, 3 and 1 decametres. Smoothing rounds off the cells and never goes past the values around it.
+  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/forecast/choose.rs` has the cards that choose
+  the field and the model. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
+- Higher up there are four fields. The jet stream is the wind at 250 mb, about 6 miles up. Spin aloft shades relative
+  vorticity at 500 mb, about 18,000 feet up, with lines of how high that level is: they dip south in a trough and bulge north in
+  a ridge. Yellow to purple turns counterclockwise, and storms get their push just ahead of it. Blue turns the other way.
+  Temperature aloft is at 850 mb, about a mile up, with the wind there. Where the ground is higher than that, as in the Rockies,
+  it's striped and not made up. Moisture overhead is precipitable water: how deep all the vapor above you would lie as rain.
+- `forecast/spin.rs` works spin out from the wind on a model's own grid, for models that don't give it, and takes the Earth's own
+  turning away from those that count it in. Cells of 3 km show every thunderstorm, so there it's averaged over 27 km.
 - `forecast/isobars.rs` finds the highs and lows and where to write the lines' values, once for each picture. It works from
   a smoothed copy, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
   pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
 - `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place.
 - `forecast/hrrr.rs` is NOAA's HRRR: the lower 48 states in 3 km cells, out to 18 hours every hour and to 48 hours
-  four times a day. The first 18 hours come every 15 minutes, except snowfall, pressure, storm energy, rotation and
-  smoke, which the bar marks "Hourly only". `forecast/noaa.rs` reads the lists of contents NOAA puts beside each file.
+  four times a day. The first 18 hours come every 15 minutes, except snowfall, pressure, storm energy, rotation,
+  smoke and everything higher up, which the bar marks "Hourly only". `forecast/noaa.rs` reads the lists of contents NOAA
+  puts beside each file.
 - `forecast/rrfs.rs` is NOAA's RRFS, which took over from NAM in November 2026: the lower 48 states in 3 km cells, out to
   18 hours every three hours and to 84 hours four times a day. The first 18 hours come every 15 minutes, except storm
-  energy, rotation and smoke.
+  energy, rotation, smoke and everything higher up. What's on levels above the ground is in larger files of its own.
 - Smoke comes from the HRRR and RRFS, which start it from the fires satellites see and carry it on the wind. Near the ground
   it's fine particles in micrograms per cubic metre, 8 m up. The marks on its colours are where EPA's air quality steps
   begin, but those are for a 24-hour average of every kind of fine particle, and this is smoke alone at one moment, so the
   bar never calls it an air quality reading. Smoke overhead is all of it up to the top of the sky, which dims the sun even
   where the air below is clear.
 - `forecast/nbm.rs` is the National Blend of Models, which weighs many models by how well they've done lately: the lower 48
-  states in 2.5 km cells, out to 11 days four times a day. It has no simulated radar, and its rain and snow totals come
-  every six hours.
+  states in 2.5 km cells, out to 11 days four times a day. It has no simulated radar, and of what's higher up only the moisture.
+  Its rain and snow totals come every six hours.
 - `forecast/gfs.rs` is NOAA's GFS: the whole world, out to 16 days four times a day. Temperature, dew point, wind and the
   first two days' rain are in the model's own 13 km cells, and the rest in 25 km ones. The bar says which. It gives no
   snowfall, so that's worked out from its rain and snow, at ten inches from each inch of water.
 - `forecast/ecmwf.rs` is ECMWF's two models, over the whole world. The Euro (IFS) goes 15 days out twice a day and 6 days
   out twice more, in cells of about 10 km. Those files come about two hours after its 25 km ones, which a new run shows
   until then. Euro AI (AIFS) goes 15 days out four times a day, only in 25 km cells. Neither has simulated radar, so they
-  show how fast rain and snow fall, averaged since the step before. `forecast/aec.rs` unpacks their fields.
+  show how fast rain and snow fall, averaged since the step before. Euro AI has no moisture
+  overhead, as its figure counts the water in clouds too. `forecast/aec.rs` unpacks their fields.
 - `sweep.rs` assembles each pass at each tilt into one byte per gate, and a second for the moments a radar sends in
   two. No value is rounded.
 - `dealias.rs` unfolds velocities that wrapped at the radar's limit.

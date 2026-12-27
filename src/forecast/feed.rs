@@ -718,7 +718,7 @@ mod tests {
 
     /// Fetches totals as the app does, a few hours in a row so that each is carried on from the last, and writes them out to set
     /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`. They're
-    /// from the finer files if `FINE` is set.
+    /// from the finer files if `FINE` is set. Where the wind blows from, and what lines follow, go in files beside them.
     #[test]
     #[ignore = "asks the models' servers"]
     fn feed_answers() {
@@ -740,8 +740,17 @@ mod tests {
             let picture = fetch(&client, &shared, &frame).unwrap().unwrap();
             println!("{} {field:?} +{lead} in {:.1?}", model.id(), start.elapsed());
             let value = |code: &u16| [field.read(*code).map_or(f32::NAN, |read| read.0), 0.0];
-            let bytes: Vec<u8> = picture.codes.iter().flat_map(value).flat_map(f32::to_le_bytes).collect();
-            std::fs::write(format!("{}/{}-{}-{}-{field:?}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes).unwrap();
+            let write = |what: &str, values: Vec<f32>| {
+                let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
+                std::fs::write(format!("{}/{}-{}-{}-{field:?}{what}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes).unwrap();
+            };
+            write("", picture.codes.iter().flat_map(value).collect());
+            if !picture.bearings.is_empty() {
+                write("-from", picture.bearings.iter().map(|from| *from as f32 / 256.0 * 360.0).collect());
+            }
+            if let Some(lines) = picture.isobars {
+                write(&format!("-lines-{}-{}", lines.cols, lines.every), lines.smooth);
+            }
         }
     }
 }
