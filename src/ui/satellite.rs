@@ -205,9 +205,9 @@ fn drag(s: &mut State, d: &mut Drag, knob: f32) {
     // Until a finger moves or lifts, it may be about to scroll.
     let undecided = d.phase == Phase::Down && d.touch();
     s.clouds_held = d.phase != Phase::Up && !undecided;
-    if d.cancelled() {
+    if d.escaped() {
         s.layers.cloud_solidity = d.data as u8;
-    } else if !undecided {
+    } else if !undecided && !d.cancelled() {
         s.layers.set_cloud_share((d.x - knob / 2.0) / (d.w - knob));
     }
 }

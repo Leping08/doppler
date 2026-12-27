@@ -714,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn clouds_thin_as_the_mouse_drags_and_none_are_fetched_or_prepared_again() {
+    fn clouds_thin_as_the_mouse_drags_and_stay_the_same_picture() {
         for under_radar in [false, true] {
             let (mut rt, _) = placed([1280.0, 820.0], move |s| {
                 crate::satellite::example(s);
@@ -752,6 +752,7 @@ mod tests {
         use rune::TouchPhase::{Ended, Moved, Started};
         phone::PRETEND.set(true);
         let _phone = Phone;
+        let shown = |rt: &rune::Runtime<State>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap().opacity;
         for (size, menu) in [([411.0, 918.0], Open::Fields), ([411.0, 918.0], Open::Layers), ([918.0, 411.0], Open::Fields), ([360.0, 780.0], Open::Layers)] {
             let opened = || {
                 let set = move |s: &mut State| {
@@ -767,8 +768,11 @@ mod tests {
             let mut rt = opened();
             let [x, y] = along(&rt, 0.3);
             rt.touch(1, Started, x, y, 1.0);
-            rt.touch(1, Moved, x + 2.0, y - 40.0, 1.05);
-            rt.frame(1.05);
+            for (i, down) in [2.0, 5.0, 9.0, 16.0, 40.0].into_iter().enumerate() {
+                let now = 1.01 + i as f64 / 60.0;
+                rt.touch(1, Moved, x + down / 20.0, y - down, now);
+                rt.frame(now);
+            }
             assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (100, false), "a finger that scrolls changes nothing");
             rt.touch(1, Ended, x + 2.0, y - 40.0, 1.1);
             rt.frame(1.1);
@@ -782,9 +786,25 @@ mod tests {
             rt.frame(3.1);
             assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (60, true), "{size:?}");
             assert_eq!(along(&rt, 0.5), [to, y], "it stays under the finger");
+            assert_eq!((shown(&rt, "close"), shown(&rt, "cloud-solidity")), (0.0, 1.0));
             rt.touch(3, Ended, to, y, 3.2);
             rt.frame(3.2);
             assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held, rt.state.open), (60, false, Some(menu)));
+            assert_eq!(shown(&rt, "close"), 1.0);
+            rt.update(|s, _| s.layers.cloud_solidity = 100);
+            rt.frame(3.4);
+            // A second finger, to pinch the map that now shows, ends the drag but not what it set.
+            rt.touch(5, Started, x, y, 3.5);
+            rt.touch(5, Moved, to, y, 3.6);
+            rt.frame(3.6);
+            let [there, up] = if size[0] > size[1] { [200.0, 230.0] } else { [120.0, 6.0] };
+            rt.touch(6, Started, there, up, 3.7);
+            rt.touch(6, Moved, there + 30.0, up + 4.0, 3.75);
+            rt.frame(3.75);
+            rt.touch(6, Ended, there + 30.0, up + 4.0, 3.8);
+            rt.touch(5, Ended, to, y, 3.8);
+            rt.frame(3.8);
+            assert_eq!((rt.state.layers.cloud_solidity, rt.state.clouds_held), (60, false), "{size:?}");
             // Something else can put the sheet away meanwhile.
             rt.touch(4, Started, to, y, 4.0);
             rt.touch(4, Moved, x, y, 4.1);

@@ -311,8 +311,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
   color.
 - `gpu/clouds.rs` and `gpu/clouds.wgsl` draw the clouds. The shader places each pixel on the curved Earth as
   the satellite saw it, so they line up with the map at ground level. Between two pictures it carries both along with the clouds'
-  movement, and fades one into the other. How solid they are is one number for the shader, so changing it fetches and prepares nothing. High cloud leans away from the satellite,
-  though: the top of a tall storm can show 10 miles or more beyond its rain.
+  movement, and fades one into the other. How solid they are is one number for the shader, so changing it fetches and
+  prepares nothing. High cloud leans away from the satellite, though: the top of a tall storm can show 10 miles or more beyond its rain.
 - `stations.rs` reads the Aviation Weather Center's file of airport reports, most of them hourly.
 - `fires.rs` reads the National Interagency Fire Center's public list of wildfires every 15 minutes, and their burned
   areas every hour or when there's a new fire. A fire counts as burning if it was found or reported on in the past two
