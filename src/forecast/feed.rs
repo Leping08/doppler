@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use rune::AppHandle;
 
-use super::downloads::{Contents, Downloads, Files, Totals};
+use super::downloads::{Contents, Downloads, Files, Read, Totals, starts_at};
 use super::field::Field;
-use super::picture::{Picture, assemble_each};
+use super::picture::{Picture, assemble_since};
 use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
 use crate::State;
 use crate::feed::tags;
@@ -34,6 +34,8 @@ pub struct Frame {
     pub field: Field,
     pub run: Run,
     pub lead: Lead,
+    /// When a total begins, which is the run's start unless it's set beside a newer run's. It's always that for other fields.
+    pub since: Lead,
 }
 
 /// The times in a run that are ready to read, in order.
@@ -471,7 +473,7 @@ fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
 
 /// A frame from its model's servers. `None` once it's no longer wanted.
 fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Picture>> {
-    let &Frame { model: id, field, run, lead } = frame;
+    let &Frame { model: id, field, run, lead, since } = frame;
     let (model, wanted) = (MODELS[id], || shared.wants(frame));
     from_hosts(id, |host| {
         let read = |path: &str, pieces: &[Piece]| {
@@ -500,11 +502,20 @@ fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Pictu
             let Some(mut pieces) = beside()? else { return Ok(None) };
             let Some(own) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
             pieces.extend(own);
+            // One that doesn't come in parts that begin then has what fell before taken away.
+            let mut before = None;
+            if since > Lead::START && !starts_at(&pieces, run.at(since)) {
+                before = files.gather(&Frame { lead: since, since: Lead::START, ..*frame }, &shared.totals[id])?;
+                if before.is_none() {
+                    return Ok(None);
+                }
+            }
             let _turn = shared.unpacking.lock().unwrap_or_else(|e| e.into_inner());
             if !wanted() {
                 return Ok(None);
             }
-            assemble_each(field, run, lead, pieces.into_iter().map(|(part, data)| Ok((part, data.read()?)))).map(Some)
+            let unpacked = |read: Read| read.into_iter().map(|(part, data)| Ok((part, data.read()?)));
+            assemble_since(field, run, [since, lead], unpacked(pieces), before.map(unpacked)).map(Some)
         };
         // The next try reads damaged ones again.
         picture().inspect_err(|_| shared.downloads.clear())
@@ -528,7 +539,7 @@ mod tests {
     }
 
     fn frame(field: Field, hour: u16) -> Frame {
-        Frame { model: 0, field, run: run(12), lead: Lead::hours(hour) }
+        Frame { model: 0, field, run: run(12), lead: Lead::hours(hour), since: Lead::START }
     }
 
     #[test]
@@ -734,7 +745,7 @@ mod tests {
 
     /// Fetches totals as the app does, a few hours in a row so that each is carried on from the last, and writes them out to set
     /// beside another decoder's: `MODEL=nbm FIELD=snowfall HOURS=54,60 OUT=/tmp cargo test feed_answers -- --ignored`. They're
-    /// from the finer files if `FINE` is set. Where the wind blows from, and what lines follow, go in files beside them.
+    /// from the finer files if `FINE` is set, from the run `RUNS_BACK` before the newest, and count from `SINCE` hours after its start. Where the wind blows from, and what lines follow, go in files beside them.
     #[test]
     #[ignore = "asks the models' servers"]
     fn feed_answers() {
@@ -748,17 +759,19 @@ mod tests {
             wanted.iter().all(|lead| out.contains(lead))
         };
         let fine = std::env::var("FINE").is_ok();
-        let run = started(model, now_ms()).take(12).map(|run| Run { fine, ..run }).find(out).expect("a run with these hours");
+        let number = |name: &str| std::env::var(name).map_or(0, |number| number.parse::<u16>().unwrap());
+        let since = Lead::hours(number("SINCE"));
+        let run = started(model, now_ms()).take(24).map(|run| Run { fine, ..run }).filter(out).nth(number("RUNS_BACK") as usize).expect("a run with these hours");
         for lead in wanted {
-            let frame = Frame { model: id, field, run, lead };
+            let frame = Frame { model: id, field, run, lead, since };
             shared.plan().wanted = vec![frame];
             let start = Instant::now();
             let picture = fetch(&client, &shared, &frame).unwrap().unwrap();
-            println!("{} {field:?} +{lead} in {:.1?}", model.id(), start.elapsed());
+            println!("{} {} {field:?} {since} to {lead} in {:.1?}", model.id(), run.stamp("%Y%m%d%H"), start.elapsed());
             let value = |code: &u16| [field.read(*code).map_or(f32::NAN, |read| read.0), 0.0];
             let write = |what: &str, values: Vec<f32>| {
                 let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
-                std::fs::write(format!("{}/{}-{}-{}-{field:?}{what}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes).unwrap();
+                std::fs::write(format!("{}/{}-{}-{}-{field:?}{what}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), format!("{since}-{lead}").replace(':', "")), bytes).unwrap();
             };
             write("", picture.codes.iter().flat_map(value).collect());
             if !picture.bearings.is_empty() {

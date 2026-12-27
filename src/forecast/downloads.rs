@@ -75,13 +75,15 @@ impl Files<'_> {
         }
     }
 
-    /// A total from the parts that make it up, kept so that those after it only need what fell since.
+    /// A total from the parts that make it up, kept so that those after it only need what fell since. It goes back to where it's meant
+    /// to begin if a part does too, and otherwise to the run's start.
     fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: Lead, totals: &mut Totals) -> Result<Option<Read>> {
         // Those after it, fetched first, may have needed it.
         if let Some(sum) = totals.get(frame) {
             return Ok(Some(vec![(Part::Value(|value| value), Data::Ready(sum))]));
         }
-        let (mut parts, mut next, mut sum) = (vec![(frame.lead, last)], Some(before), None);
+        let is_part = |lead: &Lead| *lead != frame.since;
+        let (mut parts, mut next, mut sum) = (vec![(frame.lead, last)], Some(before).filter(is_part), None);
         while let Some(lead) = next {
             sum = totals.get(&Frame { lead, ..*frame });
             if sum.is_some() {
@@ -93,6 +95,7 @@ impl Files<'_> {
             if next.is_some_and(|earlier| earlier >= lead) {
                 return Err("a total that needs a later one".into());
             }
+            next = next.filter(is_part);
         }
         for (lead, pieces) in parts.into_iter().rev() {
             let Some(read) = (self.read)(lead, &pieces)? else { return Ok(None) };
@@ -117,6 +120,11 @@ impl Files<'_> {
     }
 }
 
+/// Whether a total was added up from its parts just as far back as a time.
+pub fn starts_at(read: &Read, ms: i64) -> bool {
+    read.iter().any(|(_, data)| matches!(data, Data::Ready(sum) if sum.from_ms == ms))
+}
+
 /// Adds a part of a total, or the share of it that counts, to what fell before it.
 fn add(before: Option<Message>, (part, mut message): (Part, Message), share: Option<Message>) -> Result<Message> {
     let Part::Value(convert) = part else { return Err("a total with something else in it".into()) };
@@ -137,7 +145,7 @@ fn add(before: Option<Message>, (part, mut message): (Part, Message), share: Opt
     Ok(message)
 }
 
-/// Totals from the start of a run, in the field's units, the last used at the end. Only the last few: each may take 15 MB.
+/// Totals in the field's units, the last used at the end. Only the last few: each may take 15 MB.
 #[derive(Default)]
 pub struct Totals(Vec<(Frame, Message)>);
 
@@ -289,7 +297,7 @@ mod tests {
     }
 
     fn frame(field: Field, hour: u16) -> Frame {
-        Frame { model: 0, field, run: run(12), lead: Lead::hours(hour) }
+        Frame { model: 0, field, run: run(12), lead: Lead::hours(hour), since: Lead::START }
     }
 
     const AS_IS: Part = Part::Value(|value| value);
@@ -424,6 +432,29 @@ mod tests {
         assert_eq!(total(330), (5.5, String::new()), "it was on the way");
         assert_eq!(total(360), (6.0, "6:00".to_owned()));
         assert_eq!(total(375), (6.25, "6:00 6:15".to_owned()));
+    }
+
+    #[test]
+    fn a_total_that_begins_later_reads_nothing_from_before_if_its_parts_allow() {
+        let (totals, read) = (Mutex::default(), RefCell::new(Vec::new()));
+        // Six hours in each part.
+        let files = Files {
+            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) })),
+            read: &|lead, _| {
+                let hour = lead.in_hours();
+                read.borrow_mut().push(hour);
+                Ok(Some(vec![(AS_IS, Data::Ready(message(hour - 6, hour, hour as f32)))]))
+            },
+        };
+        let total = |since: u16, hour: u16| {
+            let all = files.gather(&Frame { since: Lead::hours(since), ..frame(Field::Precipitation, hour) }, &totals).unwrap().unwrap();
+            let begins = [since, 0].map(|hour| starts_at(&all, run(12).at(Lead::hours(hour))));
+            (unpack(all).unwrap()[0].1.values[0], begins, std::mem::take(&mut *read.borrow_mut()))
+        };
+        assert_eq!(total(12, 24), (42.0, [true, false], vec![18, 24]));
+        assert_eq!(total(12, 30), (72.0, [true, false], vec![30]), "it's carried on from there");
+        assert_eq!(total(0, 24), (60.0, [true, true], vec![6, 12, 18, 24]), "one from the start is another total");
+        assert_eq!(total(9, 24), (60.0, [false, true], vec![6, 12, 18, 24]), "no part begins at nine");
     }
 
     #[test]

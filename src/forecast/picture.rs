@@ -42,22 +42,15 @@ pub fn assemble(field: Field, run: Run, lead: Lead, pieces: Vec<(Part, Message)>
 pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterator<Item = Result<(Part, Message)>>) -> Result<Picture> {
     let valid = run.at(lead);
     let mut grid = None;
-    let pieces = pieces.into_iter().map(|piece| {
-        let (part, message) = piece?;
-        if message.reference_ms != run.ms {
-            return Err("a field from another run".into());
-        }
-        if *grid.get_or_insert(message.grid) != message.grid {
-            return Err("a field in pieces that don't fit together".into());
-        }
-        Ok((part, message))
-    });
+    let pieces = fitting(run, pieces);
     if field == Field::Rate {
         return rate(run, lead, pieces);
     }
+    if field.is_total() {
+        let (grid, values) = total([run.ms, valid], pieces)?;
+        return Ok(Picture::of_total(field, run, lead, grid, values));
+    }
 
-    let mut periods = Vec::new();
-    let mut share: Option<([i64; 2], Vec<f32>)> = None;
     let mut values: Option<Vec<f32>> = None;
     let (mut east, mut north) = (None, None);
     let (mut humidity, mut pressure) = (None, None);
@@ -68,27 +61,19 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
     let mut kinds: Vec<u8> = Vec::new();
     for piece in pieces {
         let (part, message) = piece?;
-        let period = [message.from_ms, message.to_ms];
-        if !field.is_total() && message.to_ms != valid {
+        grid.get_or_insert(message.grid);
+        if message.to_ms != valid {
             return Err("a field for another time".into());
         }
         match part {
             Part::Value(sum) => {
                 let mut message = message.values;
                 message.iter_mut().for_each(|v| *v = sum(*v));
-                if let Some((of, shares)) = share.take() {
-                    if of != period {
-                        return Err("a share of another total".into());
-                    }
-                    message.iter_mut().zip(shares).for_each(|(v, share)| *v *= share);
-                }
                 match &mut values {
                     Some(values) => values.iter_mut().zip(message).for_each(|(total, more)| *total += more),
                     None => values = Some(message),
                 }
-                periods.push(period);
             }
-            Part::Share(sum) if field.is_total() && share.is_none() => share = Some((period, message.values.into_iter().map(sum).collect())),
             Part::Share(_) => return Err("a share without its total".into()),
             Part::East => east = Some(message),
             Part::North => north = Some(message),
@@ -115,14 +100,6 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
         }
     }
     let grid = grid.ok_or("a field with nothing in it")?;
-    if field.is_total() {
-        periods.sort();
-        // Each part must take up where the last left off.
-        let end = periods.iter().try_fold(run.ms, |at, [from, to]| (*from == at).then_some(*to));
-        if end != Some(valid) || share.is_some() {
-            return Err("a total with a gap in it, or for another time".into());
-        }
-    }
     if let (Some(humidity), Some(pressure), None) = (&humidity, &pressure, &values) {
         values = Some(humidity.values.iter().zip(&pressure.values).map(|(q, p)| dew_point(*q, *p)).collect());
     } else if humidity.is_some() || pressure.is_some() {
@@ -156,6 +133,82 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
         Some(heights) => picture.with_heights(&heights),
         None => picture,
     })
+}
+
+/// Puts together a total that may begin after its run did. If its pieces go back to the start all the same, `before` has what fell
+/// until then, to take away.
+pub fn assemble_since<P: IntoIterator<Item = Result<(Part, Message)>>>(field: Field, run: Run, [since, lead]: [Lead; 2], pieces: P, before: Option<P>) -> Result<Picture> {
+    if since == Lead::START {
+        return assemble_each(field, run, lead, pieces);
+    }
+    if !field.is_total() {
+        return Err("only a total begins at a time of its own".into());
+    }
+    let from = run.at(since);
+    let starts = if before.is_some() { run.ms } else { from };
+    let (grid, mut values) = total([starts, run.at(lead)], fitting(run, pieces))?;
+    if let Some(before) = before {
+        let (same, fell) = total([run.ms, from], fitting(run, before))?;
+        if same != grid {
+            return Err("a total on two grids".into());
+        }
+        // Each is rounded on its own, so what's left of nothing may come out just below it. No data stays no data.
+        values.iter_mut().zip(fell).for_each(|(value, fell)| *value = if *value < fell { 0.0 } else { *value - fell });
+    }
+    Ok(Picture::of_total(field, run, lead, grid, values))
+}
+
+/// Pieces as they're read, as long as they're from one run and on one grid.
+fn fitting(run: Run, pieces: impl IntoIterator<Item = Result<(Part, Message)>>) -> impl Iterator<Item = Result<(Part, Message)>> {
+    let mut grid = None;
+    pieces.into_iter().map(move |piece| {
+        let (part, message) = piece?;
+        if message.reference_ms != run.ms {
+            return Err("a field from another run".into());
+        }
+        if *grid.get_or_insert(message.grid) != message.grid {
+            return Err("a field in pieces that don't fit together".into());
+        }
+        Ok((part, message))
+    })
+}
+
+/// What adds up from one moment to another, from its parts or the share of each that counts.
+fn total([from, to]: [i64; 2], pieces: impl Iterator<Item = Result<(Part, Message)>>) -> Result<(Grid, Vec<f32>)> {
+    let mut periods = Vec::new();
+    let mut share: Option<([i64; 2], Vec<f32>)> = None;
+    let mut sum: Option<(Grid, Vec<f32>)> = None;
+    for piece in pieces {
+        let (part, message) = piece?;
+        let period = [message.from_ms, message.to_ms];
+        match part {
+            Part::Value(convert) => {
+                let mut values = message.values;
+                values.iter_mut().for_each(|v| *v = convert(*v));
+                if let Some((of, shares)) = share.take() {
+                    if of != period {
+                        return Err("a share of another total".into());
+                    }
+                    values.iter_mut().zip(shares).for_each(|(v, share)| *v *= share);
+                }
+                match &mut sum {
+                    Some((_, sum)) => sum.iter_mut().zip(values).for_each(|(total, more)| *total += more),
+                    None => sum = Some((message.grid, values)),
+                }
+                periods.push(period);
+            }
+            Part::Share(convert) if share.is_none() => share = Some((period, message.values.into_iter().map(convert).collect())),
+            Part::Share(_) => return Err("a share without its total".into()),
+            _ => return Err("something else in a total".into()),
+        }
+    }
+    periods.sort();
+    // Each part must take up where the last left off.
+    let end = periods.iter().try_fold(from, |at, [from, to]| (*from == at).then_some(*to));
+    if end != Some(to) || share.is_some() {
+        return Err("a total with a gap in it, or for another time".into());
+    }
+    sum.ok_or_else(|| "a field with nothing in it".into())
 }
 
 /// The temperature in degrees Celsius that air would have to cool to for dew, from the share of its weight that is water and its
@@ -267,6 +320,11 @@ impl Picture {
             Isobars::find(&grid, &raw, isobars::PRESSURE)
         });
         Self { field, run, lead, grid, codes, bearings, isobars }
+    }
+
+    fn of_total(field: Field, run: Run, lead: Lead, grid: Grid, values: Vec<f32>) -> Self {
+        let codes = values.into_iter().map(|value| field.code(value, None)).collect();
+        Self::new(field, run, lead, grid, codes, Vec::new())
     }
 
     /// Lines over it for how high its level is, in decametres.
@@ -401,6 +459,19 @@ mod tests {
         assert!(total(vec![part(6, 9, &[5.0]), part(0, 7, &[5.0])]).is_err(), "an overlap");
         assert!(total(vec![part(0, 6, &[5.0])]).is_err(), "an earlier hour's");
         assert!(total(vec![]).is_err());
+    }
+
+    #[test]
+    fn a_total_that_begins_later_leaves_out_what_fell_before() {
+        let part = |from, to, values: &[f32]| Ok((AS_IS, message(small(), from, to, values)));
+        let since = |parts: Vec<Result<(Part, Message)>>, before: Option<Vec<Result<(Part, Message)>>>| assemble_since(Field::Precipitation, RUN, [6, 12].map(Lead::hours), parts, before);
+        let whole = || vec![part(0, 12, &[30.0, 20.0, f32::NAN, 9.98])];
+        let left = since(whole(), Some(vec![part(0, 6, &[10.0, 0.0, 5.0, 10.0])])).unwrap();
+        assert_eq!(values(&left), [Some(20), Some(20), None, Some(0)], "rounding never leaves less than nothing");
+        assert_eq!(values(&since(vec![part(9, 12, &[1.0]), part(6, 9, &[2.0])], None).unwrap()), [Some(3); 4], "or its parts begin just then");
+        assert!(since(whole(), None).is_err(), "never the whole run's in its place");
+        assert!(since(vec![part(6, 12, &[1.0])], Some(vec![part(0, 6, &[1.0])])).is_err() && since(whole(), Some(vec![part(0, 3, &[1.0])])).is_err());
+        assert!(assemble_since(Field::Temperature, RUN, [6, 12].map(Lead::hours), vec![part(12, 12, &[1.0])], None).is_err());
     }
 
     #[test]

@@ -60,6 +60,15 @@ impl Default for Kept {
 pub struct Source {
     pub run: Run,
     pub lead: Lead,
+    /// Where a total begins. See [`Frame::since`].
+    pub since: Lead,
+}
+
+impl Source {
+    /// With any total from the start of the run.
+    pub fn new(run: Run, lead: Lead) -> Self {
+        Self { run, lead, since: Lead::START }
+    }
 }
 
 /// A time on the timeline, and what each half of the map has for it, left first. A whole map is a left half.
@@ -250,10 +259,10 @@ impl Forecast {
     /// What a run has of the field, for times to come. Hours that couldn't be read are left out.
     fn usable<'a>(&'a self, model: usize, listed: &'a Listed, now_ms: i64) -> impl Iterator<Item = (i64, Source)> + 'a {
         let field = self.field();
-        let sources = listed.leads.iter().map(|lead| Source { run: listed.run, lead: *lead });
+        let sources = listed.leads.iter().map(|lead| Source::new(listed.run, *lead));
         let sources = sources.map(|from| (from.run.at(from.lead), from));
         // The field is worked out once: a run has hundreds of hours, and this runs several times a frame.
-        let is_bad = move |from: &Source| self.is_bad(&Frame { model, field, run: from.run, lead: from.lead });
+        let is_bad = move |from: &Source| self.is_bad(&Frame { model, field, run: from.run, lead: from.lead, since: from.since });
         sources.filter(move |(ms, from)| *ms > now_ms && MODELS[model].has(from.run, from.lead, field) && !is_bad(from))
     }
 
@@ -323,7 +332,7 @@ impl Forecast {
     }
 
     fn frame(&self, model: usize, from: Source) -> Frame {
-        Frame { model, field: self.field(), run: from.run, lead: from.lead }
+        Frame { model, field: self.field(), run: from.run, lead: from.lead, since: from.since }
     }
 
     fn is_bad(&self, frame: &Frame) -> bool {
@@ -343,7 +352,7 @@ impl Forecast {
 
     /// The run and time that a half's picture is from, or will be.
     pub fn source_in(&self, side: Side, step: &Step) -> Option<Source> {
-        let picture = self.picture_in(side, step).map(|picture| Source { run: picture.run, lead: picture.lead });
+        let picture = self.picture_in(side, step).map(|picture| Source::new(picture.run, picture.lead));
         picture.or(step.source(side))
     }
 
@@ -738,7 +747,7 @@ impl State {
         if let Some(first) = pictures.first() {
             (self.forecast.chosen, self.forecast.at) = (first.field, Some(first.valid_ms()));
         }
-        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, lead: p.lead }, Arc::new(p))).collect();
+        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, lead: p.lead, since: Lead::START }, Arc::new(p))).collect();
     }
 
     /// Puts another model beside made-up pictures, with a storm of its own two hours behind.
@@ -751,7 +760,7 @@ impl State {
         for ms in self.forecast.held.iter().map(|held| held.1.valid_ms()).collect::<Vec<_>>() {
             let lead = Lead::minutes(((ms - run.ms) / 60_000) as u16);
             let picture = Picture { lead, run, ..Picture::example(field, run, Lead::hours(lead.in_hours().saturating_sub(12))) };
-            self.forecast.held.push((Frame { model, field, run, lead }, Arc::new(picture)));
+            self.forecast.held.push((Frame { model, field, run, lead, since: Lead::START }, Arc::new(picture)));
         }
         self.forecast.beside = Some(Beside { focus: Side::Left, model });
     }
@@ -808,7 +817,7 @@ mod tests {
     }
 
     fn hour(run: Run, hours: u16) -> Source {
-        Source { run, lead: Lead::hours(hours) }
+        Source::new(run, Lead::hours(hours))
     }
 
     fn step(run: Run, hours: u16) -> Step {
@@ -1061,7 +1070,7 @@ mod tests {
         assert_eq!([turn(&mut s), turn(&mut s)], [2, 2], "the third hasn't come");
         assert!(s.forecast.is_playing());
         let start = s.forecast.newest(Side::Left).unwrap();
-        s.forecast.keep(s.forecast.frame(0, Source { run: start, lead: Lead::hours(3) }), Arc::new(Picture::example(Field::Wind, start, Lead::hours(3))), now_ms(), ONCE);
+        s.forecast.keep(s.forecast.frame(0, Source::new(start, Lead::hours(3))), Arc::new(Picture::example(Field::Wind, start, Lead::hours(3))), now_ms(), ONCE);
         assert_eq!([turn(&mut s), turn(&mut s), turn(&mut s)], [3, 4, 4]);
         assert!(!s.forecast.is_playing(), "it doesn't start over by itself");
         s.play_forecast();

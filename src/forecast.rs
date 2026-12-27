@@ -74,6 +74,9 @@ pub struct Lead {
 }
 
 impl Lead {
+    /// The run's own start.
+    pub const START: Self = Self::hours(0);
+
     pub const fn hours(hours: u16) -> Self {
         Self { minutes: hours * 60 }
     }
@@ -139,6 +142,12 @@ impl Run {
     /// The hour of the day it starts, in UTC.
     pub fn hour(self) -> u8 {
         (self.ms.div_euclid(HOUR_MS)).rem_euclid(24) as u8
+    }
+
+    /// How long after its start a moment is, if a run could be asked for it.
+    pub fn lead_to(self, ms: i64) -> Option<Lead> {
+        let after = ms - self.ms;
+        (after % 60_000 == 0).then(|| u16::try_from(after / 60_000).ok()).flatten().map(Lead::minutes)
     }
 
     /// When a time in it is, in Unix milliseconds.

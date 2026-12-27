@@ -901,7 +901,7 @@ mod tests {
         let mut said = |id, hour| {
             let lead = Lead::hours(hour);
             s.show_example_forecast(model(id), run, vec![lead], Vec::new());
-            averaged(&s, Side::Left, Source { run, lead }, &now)
+            averaged(&s, Side::Left, Source::new(run, lead), &now)
         };
         assert_eq!(said("ifs", 3), "Average from 7 AM to 10 AM", "from the run's start");
         assert_eq!(said("ifs", 144), "Average from 4 AM to 7 AM");
