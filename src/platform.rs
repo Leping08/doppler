@@ -1,0 +1,13 @@
+//! What differs between the systems Doppler runs on, so that nothing else has to ask which one it's on.
+//!
+//! Each system has a file here with the same names in it. A new one starts as a copy of `other`, and
+//! the compiler asks for whatever it leaves out.
+
+#[cfg(target_os = "macos")]
+#[path = "platform/mac.rs"]
+mod system;
+#[cfg(not(target_os = "macos"))]
+#[path = "platform/other.rs"]
+mod system;
+
+pub use system::*;

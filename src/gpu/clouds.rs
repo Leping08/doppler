@@ -62,8 +62,8 @@ pub struct Clouds {
     module: ShaderModule,
     layout: BindGroupLayout,
     moved_layout: BindGroupLayout,
-    /// For one picture, and for one on its way to the next.
-    pipelines: HashMap<TextureFormat, [RenderPipeline; 2]>,
+    /// For one picture, and for one on its way to the next, which takes Windows longer to get ready.
+    pipelines: HashMap<(TextureFormat, bool), RenderPipeline>,
     /// Those already uploaded, so a loop uploads each of its pictures once.
     uploaded: Vec<Uploaded>,
     moved: Vec<Moved>,
@@ -131,7 +131,8 @@ impl Clouds {
         self.uploaded.push(Uploaded { picture: picture.clone(), codes, placed, group });
     }
 
-    pub fn pipeline(&mut self, device: &Device, format: TextureFormat) {
+    pub fn pipeline(&mut self, device: &Device, format: TextureFormat, shown: Option<Shown<'_>>) {
+        let Some(shown) = shown else { return };
         let build = |name: &str, layouts: &[Option<&BindGroupLayout>]| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("clouds"),
@@ -156,7 +157,10 @@ impl Clouds {
             })
         };
         let (one, moved) = (Some(&self.layout), Some(&self.moved_layout));
-        self.pipelines.entry(format).or_insert_with(|| [build("clouds_fs", &[one]), build("between_fs", &[one, one, moved])]);
+        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build("clouds_fs", &[one])));
+        if shown.onward.is_some() {
+            self.pipelines.entry((format, true)).or_insert_with(|| timed("moving clouds", || build("between_fs", &[one, one, moved])));
+        }
     }
 
     pub fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>, base: &View) {
@@ -179,8 +183,7 @@ impl Clouds {
         let apart = STRIPES * scene.density as f64;
         // The stripes stay with the ground as the map moves.
         view.stripes = [apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32];
-        let [one, between] = &self.pipelines[&format];
-        pass.set_pipeline(if next.is_some() { between } else { one });
+        pass.set_pipeline(&self.pipelines[&(format, next.is_some())]);
         pass.set_bind_group(0, first, &[]);
         if let Some((second, moved, share)) = next {
             view.share = share;

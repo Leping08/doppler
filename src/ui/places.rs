@@ -243,18 +243,18 @@ fn alert_note(s: &State) -> El {
     let t = s.theme;
     let mut note = col().w_full().padding(12.0).gap(8.0);
     // Saving the first place asks for permission, so until then there's nothing to put right.
-    let off = notify::off(s.notifications.permission).filter(|(_, remedy)| *remedy != Some(Remedy::Allow) || !s.places.is_empty());
+    let off = s.alerts_off().filter(|(_, remedy)| *remedy != Some(Remedy::Allow) || !s.places.is_empty());
     if let Some((why, remedy)) = off {
         note = note.child(text(why).font(BODY).color(if s.notifications.permission.is_some() { t.amber() } else { t.soft() }).wrap().w_full());
         if let Some(remedy) = remedy {
             let name = match remedy {
                 Remedy::Allow => "Allow notifications",
-                Remedy::OpenSettings => "Open System Settings",
+                Remedy::OpenSettings => platform::OPEN_SETTINGS,
             };
             note = note.child(row().child(action(t, "fix-alerts", name, move |s| s.fix_alerts(remedy))));
         }
     }
-    let needs = "Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. Doppler must be running, though you can close its window, and your Mac awake. A Focus can silence them.";
+    let needs = format!("Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. {}", platform::TO_HEAR);
     note.child(text(needs).font(SMALL).color(t.soft()).wrap().w_full())
 }
 

@@ -3,6 +3,9 @@
 //! Threads follow the radar, national and warning feeds and hand results to [`State`]; `ui` lays out the
 //! interface over the map, which `gpu` draws from the same state.
 
+// Windows would open a console beside the window.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod alerts;
 mod areas;
 mod aside;
@@ -38,6 +41,7 @@ mod palette;
 mod panel;
 mod picker;
 mod places;
+mod platform;
 mod playback;
 mod prefs;
 mod radar;
@@ -67,7 +71,7 @@ use command::Command;
 use compare::Side;
 use geo::{Camera, Point, SITES, Site};
 use layers::{Layer, Layers};
-use location::{Location, Locator};
+use location::Location;
 use measuring::Measure;
 use menus::Open;
 use moving::Moving;
@@ -76,6 +80,7 @@ use notify::{Notifications, Notifier};
 use palette::Product;
 use picker::Picker;
 use places::{Editing, Place};
+use platform::Locator;
 use playback::Playback;
 use radar::Radar;
 use recovery::Machine;
@@ -179,7 +184,7 @@ pub struct State {
     /// The look on show, which `appearance` settles.
     pub theme: Theme,
     system_dark: bool,
-    /// What the main and settings windows last heard about macOS being dark.
+    /// What the main and settings windows last heard about the system being dark.
     heard_dark: [Cell<Option<bool>>; 2],
     pub units: Units,
     kept: prefs::Kept,
@@ -196,6 +201,8 @@ pub struct State {
     pub location: Location,
     /// Something to tell the user, and when to stop.
     notice: Option<(&'static str, f64)>,
+    /// The graphics card can't be used, and without it there's no map.
+    pub undrawn: bool,
 
     app: Option<AppHandle<State>>,
     machine: Machine,
@@ -221,7 +228,7 @@ impl State {
     fn as_left(kept: prefs::Kept) -> Self {
         let prefs = kept.saved.clone();
         let site = geo::site(&prefs.site).unwrap_or_else(|| geo::site("KTLX").expect("KTLX is embedded"));
-        let system_dark = theme::system_dark();
+        let system_dark = platform::system_dark();
         let (places, places_unreadable) = places::file().map(|f| places::load(&f)).unwrap_or_default();
         let saved_places = places.clone();
         Self {
@@ -285,6 +292,7 @@ impl State {
             location: Location::default(),
             // The clock starts at nought.
             notice: kept.unreadable.then_some(("Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones", NOTICE_SECONDS)),
+            undrawn: false,
             kept,
             app: None,
             machine: Machine::new(),
@@ -326,7 +334,8 @@ impl State {
             _ => None,
         }));
         let hint = hint.or(self.soundings.on.as_ref().filter(|on| on.at.is_none()).map(|_| "Click the map to see the air above that spot"));
-        self.notice.map(|n| n.0).or(picking).or(hint).or(unset.then_some("Click where inbound meets outbound to measure rotation"))
+        let undrawn = self.undrawn.then_some("The graphics card can\u{2019}t draw the map. Warnings and alerts still work");
+        self.notice.map(|n| n.0).or(undrawn).or(picking).or(hint).or(unset.then_some("Click where inbound meets outbound to measure rotation"))
     }
 
     /// The feed behind what's on show.
@@ -577,18 +586,20 @@ fn start_feeds(app: AppHandle<State>) {
 static MEMORY: memory::Memory = memory::Memory;
 
 fn main() {
+    if !platform::begin() {
+        return;
+    }
     let spec = AppSpec {
-        min_size: Some((920.0, 560.0)),
+        // On a small screen, the controls at the bottom matter more than room between them and the top.
+        min_size: Some((ui::LEAST_W, platform::that_fits((ui::LEAST_W, 560.0)).1)),
         poll: Some(State::poll),
         on_key: Some(State::on_key),
         scenes: ui::SCENES,
-        ..AppSpec::new("Doppler", (1280.0, 820.0), State::new, ui::view)
+        ..AppSpec::new("Doppler", platform::that_fits((1280.0, 820.0)), State::new, ui::view)
     };
     let app = App::new(spec)
         .titlebar(Titlebar::new(52.0).traffic_lights(20.0, 19.0))
-        // Edit and Window. `menu` adds the rest.
-        .standard_menus()
-        // Alerts go on with the window closed. The Dock brings it back.
+        // Alerts go on with the window closed. The Dock, or Windows' icon by the clock, brings it back.
         .keep_running()
         .compositor(gpu::Map::default())
         .on_quit(|s: &mut State, _: &mut Tx| s.save_prefs())
@@ -605,10 +616,14 @@ fn main() {
                     && s.sounding_settled()
                     && s.tiles_settled()
         });
+    // Edit and Window. `menu` adds the rest.
+    let app = if platform::HAS_MENU_BAR { app.standard_menus() } else { app };
     app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());
     notify::on_click(app.handle());
-    notify::stay_prompt();
-    menu::start(app.handle());
+    platform::stay_prompt();
+    if platform::HAS_MENU_BAR {
+        menu::start(app.handle());
+    }
     start_feeds(app.handle());
-    app.run();
+    platform::run(app);
 }

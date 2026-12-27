@@ -56,11 +56,11 @@ const MENUS: &[(&str, &[&[Command]])] = &[
     ("Tools", &[&[Command::Measure, Command::Rotation, Command::Section, Command::Sounding]]),
 ];
 
-type Link = (&'static str, fn(&mut State, &mut Tx));
+pub type Link = (&'static str, fn(&mut State, &mut Tx));
 
-const LINKS: [Link; 2] = [
+pub const LINKS: [Link; 2] = [
     ("Doppler on GitHub", |_, tx| _ = tx.open_url("https://github.com/Leping08/doppler")),
-    ("National Weather Service Alerts", |_, tx| _ = tx.open_url("https://www.weather.gov/alerts")),
+    ("National Weather Service alerts", |_, tx| _ = tx.open_url("https://www.weather.gov/alerts")),
 ];
 
 /// What can change about an item: whether its command is on, if it can be, and whether it can run.
@@ -122,7 +122,7 @@ fn items(looks: &[Look]) -> Vec<MenuItem<State>> {
             items.extend(group.iter().map(|&c| command(c).menu(*menu)));
         }
     }
-    items.extend(LINKS.map(|(title, open)| MenuItem::new(title, open).menu("Help")));
+    items.extend(LINKS.map(|(title, open)| MenuItem::new(title_case(title), open).menu("Help")));
     items
 }
 

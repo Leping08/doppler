@@ -66,7 +66,7 @@ pub fn panel(s: &State) -> Option<El> {
         Open::Layers => under(s, Open::Layers, 290.0, layers::rows(s)),
         Open::Tools => under(s, Open::Tools, 270.0, tools(s)),
         Open::GoTo => under(s, Open::GoTo, 280.0, go_to(s)),
-        Open::Map => under(s, Open::Map, 190.0, maps(s)),
+        Open::Map => under(s, Open::Map, if platform::HAS_MENU_BAR { 190.0 } else { 260.0 }, maps(s)),
         Open::Places | Open::Pace | Open::Fields | Open::Models => return None,
     })
 }
@@ -154,6 +154,18 @@ fn go_to(s: &State) -> El {
     rows.child(go(Command::Places, edit)).child(divider(t)).child(find).child(go(Command::NextRadar, "See this spot from another radar"))
 }
 
+/// What a Mac has only in its menu bar.
+fn in_place_of_menu_bar(t: Theme) -> El {
+    let links = crate::menu::LINKS.map(|(name, open)| {
+        line(t, name, name, None, true).role("link").on_press(move |s: &mut State, tx: &mut Tx| {
+            s.close_menu();
+            open(s, tx);
+        })
+    });
+    let quit = line(t, "quit", "Quit Doppler", None, true).on_press(|_: &mut State, tx: &mut Tx| tx.quit());
+    col().w_full().gap(1.0).children(links).child(divider(t)).child(quit)
+}
+
 fn maps(s: &State) -> El {
     let t = s.theme;
     let maps = [(Theme::Dark, Appearance::Dark, "Dark"), (Theme::Light, Appearance::Light, "White"), (Theme::Satellite, Appearance::Satellite, "Satellite")];
@@ -168,5 +180,5 @@ fn maps(s: &State) -> El {
         s.close_menu();
         s.open_settings(tx);
     });
-    rows.child(divider(t)).child(settings)
+    rows.child(divider(t)).child(settings).children((!platform::HAS_MENU_BAR).then(|| in_place_of_menu_bar(t)))
 }

@@ -24,7 +24,7 @@ use rune_gpu::{
     TextureView, TextureViewDimension, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 
-use crate::State;
+use crate::{State, platform};
 use crate::alerts::{Kind, Warning};
 use crate::compare::Side;
 use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
@@ -151,6 +151,15 @@ struct Engine {
     path: Option<Path>,
     couplet: Option<Couplet>,
     ground: ground::Ground,
+}
+
+/// Makes what draws something. Windows compiles shaders as they're first used, which can take a slow PC a while, so
+/// its log says how long.
+fn timed<T>(what: &str, make: impl FnOnce() -> T) -> T {
+    let start = std::time::Instant::now();
+    let made = make();
+    platform::note(&format!("Got ready to draw {what} in {} ms", start.elapsed().as_millis()));
+    made
 }
 
 impl Engine {
@@ -307,14 +316,14 @@ impl Engine {
         let segment = [VertexAttribute { format: VertexFormat::Float32x4, offset: 0, shader_location: 0 }];
         let points = VertexBufferLayout { array_stride: 8, step_mode: VertexStepMode::Vertex, attributes: &point };
         let segments = VertexBufferLayout { array_stride: SEGMENT, step_mode: VertexStepMode::Instance, attributes: &segment };
-        let pipelines = Pipelines {
+        let pipelines = timed("the map", || Pipelines {
             fill: build("fill", &[], PrimitiveTopology::TriangleList, &[Some(points)]),
             line: build("line", &[], PrimitiveTopology::TriangleStrip, &[Some(segments)]),
             radar: build("radar", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             national: build("national", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             rainfall: build("rainfall", &[Some(&self.radar_layout)], PrimitiveTopology::TriangleStrip, &[]),
             sun: build("sun", &[], PrimitiveTopology::TriangleStrip, &[]),
-        };
+        });
         self.pipelines.insert(format, pipelines);
     }
 
@@ -898,7 +907,7 @@ impl Compositor<State> for Map {
             let [left, right] = state.products();
             let product = side.pick(left, right);
             engine.pipelines(device, site.format);
-            engine.clouds.pipeline(device, site.format);
+            engine.clouds.pipeline(device, site.format, state.shown_clouds());
             engine.forecasts.pipeline(device, site.format);
             engine.ground.ready(device, site.format);
             let [x, y, w, h] = site.instance.rect;
@@ -953,5 +962,22 @@ impl Compositor<State> for Map {
 
     fn release_gpu(&mut self) {
         self.engine = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Rune turns these into Direct3D's language on the PC itself, where a function can't return an array, or share its
+    /// name with one that's built in. Nothing here would notice, and the map would be left blank there.
+    #[test]
+    fn the_shaders_stay_clear_of_what_windows_refuses() {
+        const BUILT_IN: &str = " abs acos all any asin atan atan2 ceil clamp clip cos cosh cross ddx ddy degrees determinant distance dot exp exp2 floor fma fmod frac frexp fwidth isinf isnan ldexp length lerp lit log log10 log2 mad max min modf mul noise normalize pow radians rcp reflect refract round rsqrt saturate sign sin sincos sinh smoothstep sqrt step tan tanh transpose trunc ";
+        for shader in [include_str!("map.wgsl"), include_str!("ground.wgsl"), include_str!("gpu/clouds.wgsl"), include_str!("gpu/forecast.wgsl")] {
+            for function in shader.lines().filter_map(|line| line.strip_prefix("fn ")) {
+                let name = function.split('(').next().unwrap();
+                assert!(!BUILT_IN.contains(&format!(" {name} ")), "Direct3D has a {name} of its own");
+                assert!(!function.contains("-> array<"), "{name} returns an array");
+            }
+        }
     }
 }

@@ -112,7 +112,7 @@ impl Forecasts {
                 bind_group_layouts: &[Some(&self.layout)],
                 immediate_size: size_of::<GridView>() as u32,
             });
-            device.create_render_pipeline(&RenderPipelineDescriptor {
+            timed("forecasts", || device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: Some("forecast"),
                 layout: Some(&layout),
                 vertex: VertexState { module: &self.module, entry_point: Some("forecast_vs"), compilation_options: Default::default(), buffers: &[] },
@@ -127,7 +127,7 @@ impl Forecasts {
                 multisample: Default::default(),
                 multiview_mask: None,
                 cache: None,
-            })
+            }))
         });
     }
 

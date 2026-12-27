@@ -6,7 +6,7 @@ use std::sync::Arc;
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp, Zoned};
 use rune::AppHandle;
-use rune_notify::{Notification, PermissionOptions};
+use rune_notify::{Click, Notification, PermissionOptions};
 use serde::{Deserialize, Serialize};
 
 pub use rune_notify::Permission;
@@ -17,7 +17,7 @@ use crate::places::Place;
 use crate::track;
 use crate::units::{self, Units};
 use crate::zones::Finder;
-use crate::{Link, State, files};
+use crate::{Link, State, files, platform};
 
 /// The user-info entry that says which warning a notification is about.
 const WARNING: &str = "warning";
@@ -98,6 +98,8 @@ pub struct Notice {
     open_ended: bool,
     /// The names of all the warnings, when it's of several.
     of: Vec<String>,
+    /// What each warning it's about is told under.
+    keys: Vec<String>,
 }
 
 /// The alerts to post, and what has been told once they are: each warning that newly covers a
@@ -137,12 +139,20 @@ fn tell(told: &mut Vec<Told>, w: &Warning, covered: &[&Place]) -> (Vec<[f64; 2]>
     (new, worse)
 }
 
+/// What has been told, without what the refused alerts were to tell, so that they're tried again.
+fn untell(told: Vec<Told>, before: &[Told], refused: &[&Notice]) -> Vec<Told> {
+    let is_refused = |t: &Told| refused.iter().any(|n| n.keys.contains(&t.key));
+    let shown = told.into_iter().filter(|t| !is_refused(t));
+    shown.chain(before.iter().filter(|t| is_refused(t)).cloned()).collect()
+}
+
 impl Notice {
     /// For a warning at the places it covers, some of which it may be `new` to.
     fn of(w: &Warning, covered: &[&Place], new: &[[f64; 2]], now: &Zoned, units: Units) -> Self {
         // Where the storm is still to come matters most, then the places this is news to.
         let arrivals = covered.iter().filter_map(|p| Some((track::arrival(w, p, now.timestamp(), now.time_zone(), units)?, new.contains(&[p.lat, p.lon]))));
         let arrival = arrivals.min_by_key(|(a, new)| (a.past, !new, a.at)).map(|(a, _)| a.text);
+        let keys = vec![w.whole().to_owned()];
         let w = w.at(covered);
         Self {
             key: w.key.clone(),
@@ -156,6 +166,7 @@ impl Notice {
             expires: w.expires,
             open_ended: w.open_ended,
             of: Vec::new(),
+            keys,
         }
     }
 
@@ -173,9 +184,10 @@ impl Notice {
                 places.push(place.clone());
             }
         }
+        let keys = slow.iter().flat_map(|n| n.keys.clone()).collect();
         let of: Vec<String> = slow.iter().map(|n| n.event.clone()).collect();
         let first = slow.into_iter().next().expect("there are at least two");
-        notices.push(Self { event: format!("{} warnings", of.len()), of, places, ..first });
+        notices.push(Self { event: format!("{} warnings", of.len()), of, places, keys, ..first });
         notices
     }
 
@@ -220,18 +232,18 @@ pub enum Remedy {
     OpenSettings,
 }
 
-/// Why no alert would come, if none would.
-pub fn off(permission: Option<Permission>) -> Option<(&'static str, Option<Remedy>)> {
+/// Why no alert would come, if none would, as the permission has it.
+fn off(permission: Option<Permission>) -> Option<(&'static str, Option<Remedy>)> {
     match permission {
         None => Some(("Checking whether alerts are on.", None)),
         Some(p) if p.is_allowed() => None,
         Some(Permission::NotDetermined) => Some(("Alerts are off until you allow notifications.", Some(Remedy::Allow))),
-        Some(Permission::Denied) => Some(("Alerts are off. Notifications for Doppler are turned off in System Settings.", Some(Remedy::OpenSettings))),
-        Some(_) => Some(("Alerts are off. macOS allows them only from the bundled Doppler app.", None)),
+        Some(Permission::Denied) => Some((platform::ALERTS_DENIED, Some(Remedy::OpenSettings))),
+        Some(_) => Some((platform::NO_ALERTS, None)),
     }
 }
 
-/// Asks macOS about notifications and posts them.
+/// Asks the system about notifications and posts them.
 pub struct Notifier {
     hear: Arc<dyn Fn(Permission) + Send + Sync>,
 }
@@ -252,9 +264,10 @@ impl Notifier {
         rune_notify::request_permission_with_options(PermissionOptions::new().sound(true), move |p| hear(p));
     }
 
-    fn post(&self, notice: &Notice) {
+    /// Whether the system took it.
+    fn post(&self, notice: &Notice) -> bool {
         let alert = Notification::new(notice.id(), notice.title()).body(notice.body(&Zoned::now()));
-        rune_notify::post(&alert.info(WARNING, &notice.key).sound(!notice.kind.is_quiet()));
+        rune_notify::post(&alert.info(WARNING, &notice.key).sound(!notice.kind.is_quiet()))
     }
 }
 
@@ -262,39 +275,29 @@ impl Notifier {
 /// the click that launched it is lost.
 pub fn on_click(app: AppHandle<State>) {
     rune_notify::on_click(move |click| {
-        let Some(key) = click.get(WARNING).map(str::to_owned) else { return };
+        let Some(key) = about(&click) else { return };
         app.open();
-        app.update(move |s, _| {
-            s.notifications.clicked = Some(key);
-            s.open_clicked();
-        });
+        app.update(move |s, _| s.open_alert(key));
     });
 }
 
-/// Keeps macOS from slowing the app down while its window is hidden, which would hold up warnings.
-/// The Mac itself can still sleep.
-#[cfg(target_os = "macos")]
-pub fn stay_prompt() {
-    use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
-    let why = ns_string!("Checking for weather warnings");
-    let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, why);
-    // Lasts until the app quits.
-    std::mem::forget(activity);
+/// The warning a clicked notification is about.
+pub fn about(click: &Click) -> Option<String> {
+    click.get(WARNING).map(str::to_owned)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn stay_prompt() {}
-
-/// The alerts the user has been sent, and whether macOS lets them through.
+/// The alerts the user has been sent, and whether the system lets them through.
 #[derive(Default)]
 pub struct Notifications {
-    /// `None` until macOS has said.
+    /// `None` until the system has said.
     pub permission: Option<Permission>,
     /// The alerts already posted.
     told: Vec<Told>,
     /// The warning a clicked alert is about, until it can be opened.
     pub clicked: Option<String>,
     pub notifier: Option<Notifier>,
+    /// The system says alerts are allowed, but wouldn't take the last one.
+    refused: bool,
 }
 
 impl Notifications {
@@ -324,7 +327,7 @@ fn file() -> Option<PathBuf> {
 }
 
 impl State {
-    /// Asks permission the first time; after that macOS answers for the user.
+    /// Asks permission the first time; after that the system answers for the user.
     pub fn ask_for_alerts(&self) {
         if let Some(notifier) = &self.notifications.notifier {
             notifier.ask();
@@ -344,6 +347,7 @@ impl State {
             self.notifications.take(Vec::new());
         }
         self.alert_places();
+        self.tell_watch();
     }
 
     pub fn fix_alerts(&mut self, remedy: Remedy) {
@@ -351,7 +355,7 @@ impl State {
             Remedy::Allow => self.ask_for_alerts(),
             Remedy::OpenSettings => {
                 if rune_notify::open_settings().is_err() {
-                    self.say("Open System Settings \u{203a} Notifications \u{203a} Doppler");
+                    self.say(platform::ALERT_SETTINGS);
                 }
             }
         }
@@ -367,10 +371,56 @@ impl State {
         let asking = self.zone_finder.as_ref().is_some_and(Finder::is_asking);
         let may_tell = |w: &Warning| self.warnings.is_live(w.kind) && !(asking && matches!(w.kind, Kind::Slow(_)));
         let (notices, told) = decide(&self.places, &self.warnings.list, &self.notifications.told, may_tell, &Zoned::now(), self.units);
-        self.notifications.take(told);
-        if let Some(notifier) = &self.notifications.notifier {
-            notices.iter().for_each(|n| notifier.post(n));
+        let Some(notifier) = &self.notifications.notifier else { return self.notifications.take(told) };
+        if notices.is_empty() {
+            return self.notifications.take(told);
         }
+        let refused: Vec<&Notice> = notices.iter().filter(|n| !notifier.post(n)).collect();
+        if !refused.is_empty() && !self.notifications.refused {
+            platform::note("The system refused a notification");
+        }
+        self.notifications.refused = !refused.is_empty();
+        let told = untell(told, &self.notifications.told, &refused);
+        self.notifications.take(told);
+    }
+
+    /// Why no alert would come, if none would.
+    pub fn alerts_off(&self) -> Option<(&'static str, Option<Remedy>)> {
+        const REFUSED: &str = "Alerts may not be getting through. The last one couldn\u{2019}t be shown.";
+        off(self.notifications.permission).or(self.notifications.refused.then_some((REFUSED, Some(Remedy::OpenSettings))))
+    }
+
+    pub fn open_alert(&mut self, key: String) {
+        self.notifications.clicked = Some(key);
+        self.open_clicked();
+    }
+
+    /// Whether an alert would come if a warning covered a saved place.
+    pub fn is_watching(&self) -> bool {
+        !self.places.is_empty() && self.notifications.permission.is_some_and(Permission::is_allowed)
+    }
+
+    /// How the watch over the saved places goes, for when the window is closed: above all, why an alert might not come.
+    fn watch(&self) -> &'static str {
+        if self.places_unreadable {
+            return "Your saved places couldn\u{2019}t be read, so none are being watched.";
+        }
+        if self.places.is_empty() {
+            return "Doppler";
+        }
+        if let Some((why, _)) = self.alerts_off() {
+            return why;
+        }
+        match (self.warnings.link(), self.warnings.others.link) {
+            (Link::Live, Link::Offline) => "Only tornado, severe thunderstorm and flash flood alerts are up to date. Trying again for the rest.",
+            (Link::Live, _) => "Doppler is watching your saved places.",
+            (Link::Connecting, _) => "Doppler is checking for warnings.",
+            (Link::Offline, _) => "Can\u{2019}t reach the National Weather Service, so no alerts can come. Trying again.",
+        }
+    }
+
+    pub fn tell_watch(&self) {
+        platform::show_watch(self.watch());
     }
 
     /// Opens the warning a clicked alert is about, once the map is laid out and warnings are in.
@@ -405,6 +455,33 @@ mod tests {
 
     fn place(name: &str, lon: f64) -> Place {
         Place::new(name, Point::from_lat_lon(35.0, lon))
+    }
+
+    #[test]
+    fn a_watch_that_may_miss_a_warning_never_sounds_fine() {
+        let mut s = State::new();
+        s.places = vec![place("Home", -97.5)];
+        s.notifications.permission = Some(Permission::Allowed);
+        (s.warnings.storms.link, s.warnings.others.link) = (Link::Live, Link::Live);
+        let fine = s.watch();
+        assert!(fine.contains("is watching"));
+        let mut said = vec![fine];
+        let mut now_says = |s: &State| said.push(s.watch());
+        s.warnings.others.link = Link::Offline;
+        now_says(&s);
+        s.warnings.storms.link = Link::Offline;
+        now_says(&s);
+        s.warnings.storms.link = Link::Connecting;
+        now_says(&s);
+        (s.warnings.storms.link, s.warnings.others.link) = (Link::Live, Link::Live);
+        s.notifications.refused = true;
+        now_says(&s);
+        s.notifications.permission = Some(Permission::Denied);
+        now_says(&s);
+        s.places_unreadable = true;
+        now_says(&s);
+        assert!(said[1..].iter().all(|words| *words != fine));
+        assert!(said.iter().all(|words| words.encode_utf16().count() < 128), "Windows cuts the rest off");
     }
 
     /// A warning from 98°W to `east`.
@@ -506,6 +583,20 @@ mod tests {
         assert_eq!(decide(&[], &[], &told, &now()).1.len(), 1);
         assert_eq!(decide(&[], &[], &told, &at("2026-12-27T21:14:00Z")).1.len(), 1, "it may yet turn out to have been extended");
         assert_eq!(decide(&[], &[], &told, &at("2026-12-27T21:16:00Z")).1, []);
+    }
+
+    #[test]
+    fn a_refused_alert_is_tried_again_and_a_shown_one_is_not() {
+        let home = [place("Home", -97.5)];
+        let list = [warning("A", -97.0, &[]), warning("B", -97.0, &[])];
+        let (notices, told) = decide(&home, &list, &[], &now());
+        let told = untell(told, &[], &[&notices[1]]);
+        let (again, told) = decide(&home, &list, &told, &now());
+        assert_eq!(again, [notices.into_iter().nth(1).unwrap()]);
+        let worse = [warning("A", -97.0, &["Tornado: observed"])];
+        let (notices, next) = decide(&home, &worse, &told, &now());
+        assert_eq!(untell(next, &told, &[&notices[0]]).len(), 2, "what it said before still counts");
+        assert_eq!(decide(&home, &worse, &untell(told.clone(), &told, &[&notices[0]]), &now()).0, notices);
     }
 
     #[test]

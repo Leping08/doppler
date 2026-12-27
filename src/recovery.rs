@@ -1,7 +1,8 @@
-//! Getting back in step after the Mac sleeps, the network drops or a server stops answering.
+//! Getting back in step after the computer sleeps, the network drops or a server stops answering.
 //!
 //! [`Instant`] stands still while a Mac sleeps, so a feed that trusts it alone wakes believing no
-//! time has passed. Setting it against the wall clock shows the gap, even if no wake event arrives.
+//! time has passed. Setting a clock that stands still against the wall clock shows the gap, even if no
+//! wake event arrives.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -14,11 +15,11 @@ use crate::mosaic::Show;
 use crate::net::Client;
 use crate::palette::Moment;
 use crate::sweep::{Format, Scan, Sweep};
-use crate::{Link, State, alerts, rainfall};
+use crate::{Link, State, alerts, platform, rainfall};
 
 /// The longest wait between tries: someone may be watching for a tornado.
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
-/// The clocks part by this much only when the Mac slept or its clock was set.
+/// The clocks part by this much only when the computer slept or its clock was set.
 const SLEPT_MS: i64 = 10_000;
 /// How long the window must be out of sight before the radar feeds rest.
 const REST_AFTER_MS: i64 = 5 * 60_000;
@@ -27,7 +28,7 @@ pub fn now_ms() -> i64 {
     jiff::Timestamp::now().as_millisecond()
 }
 
-/// Whether the Mac slept while the wall clock and [`Instant`] moved on by these.
+/// Whether the computer slept while the wall clock and [`platform::awake`] moved on by these.
 fn slept(wall_ms: i64, awake: Duration) -> bool {
     wall_ms - awake.as_millis() as i64 > SLEPT_MS
 }
@@ -40,15 +41,15 @@ pub fn retry_after(failures: u32) -> Duration {
 /// Notices sleep by comparing the clocks each time it's asked.
 struct Watch {
     wall_ms: i64,
-    awake: Instant,
+    awake: Duration,
 }
 
 impl Watch {
     pub fn new() -> Self {
-        Self { wall_ms: now_ms(), awake: Instant::now() }
+        Self { wall_ms: now_ms(), awake: platform::awake() }
     }
 
-    /// The Mac has slept since this was last called.
+    /// The computer has slept since this was last called.
     fn slept(&mut self) -> bool {
         let before = std::mem::replace(self, Self::new());
         slept(self.wall_ms - before.wall_ms, self.awake - before.awake)
@@ -64,7 +65,7 @@ pub enum Woke<T> {
     Quit,
 }
 
-/// Waits, ending early for an ask or when the Mac turns out to have slept.
+/// Waits, ending early for an ask or when the computer turns out to have slept.
 fn wait<T>(asks: &Receiver<T>, watch: &mut Watch, time: Duration) -> Woke<T> {
     const LOOK: Duration = Duration::from_secs(2);
     let due = Instant::now() + time;
@@ -128,7 +129,7 @@ impl Connection {
     }
 
     /// Waits as [`wait`] does, or with no time until there's an ask, then takes every ask at hand. It has already
-    /// reconnected if the Mac slept.
+    /// reconnected if the computer slept.
     pub fn wait<T>(&mut self, asks: &Receiver<T>, time: impl Into<Option<Duration>>) -> Woke<Vec<T>> {
         let woke = match time.into() {
             Some(time) => wait(asks, &mut self.watch, time),
@@ -212,6 +213,7 @@ impl State {
             self.links().filter(|l| **l == Link::Offline).for_each(|l| *l = Link::Connecting);
             self.reconnect();
         }
+        self.tell_watch();
     }
 
     /// Runs with every poll, so that nothing here depends on an event arriving.
@@ -222,6 +224,7 @@ impl State {
         self.warnings.doubt(now_ms());
         self.machine.visible = visible;
         self.rest(visible, now_ms());
+        self.tell_watch();
     }
 
     /// A hidden window may not be polled again until it shows, so the warnings, which keep coming,

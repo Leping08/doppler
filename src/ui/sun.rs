@@ -57,7 +57,7 @@ fn rows(t: Theme, spot: &Spot, look: Look, day: &Day, write: impl Fn(i64) -> Str
         rows.push(plain("Daylight", format!("{} hr {} min", minutes / 60, minutes % 60)));
     }
     if clock.borrowed {
-        rows.push(plain("Zone", "Your Mac\u{2019}s time zone".to_owned()));
+        rows.push(plain("Zone", format!("Your {}\u{2019}s time zone", platform::MACHINE)));
     }
     rows
 }

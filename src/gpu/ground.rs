@@ -174,13 +174,13 @@ impl Ground {
         let segment = [VertexAttribute { format: VertexFormat::Sint16x4, offset: 0, shader_location: 0 }];
         let points = VertexBufferLayout { array_stride: 4, step_mode: VertexStepMode::Vertex, attributes: &point };
         let segments = VertexBufferLayout { array_stride: 8, step_mode: VertexStepMode::Instance, attributes: &segment };
-        let pipes = Pipes {
+        let pipes = timed("streets and photos", || Pipes {
             shape: build("shape", false, PrimitiveTopology::TriangleList, &[Some(points)]),
             line: build("line", false, PrimitiveTopology::TriangleStrip, &[Some(segments)]),
             flat: build("flat", false, PrimitiveTopology::TriangleStrip, &[]),
             photo: build("photo", true, PrimitiveTopology::TriangleStrip, &[]),
             roads: build("roads", true, PrimitiveTopology::TriangleStrip, &[]),
-        };
+        });
         self.pipes.insert(format, pipes);
     }
 

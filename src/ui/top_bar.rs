@@ -9,13 +9,15 @@ fn showing_w(s: &State) -> f32 {
 const GAP: f32 = 8.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Windows' own buttons are drawn over the map, and have to stand out from it as the controls do.
+    cx.caption_color(s.theme.ink());
     row()
         .key("top")
         .absolute(0.0, 0.0)
         .w_full()
         .h(52.0)
         .pl(lead(cx))
-        .pr(MARGIN)
+        .pr(cx.chrome_insets().trailing + MARGIN)
         .items_center()
         .window_drag()
         .gap(GAP)

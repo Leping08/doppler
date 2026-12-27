@@ -586,6 +586,9 @@ impl State {
         // The window's clock may stop while it's hidden, but these keep coming.
         self.find_zones();
         self.count_hidden(now_ms());
+        // Each feed notices if the other has stopped.
+        self.warnings.doubt(now_ms());
+        self.tell_watch();
     }
 
     /// Takes a list of every kind that was asked for just now, with nothing missing.

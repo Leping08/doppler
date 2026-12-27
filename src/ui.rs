@@ -56,7 +56,7 @@ use crate::motion::Motion;
 use crate::theme::Theme;
 use crate::track::{self, arrival_text};
 use crate::units::{self, Distance, Height, Temperature, Units, Wind};
-use crate::{History, Link, State, gpu};
+use crate::{History, Link, State, gpu, platform};
 
 const TITLE: TextStyle = TextStyle::new(13.5, 600.0);
 const BODY: TextStyle = TextStyle::new(13.0, 450.0);
@@ -80,7 +80,9 @@ const LEGEND_W: f32 = 190.0;
 const TOP_H: f32 = 44.0;
 const TOP_LEFT_W: [f32; 2] = [400.0, 680.0];
 /// Below this much window, the top bar has to say less.
-const ROOMY_W: f32 = 1080.0;
+const ROOMY_W: f32 = 996.0 + platform::BUTTONS_W;
+/// The narrowest the window goes, where the top bar just fits.
+pub const LEAST_W: f32 = 836.0 + platform::BUTTONS_W;
 
 fn rgb([r, g, b]: [u8; 3]) -> Color {
     Color::srgb((r as u32) << 16 | (g as u32) << 8 | b as u32)
@@ -136,6 +138,7 @@ fn rule(t: Theme) -> El {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     crate::prefs::follow_system(s, &s.heard_dark[0], cx);
+    platform::hear_drawing(cx.render_tier());
     let t = s.theme;
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
@@ -687,17 +690,25 @@ mod tests {
     /// The names of the views, the radar's and the menus' as they're drawn, against the room they have.
     #[test]
     fn the_four_views_the_menus_and_the_warnings_fit_in_the_smallest_window() {
-        const TITLEBAR: f32 = 84.0;
+        // Where a Mac and Windows have the window's own buttons.
+        fit_between(920.0, 84.0, 0.0);
+        fit_between(974.0, 0.0, 138.0);
+    }
+
+    fn fit_between(width: f32, leading: f32, trailing: f32) {
         let views = [State::show_radar as fn(&mut State), State::show_satellite, |s| s.show_rainfall(crate::rainfall::Period::Day), State::show_forecast];
         for (view, show) in views.into_iter().enumerate() {
             for (radar, link) in [("KIND", Link::Live), ("TADW", Link::Live), ("TADW", Link::Offline)] {
-                let (mut rt, _) = placed([920.0, 560.0], move |s| {
+                let (mut rt, _) = placed([width, 560.0], move |s| {
                     many_warnings(s);
                     s.follow(geo::site(radar).unwrap());
                     s.radar.link = link;
                     show(s);
                 });
-                rt.set_titlebar_inset(TITLEBAR);
+                rt.set_titlebar_inset(leading);
+                let mut buttons = rune::ChromeInsets::default();
+                (buttons.leading, buttons.trailing, buttons.height) = (leading, trailing, 52.0);
+                rt.set_chrome_insets(buttons);
                 (6..10).for_each(|i| {
                     rt.frame(i as f64 / 60.0);
                 });
@@ -706,13 +717,13 @@ mod tests {
                     let [x, _, w, _] = bounds(&found, key);
                     [x, x + w]
                 };
-                let seen = format!("view {view}, {radar}, {link:?}");
+                let seen = format!("{width} wide, view {view}, {radar}, {link:?}");
                 let views = ["Radar", "Satellite", "Rainfall", "Forecast"].map(across);
                 let menus = ["Layers", "Tools", "Go to", "Map"].map(across);
                 let radar = found.iter().any(|(key, _)| key == "site").then(|| across("site"));
                 assert_eq!(radar.is_some(), view == 0 || view == 2, "{seen}: only these are of a radar");
                 let line: Vec<_> = views.into_iter().chain(radar).chain(menus).chain([across("warnings")]).collect();
-                assert!(line[0][0] >= TITLEBAR && line.windows(2).all(|pair| pair[0][1] <= pair[1][0] + 0.5) && line.last().unwrap()[1] <= 920.0 - MARGIN + 0.5, "{seen}: {line:?}");
+                assert!(line[0][0] >= leading && line.windows(2).all(|pair| pair[0][1] <= pair[1][0] + 0.5) && line.last().unwrap()[1] <= width - trailing - MARGIN + 0.5, "{seen}: {line:?}");
                 assert!(views.iter().all(|[from, to]| to - from >= 50.0), "{seen}: {views:?}");
                 assert!(radar.is_none_or(|[from, to]| to - from >= 80.0), "{seen}: it can still be read, if not all of it. {radar:?}");
             }

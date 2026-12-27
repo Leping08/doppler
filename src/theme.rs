@@ -14,7 +14,7 @@ pub enum Appearance {
     Dark,
     Light,
     Satellite,
-    /// Dark or light, whichever macOS is.
+    /// Dark or light, whichever the system is.
     System,
 }
 
@@ -35,18 +35,6 @@ impl Appearance {
             Appearance::System => ColorScheme::System,
         }
     }
-}
-
-/// Whether macOS looks dark, for the first frame. The windows say from then on.
-#[cfg(target_os = "macos")]
-pub fn system_dark() -> bool {
-    use objc2_foundation::{NSUserDefaults, ns_string};
-    NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle")).is_some_and(|style| style.to_string() == "Dark")
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn system_dark() -> bool {
-    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

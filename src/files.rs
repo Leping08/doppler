@@ -3,6 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::platform;
+
 /// Where the app keeps its files. Tests have nowhere, and nor does a snapshot unless it's been given
 /// a home of its own, so neither can see or change what the user has saved.
 pub fn folder() -> Option<PathBuf> {
@@ -15,20 +17,8 @@ pub fn cache() -> Option<PathBuf> {
 }
 
 fn own(folder: &Path) -> Option<PathBuf> {
-    let users = || home().is_none_or(|home| folder.starts_with(home.join("Library")));
+    let users = || platform::users_files().is_none_or(|users| folder.starts_with(users));
     (!cfg!(test) && !(rune::is_headless() && users())).then(|| folder.to_path_buf())
-}
-
-/// The user's home folder, whatever `HOME` says.
-#[cfg(target_os = "macos")]
-fn home() -> Option<PathBuf> {
-    use objc2_foundation::{NSHomeDirectoryForUser, NSUserName};
-    Some(NSHomeDirectoryForUser(Some(&NSUserName()))?.to_string().into())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn home() -> Option<PathBuf> {
-    None
 }
 
 /// Saves a file, first keeping a copy of the one there if it couldn't be read. Failing to keep the
