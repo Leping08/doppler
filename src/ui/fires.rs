@@ -92,9 +92,9 @@ fn beside(s: &State, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
     let places = [[x - w / 2.0, y + CLEAR], [x - w / 2.0, y - CLEAR - h], [x + CLEAR, y - h / 2.0], [x - CLEAR - w, y - h / 2.0]];
     let places = places.map(|[left, top]| [left.clamp(0.0, furthest).round(), top.clamp(highest, lowest).round()]);
     let clear = |[left, top]: &[f32; 2]| !overlap([*left, *top, left + w, top + h], [x - MARK, y - MARK, x + MARK, y + MARK]);
-    // With no room clear of the mark, it shows best at the card's edge.
+    // On a phone there may be no room clear of the mark, which then shows best at the card's edge.
     let aside = |[left, top]: [f32; 2]| ((left + w / 2.0 - x) / w).abs().max(((top + h / 2.0 - y) / h).abs());
-    places.into_iter().find(clear).or_else(|| places.into_iter().max_by(|a, b| aside(*a).total_cmp(&aside(*b)))).unwrap_or(places[0])
+    places.into_iter().find(clear).or_else(|| places.into_iter().filter(|_| phone::is_on()).max_by(|a, b| aside(*a).total_cmp(&aside(*b)))).unwrap_or(places[0])
 }
 
 /// The card's lines, and whether each stands out.

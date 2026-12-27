@@ -15,7 +15,7 @@ class DopplerActivity : RuneActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         if (requestCode == Where.REQUEST) {
-            Where.decided()
+            Where.decided(answered = grantResults.isNotEmpty())
         } else {
             super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         }

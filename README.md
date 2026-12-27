@@ -26,7 +26,7 @@ tools/windows-zip.sh
 That holds a folder to unzip anywhere, with `Doppler.exe` to double-click. It isn't signed, so Windows warns the first
 time: *More info*, then *Run anyway*.
 
-Build `target/android/doppler.apk` for Android 8 and newer, on a Mac:
+Build `target/android/doppler.apk` for Android 11 and newer, on a Mac:
 
 ```sh
 rustup target add aarch64-linux-android
@@ -73,7 +73,7 @@ On an Android phone everything is a tap:
 - Tornado, severe thunderstorm and flash flood warnings are named and counted in their own colours under the top buttons. One at a
   place of yours is there in words. Tap for the list, where your places come first and the urgent ones elsewhere are counted above them.
 - On mobile data, clouds show only their newest picture until you press play, and Doppler first says about how much the past hour takes.
-- Alerts come only while Doppler is on your screen: Android stops apps that aren't. Don't count on it to wake you.
+- Alerts come only while Doppler is on your screen: off it, Doppler rests and Android may stop it. Don't count on it to wake you.
 
 On a computer keys do the same things, and on a Mac the menu bar lists them. On Windows, hold Ctrl where this says ⌘:
 

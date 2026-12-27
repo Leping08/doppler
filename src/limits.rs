@@ -20,6 +20,8 @@ pub struct Limits {
     pub squares_in_hour: usize,
     /// On a network that's paid for by use, the clouds' past hour waits until someone presses play, having seen its size.
     pub saves_mobile_data: bool,
+    /// Alerts stop once this is off the screen, so its warnings rest there with everything else. A computer's never do.
+    pub rests_warnings: bool,
 }
 
 /// No hour of clouds downloads much more than 150 MB.
@@ -33,6 +35,7 @@ const COMPUTER: Limits = Limits {
     squares_of_disk_in_loop: 1_000,
     squares_in_hour: 2_200,
     saves_mobile_data: false,
+    rests_warnings: false,
 };
 
 /// And none here much more than 50 MB.
@@ -46,6 +49,7 @@ const PHONE: Limits = Limits {
     squares_of_disk_in_loop: 150,
     squares_in_hour: 700,
     saves_mobile_data: true,
+    rests_warnings: true,
 };
 
 /// What this machine has.

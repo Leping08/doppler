@@ -49,10 +49,12 @@ fn tab(s: &State, view: usize) -> El {
 
 /// What the view shows and its colours.
 fn second(s: &State, width: f32) -> El {
-    let shows = (s.rainfall.shown.is_none()).then(|| parts::shows(s));
-    // About how wide the button is, which leaves the rest for the colours.
-    let taken = if shows.is_some() { (parts::shown_name(s).len() as f32 * 8.4 * glass_now().words.min(1.25) + 44.0).max(84.0) + 16.0 } else { 16.0 };
-    let key = parts::key_across(s, width - taken - 12.0);
+    const LEAST_KEY: f32 = 100.0;
+    let shows = s.rainfall.shown.is_none();
+    // About how wide the button is, which leaves the rest for the colours. The longest names are cut short for them.
+    let named = if shows { (parts::shown_name(s).len() as f32 * 8.4 * glass_now().words.min(1.25) + 44.0).clamp(84.0, (width - LEAST_KEY - 28.0).max(84.0)) } else { 0.0 };
+    let shows = shows.then(|| parts::shows(s).max_w(named.max(width * 0.4)));
+    let key = Some(width - named - 28.0).filter(|room| *room >= LEAST_KEY).and_then(|room| parts::key_across(s, room));
     row().w(width).min_h(TOUCH).items_center().justify_between().children(shows).children(key.map(|key| el().pr(12.0).pl(if s.rainfall.shown.is_some() { 12.0 } else { 0.0 }).child(key)))
 }
 
@@ -97,7 +99,12 @@ fn sideways(s: &State) -> Vec<El> {
     let line = if room > 560.0 { room * 0.52 } else { room - 12.0 };
     let second = (room > 560.0).then(|| second(s, room - line - 20.0));
     let bar = row().w(room).h(TOUCH + 12.0).px(6.0).gap(8.0).items_center().child(parts::timeline(s, line)).children(second);
-    vec![solid(rail), top, solid(glass(t, bar)).key("bar").absolute(left, h - TOUCH - 12.0 - pads[2])]
+    // One at a saved place has the line, and what else there is to say goes under it.
+    let at_a_place = sheet.is_none() && warned::is_at_a_place(s);
+    let more = at_a_place.then(|| warned::button(s, rest)).flatten();
+    let more = more.map(|more| row().key("more-warnings").absolute(left, pads[0] + EDGE + SIDE + 4.0).w(room - buttons).justify_end().child(more));
+    let bar = solid(glass(t, bar)).key("bar").absolute(left, h - TOUCH - 12.0 - pads[2]);
+    [Some(solid(rail)), Some(top), more, Some(bar)].into_iter().flatten().collect()
 }
 
 pub fn controls(s: &State) -> Vec<El> {

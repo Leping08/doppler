@@ -62,7 +62,7 @@ this folder. Never make another, copy it in here or print its password: phones r
 - A lost connection must never read as "no warnings".
 - What differs between systems is in `src/platform/`, under the same names for each. Only `memory.rs` and `menu/keys.rs`, which
   are the Mac's own, ask which system it is elsewhere.
-- How much is kept and fetched is in `src/limits.rs`. A phone gets less, and on mobile data nothing large comes unasked.
+- How much is kept and fetched is in `src/limits.rs`. A phone gets less, and on mobile data the clouds' past hour waits until play is pressed.
 - Radar data stays in memory and is never written to disk.
 - Map tiles never hold up the radar or warnings, and the embedded map works without them. Keep each source's credit
   on show, cache its tiles only as long as it says, and be gentle with it: these are free, public services.

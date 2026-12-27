@@ -124,7 +124,7 @@ pub fn shows(s: &State) -> El {
         .fill(t.tint(if open { 0.16 } else { 0.08 }))
         .press(t.tint(0.1))
         .on_press(|s: &mut State| toggle(s, Open::Fields))
-        .child(text(name).font(bar_font(14.0, 600.0)).color(t.ink()))
+        .child(text(name).font(bar_font(14.0, 600.0)).color(t.ink()).shrink().min_w(0.0).truncate())
         .child(icon(UP, t.soft()))
 }
 
@@ -369,7 +369,7 @@ pub fn key_across(s: &State, width: f32) -> Option<El> {
     let every = if key.marks.len() as f32 * 23.0 * glass_now().words.min(1.25) > width { 2 } else { 1 };
     for (along, mark) in key.marks.into_iter().step_by(every) {
         // Those at the ends stay over the bar.
-        let left = (along * width - 25.0).clamp(-14.0, width - 36.0);
+        let left = (along * width - 25.0).min(width - 36.0).max(-14.0);
         scale = scale.child(row().key(format!("tick-{mark}")).absolute(left, bars_h + 1.0).w(50.0).justify_center().child(text(mark).font(bar_font(11.5, 520.0)).color(t.soft())));
     }
     if let Some(along) = key.at {
@@ -428,7 +428,10 @@ pub fn under_the_finger(s: &State) -> Vec<El> {
     let ring = el().key("finger").absolute(x - 13.0, y - 13.0).size(26.0, 26.0).radius(13.0).border(2.5, Color::srgb(0xffffff)).outline(1.5, 0.0, Color::srgb(0x10131a)).inert();
     let words = col().role("status").px(14.0).py(8.0).items_center().child(text(value).font(font(17.0, 650.0)).color(t.ink())).child(text(place).font(font(13.0, 480.0)).color(t.soft()));
     let left = (x - W / 2.0).clamp(EDGE, (s.window[0] - W - EDGE).max(EDGE));
-    let card = row().key("finger-card").absolute(left, y - 84.0).w(W).justify_center().inert().child(glass(t, words));
+    // Right under the buttons at the top there's only room below the finger.
+    let above = y - 84.0;
+    let top = if above > top_h(s) { above } else { y + 34.0 };
+    let card = row().key("finger-card").absolute(left, top).w(W).justify_center().inert().child(glass(t, words));
     vec![ring.frame_motion(Anim::INSTANT), card.frame_motion(Anim::INSTANT)]
 }
 
@@ -473,12 +476,12 @@ pub fn notes(s: &State) -> El {
         notes.insert(0, note(s.theme, format!("{words}, in {unit}"), color == s.theme.amber()));
     }
     let [left, up] = notes_from(s);
-    col().key("layer-notes").absolute(left, 0.0).w((s.window[0] - left - EDGE).min(344.0)).h((s.window[1] - up).max(0.0)).justify_end().items_start().gap(6.0).inert().children(notes)
+    col().key("layer-notes").absolute(left, 0.0).w((s.window[0] - left - EDGE).min(note_w())).h((s.window[1] - up).max(0.0)).justify_end().items_start().gap(6.0).inert().children(notes)
 }
 
 fn note(t: Theme, words: String, trouble: bool) -> El {
-    let words = text(words).font(bar_font(12.5, 500.0)).color(if trouble { t.amber() } else { t.ink() }).wrap();
-    glass(t, row().role("status").px(12.0).py(6.0).child(words)).radius(13.0).inert()
+    let words = text(words).font(bar_font(12.5, 500.0)).color(if trouble { t.amber() } else { t.ink() }).shrink().min_w(0.0).wrap();
+    glass(t, row().role("status").px(12.0).py(6.0).max_w(note_w()).child(words)).radius(13.0).inert()
 }
 
 #[cfg(test)]

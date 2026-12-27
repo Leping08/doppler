@@ -54,7 +54,7 @@ pub fn hear_drawing(_: Option<RenderTier>) {}
 /// Says how the watch over the saved places goes. With the app closed there's no watch.
 pub fn show_watch(_: &'static str) {}
 
-/// Android stops an app that isn't on the screen, whatever it asks for. The places' sheet says so.
+/// Doppler rests when it isn't on the screen, and Android may stop it. The places' sheet says that no alerts come then.
 pub fn stay_prompt() {}
 
 /// Writes a line in the phone's own log.

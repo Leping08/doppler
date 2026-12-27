@@ -95,6 +95,11 @@ pub fn room() -> f32 {
     glass_now().w - 2.0 * MARGIN
 }
 
+/// How wide a layer's note can be before its words take another line.
+pub fn note_w() -> f32 {
+    room().min(344.0)
+}
+
 // ---- the whole screen
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -256,6 +261,46 @@ mod tests {
         s.pointer = Some([200.0, 300.0]);
         assert!(back(&mut s) && s.pointer.is_none());
         assert!(!back(&mut s), "the phone goes home");
+    }
+
+    /// The words as large as the phone is set to have them.
+    fn with_words(s: &State, words: f32) {
+        GLASS.set(Glass { words, w: s.window[0], ..glass_now() });
+    }
+
+    #[test]
+    fn no_name_is_too_long_for_a_small_phone_with_large_words() {
+        let _phone = OnAPhone::new();
+        let mut s = State::new();
+        for [w, h] in [[320.0, 640.0], [360.0, 780.0], [411.0, 918.0], [640.0, 320.0], [780.0, 360.0], [918.0, 411.0]] {
+            s.on_resize([0.0, 0.0, w, h]);
+            for words in [0.85, 1.0, 1.3, 1.5, 2.0] {
+                with_words(&s, words);
+                for product in crate::palette::Product::ALL {
+                    s.product = product;
+                    assert!(!tabs::controls(&s).is_empty(), "{product:?} at {w} with words {words} times as large");
+                }
+            }
+        }
+        with_words(&s, 1.0);
+    }
+
+    #[test]
+    fn with_a_warning_at_a_saved_place_the_rest_is_still_told_sideways() {
+        let _phone = OnAPhone::new();
+        let mut s = State::new();
+        s.warnings.stage(crate::alerts::examples());
+        let at = s.warnings.list.iter().find(|w| w.kind == Kind::Tornado).and_then(Warning::center).unwrap();
+        s.places = vec![Place::new("School", at)];
+        s.on_resize([0.0, 0.0, 918.0, 411.0]);
+        // The tabs, what's at the top, what's at the bottom, and what goes under the warning.
+        assert!(warned::is_at_a_place(&s));
+        assert_eq!(tabs::controls(&s).len(), 4);
+        let one = s.warnings.list.iter().filter(|w| w.kind == Kind::Tornado).cloned().collect();
+        s.warnings.stage(one);
+        assert_eq!(tabs::controls(&s).len(), 3, "there's nothing more to say");
+        s.warnings.storms.link = Link::Offline;
+        assert_eq!(tabs::controls(&s).len(), 4, "but there is when it can't be trusted");
     }
 
     #[test]

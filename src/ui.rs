@@ -236,7 +236,7 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     let line = |key: &'static str, (words, doubtful): (String, bool)| {
         let line = text(words).font(sized(SMALL)).color(if doubtful { t.amber() } else { t.soft() });
         let place = row().key(key).role("status").px(11.0).items_center();
-        let place = if phone::is_on() { place.min_h(NOTE_H - 6.0).py(4.0).child(line.wrap()) } else { place.h(NOTE_H - 6.0).child(line) };
+        let place = if phone::is_on() { place.min_h(NOTE_H - 6.0).py(4.0).max_w(phone::note_w()).child(line.shrink().min_w(0.0).wrap()) } else { place.h(NOTE_H - 6.0).child(line) };
         (glass(t, place).radius(13.0).inert(), NOTE_H)
     };
     // By themselves the clouds have the bar for this.

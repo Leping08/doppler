@@ -15,7 +15,7 @@ use crate::mosaic::Show;
 use crate::net::Client;
 use crate::palette::Moment;
 use crate::sweep::{Format, Scan, Sweep};
-use crate::{Link, State, alerts, platform, rainfall};
+use crate::{Link, State, alerts, limits, platform, rainfall};
 
 /// The longest wait between tries: someone may be watching for a tornado.
 const SLOWEST_RETRY: Duration = Duration::from_secs(30);
@@ -269,10 +269,12 @@ impl State {
             }
             self.sounding_again();
         }
-        self.warnings.ask_again();
+        if !(self.machine.resting && limits::HERE.rests_warnings) {
+            self.warnings.ask_again();
+        }
     }
 
-    /// Rests the radar feeds, never the warnings, while the window has been out of sight for a while.
+    /// Rests the radar feeds while the window has been out of sight for a while, and on a phone the warnings too.
     fn rest(&mut self, visible: bool, now_ms: i64) {
         if visible {
             self.machine.hidden_ms = None;
@@ -285,6 +287,9 @@ impl State {
                 self.tend_fires();
                 self.tend_hurricanes();
                 self.ask_rainfall();
+                if limits::HERE.rests_warnings {
+                    self.warnings.ask_again();
+                }
             }
         } else if now_ms - *self.machine.hidden_ms.get_or_insert(now_ms) > REST_AFTER_MS && !self.machine.resting {
             self.machine.resting = true;
@@ -292,6 +297,9 @@ impl State {
             // So that the window doesn't come back claiming to be live.
             (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
             self.tell_radar(Want::Nothing);
+            if limits::HERE.rests_warnings {
+                self.warnings.rest();
+            }
             self.rainfall.tell(rainfall::Ask::Rest);
             if self.mosaics.wanted {
                 self.tell_national(Show::Paused);
@@ -468,9 +476,21 @@ mod tests {
         assert!(!s.machine.resting, "being seen starts the count again");
         s.rest(false, 12 * 60_000);
         assert!(s.machine.resting && s.radar.link == Link::Connecting);
-        assert!(s.warnings.link() == Link::Live, "warnings never rest");
+        assert!(s.warnings.link() == Link::Live, "a computer's warnings never rest");
         s.rest(true, 12 * 60_000);
         assert!(!s.machine.resting);
+    }
+
+    #[test]
+    fn warnings_that_rest_ask_for_nothing_and_never_seem_up_to_date() {
+        let mut s = State::new();
+        s.set_links(Link::Live);
+        let (feed, told) = std::sync::mpsc::channel();
+        s.warnings.storms.feed = Some(feed);
+        s.warnings.rest();
+        assert_eq!((told.try_recv(), s.warnings.link()), (Ok(alerts::Ask::Rest), Link::Connecting));
+        s.warnings.ask_again();
+        assert_eq!(told.try_recv(), Ok(alerts::Ask::Now));
     }
 
     #[test]

@@ -9,7 +9,6 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -69,16 +68,16 @@ object Where {
         if (isAllowed(activity)) find(activity) else activity.requestPermissions(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION), REQUEST)
     }
 
-    /** The person has answered Android's question. */
-    fun decided() {
+    /** The person has answered Android's question, or put it away without an answer. */
+    fun decided(answered: Boolean) {
         val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
-        if (isAllowed(activity)) find(activity) else heard(NOT_ALLOWED, 0.0, 0.0)
+        if (isAllowed(activity)) find(activity) else heard(if (answered) NOT_ALLOWED else NOT_FOUND, 0.0, 0.0)
     }
 
     private fun find(activity: Activity) {
         val service = activity.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val sources = sources(activity, service)
-        if (sources.isEmpty()) return heard(TURNED_OFF, 0.0, 0.0)
+        if (sources.isEmpty()) return heard(if (service.isLocationEnabled) NOT_FOUND else TURNED_OFF, 0.0, 0.0)
         try {
             val last = sources.mapNotNull(service::getLastKnownLocation).maxByOrNull { it.elapsedRealtimeNanos }
             if (last != null && ageMs(last) < RECENT_MS) return heard(FOUND, last.latitude, last.longitude)
@@ -109,16 +108,7 @@ object Where {
             service.removeUpdates(listener)
             if (found == null) heard(NOT_FOUND, 0.0, 0.0) else heard(FOUND, found.latitude, found.longitude)
         }
-        listener = object : LocationListener {
-            override fun onLocationChanged(location: Location) = finish(location)
-
-            // Android 10 and older crash without these.
-            override fun onProviderEnabled(provider: String) = Unit
-            override fun onProviderDisabled(provider: String) = Unit
-
-            @Deprecated("Android 10 and older still call it")
-            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-        }
+        listener = LocationListener(::finish)
         sources.forEach { service.requestLocationUpdates(it, 0L, 0f, listener, Looper.getMainLooper()) }
         main.postDelayed({ finish(null) }, PATIENCE_MS)
     }

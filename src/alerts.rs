@@ -178,9 +178,17 @@ pub fn whole(key: &str) -> &str {
     end.map_or(key, |(at, _)| &key[..at])
 }
 
+/// What a feed is told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    Now,
+    /// No one could be told of a warning: ask the service nothing until the next `Now`.
+    Rest,
+}
+
 /// Polls for warnings, publishing each new list with when it was asked for, in Unix milliseconds;
-/// `None` when the service can't be reached. Send to have it poll at once. Nothing pauses it.
-pub fn start(source: Source, publish: impl Fn(i64, Option<List>) + Send + 'static) -> Sender<()> {
+/// `None` when the service can't be reached. Only [`Ask::Rest`] pauses it.
+pub fn start(source: Source, publish: impl Fn(i64, Option<List>) + Send + 'static) -> Sender<Ask> {
     let (tx, asks) = mpsc::channel();
     // Held by the thread too, so that it polls on whatever becomes of the other end.
     let held = tx.clone();
@@ -201,8 +209,11 @@ pub fn start(source: Source, publish: impl Fn(i64, Option<List>) + Send + 'stati
             if source == Source::Others && heard && names.learn(&connection.client, Instant::now()) {
                 continue;
             }
-            if connection.wait(&asks, pause) != Woke::Due {
-                asks.try_iter().for_each(drop);
+            let mut woke = connection.wait(&asks, pause);
+            while matches!(&woke, Woke::Asked(all) if all.last() == Some(&Ask::Rest)) {
+                woke = connection.wait(&asks, None);
+            }
+            if woke != Woke::Due {
                 connection.reconnect();
             }
         }
@@ -392,7 +403,7 @@ pub struct Heard {
     /// When the last list was asked for, in Unix milliseconds.
     pub at_ms: Option<i64>,
     /// Has the feed ask again.
-    pub feed: Option<Sender<()>>,
+    pub feed: Option<Sender<Ask>>,
 }
 
 /// The alerts as they were last heard, and how far they can be trusted.
@@ -485,7 +496,17 @@ impl Warnings {
 
     pub fn ask_again(&self) {
         for feed in [&self.storms.feed, &self.others.feed].into_iter().flatten() {
-            feed.send(()).ok();
+            feed.send(Ask::Now).ok();
+        }
+    }
+
+    /// Has nothing asked for until [`Self::ask_again`], and claims no longer to know.
+    pub fn rest(&mut self) {
+        for heard in [&mut self.storms, &mut self.others] {
+            heard.link = Link::Connecting;
+            if let Some(feed) = &heard.feed {
+                feed.send(Ask::Rest).ok();
+            }
         }
     }
 
