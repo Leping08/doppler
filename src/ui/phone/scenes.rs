@@ -146,6 +146,46 @@ pub const SCENES: &[Scene] = &[
         clouded(s);
         s.open = Some(Open::Fields);
     }),
+    ("phone-week-from", |s| {
+        on_the_phone(s);
+        week::scenes::way_in(s);
+    }),
+    ("phone-week", |s| {
+        on_the_phone(s);
+        week::scenes::week(s);
+    }),
+    ("phone-week-day", |s| {
+        on_the_phone(s);
+        week::scenes::day(s);
+    }),
+    ("phone-week-evening", |s| {
+        on_the_phone(s);
+        week::scenes::evening(s);
+    }),
+    ("phone-week-old", |s| {
+        on_the_phone(s);
+        week::scenes::old(s);
+    }),
+    ("phone-week-cut-off", |s| {
+        on_the_phone(s);
+        week::scenes::cut_off(s);
+    }),
+    ("phone-week-never-came", |s| {
+        on_the_phone(s);
+        week::scenes::never_came(s);
+    }),
+    ("phone-week-abroad", |s| {
+        on_the_phone(s);
+        week::scenes::abroad(s);
+    }),
+    ("phone-week-at-sea", |s| {
+        on_the_phone(s);
+        week::scenes::at_sea(s);
+    }),
+    ("phone-week-lost", |s| {
+        on_the_phone(s);
+        week::scenes::lost(s);
+    }),
     ("phone-more", |s| {
         clouded(s);
         s.open = Some(Open::Map);

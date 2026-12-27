@@ -26,6 +26,7 @@ mod streets;
 mod sun;
 mod top_bar;
 mod warnings;
+mod week;
 
 pub use cells::cell_at;
 #[cfg(test)]
@@ -188,6 +189,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.is_open(Open::Places) {
         root = root.child(places::panel(s));
     }
+    if s.is_open(Open::Week) {
+        root = root.child(week::panel(s));
+    }
     if let Some(card) = forecast::credit_card(s) {
         root = root.child(card);
     }
@@ -269,9 +273,9 @@ fn beside_list(s: &State) -> f32 {
     s.window[0] - MARGIN - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
 }
 
-/// The right edge of what goes beside the warnings list, the saved places and a sounding.
+/// The right edge of what goes beside the warnings list, the saved places or a week, and a sounding.
 fn beside_panels(s: &State) -> f32 {
-    let right = beside_list(s) - if s.is_open(Open::Places) { PANEL_W + BESIDE } else { 0.0 };
+    let right = beside_list(s) - if s.has_side_panel() { PANEL_W + BESIDE } else { 0.0 };
     sounding::left(s).map_or(right, |left| right.min(left - BESIDE))
 }
 
@@ -304,7 +308,7 @@ fn layer_notes(s: &State) -> El {
 fn map(s: &State, side: Side) -> El {
     let over_mark = s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some() || fire_at(s, at).is_some() || hurricane_at(s, at).is_some());
     let cursor = match (s.measuring_cursor(), s.hovered_site) {
-        _ if s.is_picking() || s.soundings.on.is_some() => Cursor::Crosshair,
+        _ if s.is_picking() || s.is_picking_week() || s.soundings.on.is_some() => Cursor::Crosshair,
         (Some(cursor), _) => cursor,
         (None, None) if over_mark => Cursor::Pointer,
         (None, Some(_)) => Cursor::Pointer,
@@ -899,17 +903,21 @@ mod tests {
     #[test]
     fn nothing_that_opens_covers_the_warnings() {
         let sizes = [[920.0, 560.0], [1280.0, 820.0]];
-        let opens = [Open::Layers, Open::Tools, Open::GoTo, Open::Map, Open::Places, Open::Pace, Open::Fields, Open::Models];
+        let opens = [Open::Layers, Open::Tools, Open::GoTo, Open::Map, Open::Places, Open::Week, Open::Pace, Open::Fields, Open::Models];
         for (size, open) in sizes.into_iter().flat_map(|size| opens.map(|open| (size, open))) {
             let (_, found) = placed(size, move |s| {
                 scenes::watches(s);
                 if matches!(open, Open::Fields | Open::Models) {
                     s.show_forecast();
                 }
+                if open == Open::Week {
+                    crate::week::example::show_day(s, 3);
+                }
                 s.open = Some(open);
             });
             let key = match open {
                 Open::Places => "places-panel",
+                Open::Week => "week-panel",
                 Open::Pace => "pace-card",
                 Open::Fields => "fields-card",
                 Open::Models => "models-card",

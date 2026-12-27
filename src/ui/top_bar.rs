@@ -104,7 +104,9 @@ fn site_button(s: &State) -> El {
         .child(dot(7.0, color))
         .child(text(name).font(TITLE).color(t.ink()).shrink().min_w(48.0).truncate());
     if !narrow {
-        button = button.child(text(detail).font(SMALL).color(t.soft())).child(el().w(1.0).h(13.0).fill(t.tint(0.12)));
+        // When the last scan was matters more than the radar's code, and there may not be room for both.
+        let code = (s.shown_link() == Link::Live || last.is_empty()).then(|| text(detail).font(SMALL).color(t.soft()));
+        button = button.children(code).child(el().w(1.0).h(13.0).fill(t.tint(0.12)));
     }
     if !narrow || s.shown_link() != Link::Live || !s.is_live() {
         button = button.child(text(status).font(SMALL).color(t.soft()).shrink().min_w(56.0).truncate());

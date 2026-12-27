@@ -10,6 +10,8 @@ pub enum Open {
     Map,
     /// The saved places' panel, which *Go to* leads on to.
     Places,
+    /// The next seven days somewhere.
+    Week,
     /// How fast a timeline plays, and what happens at its end.
     Pace,
     /// How much the clouds' past hour takes of someone's mobile data, before it plays.
@@ -23,7 +25,7 @@ pub enum Open {
 impl Open {
     /// It stays while the user works with the map, rather than closing with a click there.
     fn stays(self) -> bool {
-        self == Open::Places
+        matches!(self, Open::Places | Open::Week)
     }
 }
 
@@ -36,6 +38,11 @@ impl State {
         let was = self.is_open(what);
         (self.picker, self.editing, self.forecast.credit_open) = (None, None, false);
         self.open = (!was).then_some(what);
+    }
+
+    /// Whether the saved places or a week have the right side of a computer's window.
+    pub fn has_side_panel(&self) -> bool {
+        self.is_open(Open::Places) || self.is_open(Open::Week)
     }
 
     /// Closes a menu or a card of choices, and says whether there was one.

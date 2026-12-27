@@ -64,6 +64,7 @@ mod tiles;
 mod track;
 mod ui;
 mod units;
+mod week;
 mod zones;
 
 use std::cell::Cell;
@@ -179,6 +180,8 @@ pub struct State {
     pub forecast: forecast::view::Forecast,
     /// The air above a spot, as a forecast has it.
     pub soundings: sounding::Soundings,
+    /// The next seven days somewhere.
+    pub week: week::Week,
     /// What reads the radar, while either of those hides it.
     aside: aside::Aside,
     pub sun: sun::Layer,
@@ -281,6 +284,7 @@ impl State {
             rainfall: Default::default(),
             forecast: forecast::view::Forecast::kept(&prefs.forecast),
             soundings: Default::default(),
+            week: Default::default(),
             aside: Default::default(),
             sun: Default::default(),
             tiles: Default::default(),
@@ -334,6 +338,8 @@ impl State {
     pub fn notice(&self) -> Option<&'static str> {
         let empty = self.measure.as_ref().is_some_and(|m| m.from.is_none());
         let picking = self.is_picking().then(|| ui::press("Click the map where the place is", "Tap the map where the place is"));
+        // On a computer the week's panel says it.
+        let picking = picking.or((ui::on_a_phone() && self.is_picking_week()).then_some("Tap the map where you want the next 7 days"));
         let unset = !self.national && self.rotation.as_ref().is_some_and(|r| r.at.is_none());
         let hint = empty.then(|| ui::press("Click two points to measure between them", "Tap two points to measure between them"));
         let hint = hint.or(self.sectioning().and_then(|s| match (s.line.from, s.line.to) {
@@ -366,6 +372,9 @@ impl State {
     pub fn end_tools(&mut self) {
         (self.picker, self.editing, self.measure, self.rotation, self.section) = (None, None, None, None, None);
         self.close_sounding();
+        if self.is_picking_week() {
+            self.close_week();
+        }
         self.aside.forget_tools();
     }
 
@@ -378,11 +387,17 @@ impl State {
         if self.close_menu() {
             return;
         }
+        // A phone's sheet leaves too little of the map to do anything else there.
+        if ui::on_a_phone() && self.is_open(Open::Week) && !self.is_picking_week() {
+            return self.close_week();
+        }
         let ground = self.camera.unproject(at, self.size);
         let snapped = self.snap(at);
         if self.is_picking() {
             // Never a radar's dot: a place saved miles off would be watched in the wrong spot.
             self.name_place(self.location.at.filter(|&p| self.away(p, at) < 10.0).unwrap_or(ground));
+        } else if self.is_picking_week() {
+            self.open_week_at(ground);
         } else if self.metering().is_some() {
             self.rotation = Some(Meter::at(ground));
         } else if self.soundings.on.is_some() {
@@ -470,6 +485,7 @@ impl State {
             self.find_zones();
             self.find_sun_zone();
             self.keep_prefs();
+            self.tend_week();
         }
         let moving = self.moving.step(&mut self.camera, self.size, now, dt);
         let was_national = self.national;
@@ -532,7 +548,7 @@ impl State {
             Key::Escape if self.measure.is_some() => self.measure = None,
             Key::Escape if self.soundings.on.is_some() => self.close_sounding(),
             Key::Escape if self.editing.is_some() => self.editing = None,
-            Key::Escape if self.is_open(Open::Places) => self.open = None,
+            Key::Escape if self.is_open(Open::Places) || self.is_open(Open::Week) => self.open = None,
             Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
             Key::Escape if self.selected_fire().is_some() => self.fires.selected = None,
             Key::Escape if self.selected_hurricane().is_some() => self.hurricanes.selected = None,
@@ -580,6 +596,7 @@ fn start_feeds(app: AppHandle<State>) {
     rainfall::start(&app);
     forecast::feed::start(&app);
     sounding::start(&app);
+    week::start(&app);
     tiles::start(&app);
     let located = app.clone();
     let permitted = app.clone();
@@ -641,6 +658,7 @@ fn main() {
                     && s.rainfall.settled()
                     && s.forecast_settled()
                     && s.sounding_settled()
+                    && s.week_settled()
                     && s.tiles_settled()
         });
     // Edit and Window. `menu` adds the rest.

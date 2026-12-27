@@ -13,6 +13,7 @@ use rune::{App, RenderTier};
 
 use crate::State;
 use crate::geo::Point;
+use crate::location::UNASKED;
 
 /// What the user would call the machine.
 pub const MACHINE: &str = "Mac";
@@ -147,5 +148,13 @@ impl Locator {
     /// Asks once, after asking permission the first time.
     pub fn request(&self) {
         self.delegate.ask(&self.manager);
+    }
+
+    /// Asks once, and never the user.
+    pub fn request_if_allowed(&self) {
+        match unsafe { self.manager.authorizationStatus() } {
+            CLAuthorizationStatus::NotDetermined => (self.delegate.ivars())(Err(UNASKED)),
+            _ => self.request(),
+        }
     }
 }

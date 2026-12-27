@@ -5,7 +5,7 @@ use super::*;
 
 /// Whether one of the tools has the map's taps.
 pub fn uses_tool(s: &State) -> bool {
-    s.measure.is_some() || s.metering().is_some() || s.sectioning().is_some() || s.soundings.on.is_some() || s.is_picking()
+    s.measure.is_some() || s.metering().is_some() || s.sectioning().is_some() || s.soundings.on.is_some() || s.is_picking() || s.is_picking_week()
 }
 
 /// The slice, once its line has both ends, unless a finger is still drawing it.
@@ -40,7 +40,7 @@ pub fn open(s: &State) -> Option<El> {
 }
 
 /// How wide what's in a sheet is.
-fn inner(s: &State) -> f32 {
+pub fn inner(s: &State) -> f32 {
     if is_sideways(s) { sheets::SIDE_W } else { s.window[0] }.min(560.0) - 28.0
 }
 
@@ -96,12 +96,13 @@ pub fn asks(s: &State) -> Option<El> {
     }
     let name = match () {
         _ if s.is_picking() => "Add a place",
+        _ if s.is_picking_week() => "Next 7 days",
         _ if s.metering().is_some() => "Rotation",
         _ if s.measure.is_some() => "Measuring",
         _ if s.sectioning().is_some() => "Cross-section",
         _ => "Sounding",
     };
-    let done = touch("done", "Put the tool away").px(16.0).radius(TOUCH / 2.0).fill(t.tint(0.1)).press(t.tint(0.1)).on_press(put_away).child(text(if s.is_picking() { "Cancel" } else { "Done" }).font(bar_font(14.5, 620.0)).color(t.ink()));
+    let done = touch("done", "Put the tool away").px(16.0).radius(TOUCH / 2.0).fill(t.tint(0.1)).press(t.tint(0.1)).on_press(put_away).child(text(if s.is_picking() || s.is_picking_week() { "Cancel" } else { "Done" }).font(bar_font(14.5, 620.0)).color(t.ink()));
     let words = text(notice.unwrap_or(name)).font(bar_font(14.5, 520.0)).color(t.ink()).wrap().shrink().min_w(0.0);
     let bar = row().role("status").pl(16.0).gap(12.0).min_h(TOUCH).max_w((s.window[0] - 2.0 * EDGE).min(440.0)).items_center().child(words).child(done);
     let left = if is_sideways(s) { tabs::RAIL_W + glass_now().pads[3] } else { 0.0 };
@@ -112,6 +113,7 @@ pub fn asks(s: &State) -> Option<El> {
 fn put_away(s: &mut State) {
     let picking = s.is_picking();
     let open = s.open;
+    s.close_week();
     s.end_tools();
     s.pointer = None;
     // Back to the places, where the picking began.

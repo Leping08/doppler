@@ -1,4 +1,4 @@
-//! Doppler on a phone: the same map with controls for fingers. The views are tabs along the bottom under the timeline, three
+//! Doppler on a phone: the same map with controls for fingers. The views are tabs along the bottom under the timeline, four
 //! buttons at the side open the rest, and what they open rises from the bottom.
 //!
 //! Only phones have it. `DOPPLER_PHONE=1` puts it in a picture made without a window, with the phone's own clock, camera and
@@ -76,7 +76,7 @@ fn is_sideways(s: &State) -> bool {
 
 // ---- words
 
-fn font(size: f32, weight: f32) -> TextStyle {
+pub fn font(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size * glass_now().words, weight).features("\"tnum\"")
 }
 
@@ -88,6 +88,11 @@ fn bar_font(size: f32, weight: f32) -> TextStyle {
 /// How much larger than on a computer the small print is that both share. A phone is read from further off for its size.
 pub fn grown() -> f32 {
     1.12 * glass_now().words.clamp(1.0, 1.3)
+}
+
+/// How much larger than usual the phone's owner has words, as far as a layout can follow.
+pub fn words() -> f32 {
+    glass_now().words.clamp(1.0, 1.25)
 }
 
 /// How wide a card can be.

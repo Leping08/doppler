@@ -36,6 +36,16 @@ const ON_A_MAC: &[Scene] = &[
         places::scene(s);
         (s.editing, s.open) = (None, Some(Open::GoTo));
     }),
+    ("week-from", week::scenes::way_in),
+    ("week", week::scenes::week),
+    ("week-day", week::scenes::day),
+    ("week-evening", week::scenes::evening),
+    ("week-old", week::scenes::old),
+    ("week-cut-off", week::scenes::cut_off),
+    ("week-never-came", week::scenes::never_came),
+    ("week-abroad", week::scenes::abroad),
+    ("week-at-sea", week::scenes::at_sea),
+    ("week-lost", week::scenes::lost),
     ("maps", |s| s.open = Some(Open::Map)),
     ("stations", stations::scene),
     ("stations-past", |s| {

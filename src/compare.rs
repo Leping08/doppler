@@ -10,7 +10,6 @@ use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::palette::{Moment, Product};
 use crate::sweep::Sweep;
-use crate::menus::Open;
 use crate::ui::{BESIDE, MARGIN, PANEL_W};
 
 /// The least room a half needs, in points. It holds a half's header.
@@ -252,7 +251,7 @@ impl State {
     /// The map's size: a half's, or the window's while it's whole. Halves make room for the panels at the right, which
     /// would hide most of one. Menus come and go too fast for that.
     pub fn map_size(&self) -> [f32; 2] {
-        if self.is_split() { half(self.window, self.list_open as usize + self.is_open(Open::Places) as usize) } else { self.window }
+        if self.is_split() { half(self.window, self.list_open as usize + self.has_side_panel() as usize) } else { self.window }
     }
 
     /// Takes up a new layout of the map, keeping the ground that was in view, and says whether there
@@ -287,6 +286,7 @@ mod tests {
     use rune::Phase;
 
     use super::*;
+    use crate::menus::Open;
     use crate::command::Command;
     use crate::geo::{self, Flight, Point};
     use crate::measuring::Measure;

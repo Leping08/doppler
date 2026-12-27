@@ -18,6 +18,8 @@ pub struct Limits {
     pub squares_of_disk_in_loop: usize,
     /// How many all of an hour's pictures may take. A view that would take more gets fewer pictures.
     pub squares_in_hour: usize,
+    /// How many places' next seven days are kept. They take about 100 KB each.
+    pub weeks: usize,
     /// On a network that's paid for by use, the clouds' past hour waits until someone presses play, having seen its size.
     pub saves_mobile_data: bool,
     /// Alerts stop once this is off the screen, so its warnings rest there with everything else. A computer's never do.
@@ -34,6 +36,7 @@ const COMPUTER: Limits = Limits {
     squares_in_loop: 72,
     squares_of_disk_in_loop: 1_000,
     squares_in_hour: 2_200,
+    weeks: 24,
     saves_mobile_data: false,
     rests_warnings: false,
 };
@@ -48,6 +51,7 @@ const PHONE: Limits = Limits {
     squares_in_loop: 36,
     squares_of_disk_in_loop: 150,
     squares_in_hour: 700,
+    weeks: 12,
     saves_mobile_data: true,
     rests_warnings: true,
 };

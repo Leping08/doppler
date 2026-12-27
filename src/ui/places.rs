@@ -34,12 +34,17 @@ fn layout(s: &State) -> Vec<Pin<'_>> {
             overlap(body, [0.0, 0.0, s.size[0], s.size[1]]).then_some(Pin { index, name, body, label: None })
         })
         .collect();
+    let edge = if phone::is_on() { f32::MAX } else { beside_panels(s) };
     for i in 0..pins.len() {
-        let Pin { name, body: [_, top, right, _], .. } = pins[i];
-        let label = [right, top, right + 8.0 + width(name), top + 19.0];
-        let others = pins.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, p)| [Some(p.body), p.label]).flatten();
-        if !name.is_empty() && !others.chain(covered(s)).any(|t| overlap(label, t)) {
-            pins[i].label = Some(label);
+        let Pin { name, body: [left, top, right, _], .. } = pins[i];
+        let w = 8.0 + width(name);
+        let others: Vec<_> = pins.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, p)| [Some(p.body), p.label]).flatten().chain(covered(s)).collect();
+        let is_clear = |label: &[f32; 4]| !others.iter().any(|t| overlap(*label, *t));
+        let [after, before] = [right, left - w].map(|x| [x, top, x + w, top + 19.0]);
+        // A name goes before its pin when after it there's another pin, a panel or the edge of the map.
+        let whole = [after, before].into_iter().find(|label| is_clear(label) && label[0] >= 0.0 && label[2] <= s.size[0].min(edge));
+        if !name.is_empty() {
+            pins[i].label = whole.or(Some(after).filter(is_clear));
         }
     }
     pins
@@ -77,7 +82,11 @@ pub fn pins(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
         taken.push(pin.body);
         if let Some(label) = pin.label {
             let name = text(pin.name.to_owned()).key(format!("pin-name-{i}")).font(NAME).color(t.ink()).text_stroke(2.0, t.name_halo());
-            layer = layer.child(still(name.absolute((label[0] + 3.0).round(), (label[1] + 1.0).round())));
+            // How wide it is was only a guess, so it keeps to the side its pin is on.
+            let is_before = label[2] <= pin.body[0];
+            let place = row().key(format!("pin-name-place-{i}")).w(label[2] - label[0] - 6.0);
+            let place = if is_before { place.justify_end() } else { place };
+            layer = layer.child(still(place.child(name).absolute((label[0] + 3.0).round(), (label[1] + 1.0).round())));
             taken.push(label);
         }
     }
@@ -297,7 +306,8 @@ mod tests {
     /// Places at points in the window.
     fn state(places: &[(&str, [f32; 2])]) -> State {
         let mut s = State::new();
-        s.size = [1280.0, 820.0];
+        s.window = [1280.0, 820.0];
+        s.size = s.window;
         s.camera = Camera::around(Point::from_lat_lon(39.0, -98.0), 200_000.0, s.size);
         s.places = places.iter().map(|(name, at)| Place::new(*name, s.camera.unproject(*at, s.size))).collect();
         s
@@ -314,9 +324,18 @@ mod tests {
 
     #[test]
     fn crowded_pins_keep_their_places_and_drop_names_that_would_cover_others() {
-        let s = state(&[("Home", [600.0, 400.0]), ("School", [625.0, 400.0]), ("Work", [300.0, 30.0])]);
+        let s = state(&[("Shop", [575.0, 400.0]), ("Home", [600.0, 400.0]), ("School", [625.0, 400.0]), ("Work", [300.0, 30.0])]);
         let pins = layout(&s);
-        assert_eq!(pins.iter().map(|p| p.label.is_some()).collect::<Vec<_>>(), [false, true, false], "Work's name is behind the top bar");
-        assert_eq!(place_at(&s, [625.0, 390.0]), Some(1));
+        assert_eq!(pins.iter().map(|p| p.label.is_some()).collect::<Vec<_>>(), [true, false, true, false], "Work's name is behind the top bar");
+        assert_eq!(place_at(&s, [625.0, 390.0]), Some(2));
+    }
+
+    #[test]
+    fn a_name_goes_before_its_pin_where_it_would_be_cut_off_after_it() {
+        let mut s = state(&[("Home", [600.0, 400.0]), ("Lake house", [1240.0, 400.0]), ("School", [920.0, 500.0])]);
+        let is_before = |s: &State| layout(s).iter().map(|p| p.label.unwrap()[2] <= p.body[0]).collect::<Vec<_>>();
+        assert_eq!(is_before(&s), [false, true, false]);
+        s.open = Some(Open::Places);
+        assert!(is_before(&s)[2], "the panel would cover its name");
     }
 }

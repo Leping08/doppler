@@ -529,6 +529,11 @@ impl State {
         self.close_cards();
         self.selected = Some(key.into());
         self.list_open = true;
+        // A phone shows one sheet at a time, and this is the one that's wanted.
+        if ui::on_a_phone() {
+            self.open = None;
+            self.tend_week();
+        }
         // Without a shape there's nowhere to go: its details open where the map is.
         let Some(((min, max), center)) = shape else { return };
         let radius = ((max.x - min.x).max(max.y - min.y) / center.per_metre()).max(70_000.0);

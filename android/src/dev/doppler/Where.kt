@@ -28,6 +28,7 @@ object Where {
     private const val NOT_ALLOWED = 1
     private const val TURNED_OFF = 2
     private const val NOT_FOUND = 3
+    private const val NOT_ASKED = 4
 
     /** One found this recently will do. */
     private const val RECENT_MS = 2 * 60 * 1000L
@@ -36,20 +37,24 @@ object Where {
     private val main = Handler(Looper.getMainLooper())
     private var screen = WeakReference<Activity>(null)
     private var waiting: Thread? = null
+    /** Android's question is on the screen. Asked again meanwhile, it would say at once that there's no answer. */
+    private var isAsking = false
 
     private external fun begin(alertIcon: Int)
-    private external fun waitForAsk()
+    /** Whether the person may be asked first. */
+    private external fun waitForAsk(): Boolean
     private external fun heard(answer: Int, lat: Double, lon: Double)
 
     /** Call on the main thread, once the Rust side is loaded. */
     fun open(activity: Activity) {
         screen = WeakReference(activity)
+        isAsking = false
         if (waiting != null) return
         begin(activity.resources.getIdentifier("alert", "drawable", activity.packageName))
         waiting = thread(name = "where", isDaemon = true) {
             while (true) {
-                waitForAsk()
-                main.post(::ask)
+                val mayAsk = waitForAsk()
+                main.post { ask(mayAsk) }
             }
         }
     }
@@ -62,14 +67,19 @@ object Where {
 
     private fun isAllowed(activity: Activity) = has(activity, ACCESS_COARSE_LOCATION) || has(activity, ACCESS_FINE_LOCATION)
 
-    private fun ask() {
+    private fun ask(mayAsk: Boolean) {
         val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
+        if (isAllowed(activity)) return find(activity)
+        if (!mayAsk) return heard(NOT_ASKED, 0.0, 0.0)
+        if (isAsking) return
+        isAsking = true
         // Once someone has said no twice, Android says no again without asking them.
-        if (isAllowed(activity)) find(activity) else activity.requestPermissions(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION), REQUEST)
+        activity.requestPermissions(arrayOf(ACCESS_COARSE_LOCATION, ACCESS_FINE_LOCATION), REQUEST)
     }
 
     /** The person has answered Android's question, or put it away without an answer. */
     fun decided(answered: Boolean) {
+        isAsking = false
         val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
         if (isAllowed(activity)) find(activity) else heard(if (answered) NOT_ALLOWED else NOT_FOUND, 0.0, 0.0)
     }

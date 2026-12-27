@@ -1,10 +1,22 @@
-//! Where the user is, which the system is asked only when they want to go there.
+//! Where the user is, which the system is asked only when they want to go there or see its week.
 
 use crate::geo::{self, Camera, Point};
 use crate::places::Place;
 use crate::platform::Locator;
 use crate::recovery::now_ms;
 use crate::{State, zones};
+
+/// Why it isn't known while the user has yet to say whether Doppler may look.
+pub const UNASKED: &str = "Doppler doesn\u{2019}t know where you are.";
+
+/// What the user wants their location for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Wants {
+    #[default]
+    Map,
+    /// Only to see its week, which the map needn't move for.
+    Week,
+}
 
 /// Where the user is, once they've asked to go there.
 #[derive(Default)]
@@ -18,6 +30,12 @@ pub struct Location {
     found_ms: i64,
     /// The system has been asked, and hasn't answered.
     pub asking: bool,
+    /// What it was asked for.
+    wants: Wants,
+    /// It was asked to answer only if it may without asking the user.
+    quietly: bool,
+    /// Why it couldn't be found the last time.
+    pub why: Option<&'static str>,
     pub locator: Option<Locator>,
 }
 
@@ -41,16 +59,42 @@ impl State {
         if self.location.at.is_some() {
             self.go_here();
         }
+        self.find_here(Wants::Map);
+    }
+
+    /// Asks the system where the user is. The first time, it asks them whether it may say.
+    pub fn find_here(&mut self, wants: Wants) {
+        // Someone who still waits to go there hasn't changed their mind by looking at its week.
+        if !self.location.asking || wants == Wants::Map {
+            self.location.wants = wants;
+        }
+        self.location.quietly = false;
         if let Some(locator) = &self.location.locator {
             self.location.asking = true;
             locator.request();
         }
     }
 
-    pub fn hear_location(&mut self, found: Result<Point, &'static str>) {
-        if !std::mem::take(&mut self.location.asking) {
+    /// The same for a week, only if they've already said that it may.
+    pub fn find_here_quietly(&mut self) {
+        if self.location.asking {
             return;
         }
+        if let Some(locator) = &self.location.locator {
+            (self.location.asking, self.location.wants, self.location.quietly) = (true, Wants::Week, true);
+            locator.request_if_allowed();
+        }
+    }
+
+    pub fn hear_location(&mut self, found: Result<Point, &'static str>) {
+        // The user pressed something that may ask them since, and that has yet to be answered.
+        let is_late = found == Err(UNASKED) && !self.location.quietly;
+        if is_late || !std::mem::take(&mut self.location.asking) {
+            return;
+        }
+        // The week says for itself what came of it.
+        let for_map = std::mem::take(&mut self.location.wants) == Wants::Map;
+        self.location.why = found.err();
         match found {
             Ok(here) => {
                 const MOVED_M: f64 = 1000.0;
@@ -58,11 +102,15 @@ impl State {
                 if self.location.at.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M) {
                     (self.location.at, self.location.zones, self.location.outside) = (Some(here), Vec::new(), false);
                     self.find_zones();
-                    self.go_here();
+                    if for_map {
+                        self.go_here();
+                    }
                 }
             }
-            Err(why) => self.say(why),
+            Err(why) if for_map => self.say(why),
+            Err(_) => {}
         }
+        self.hear_week_here();
     }
 
     /// Drops a location found a while before the Mac slept: a laptop may have travelled since.
@@ -70,6 +118,9 @@ impl State {
         const KEEP_MS: i64 = 3600 * 1000;
         if now_ms - self.location.found_ms > KEEP_MS {
             self.location.at = None;
+            if self.is_week_here() {
+                self.show_week_here();
+            }
         }
     }
 
@@ -89,6 +140,27 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_location_wanted_for_its_week_leaves_the_map_alone_even_once_the_week_is_closed() {
+        let mut s = State::new();
+        s.size = [1280.0, 820.0];
+        let (site, seattle) = (s.site.id, Point::from_lat_lon(47.6, -122.3));
+        let answer = |s: &mut State, wants: Wants, found| {
+            (s.location.at, s.location.asking, s.location.wants, s.notice) = (None, true, wants, None);
+            s.hear_location(found);
+        };
+        answer(&mut s, Wants::Week, Ok(seattle));
+        assert!(s.site.id == site && s.location.at == Some(seattle));
+        answer(&mut s, Wants::Week, Err("No"));
+        assert!(s.notice.is_none() && s.location.why == Some("No"));
+        answer(&mut s, Wants::Map, Ok(seattle));
+        assert_ne!(s.site.id, site);
+        answer(&mut s, Wants::Map, Err("No"));
+        assert!(s.notice.is_some());
+        answer(&mut s, Wants::Map, Err(UNASKED));
+        assert!(s.location.asking, "the user is still being asked");
+    }
 
     #[test]
     fn a_new_location_replaces_the_old_one_and_an_old_one_is_dropped_after_sleep() {

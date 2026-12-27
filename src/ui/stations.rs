@@ -137,7 +137,7 @@ pub fn plots(s: &State, taken: &mut Vec<[f32; 4]>) -> (El, Option<El>) {
 
 /// The pointer, unless it's busy with something else on the map.
 fn pointer(s: &State) -> Option<[f32; 2]> {
-    let busy = s.measuring_cursor().is_some() || s.is_picking() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
+    let busy = s.measuring_cursor().is_some() || s.is_picking() || s.is_picking_week() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
     s.pointer.filter(|&at| !busy && place_at(s, at).is_none())
 }
 

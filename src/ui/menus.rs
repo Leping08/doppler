@@ -5,6 +5,8 @@ use super::*;
 use crate::theme::Appearance;
 
 const BUTTONS: [(Open, &str, f32); 4] = [(Open::Layers, "Layers", 98.0), (Open::Tools, "Tools", 68.0), (Open::GoTo, "Go to", 70.0), (Open::Map, "Map", 62.0)];
+/// The button for the next seven days, after those.
+const WEEK_W: f32 = 88.0;
 const TICK_W: f32 = 14.0;
 /// White is legible on it, on every map.
 pub const BADGE: u32 = 0x1f66e0;
@@ -21,7 +23,7 @@ fn button_w(s: &State, width: f32) -> f32 {
 pub fn buttons(s: &State) -> El {
     let t = s.theme;
     let group = BUTTONS.into_iter().fold(row().key("menus"), |group, (menu, name, width)| {
-        let open = s.is_open(menu) || menu == Open::GoTo && s.is_open(Open::Places);
+        let open = s.is_open(menu) || menu == Open::GoTo && (s.is_open(Open::Places) || s.is_open(Open::Week) && !has_week(s));
         let count = if menu == Open::Layers { layers::how_many_on(s) } else { 0 };
         let badge = (count > 0).then(|| {
             let number = text(count.to_string()).font(TICK).color(Color::srgb(0xffffff));
@@ -48,7 +50,18 @@ pub fn buttons(s: &State) -> El {
                 .children((!is_tight(s)).then(|| chevron(t))),
         )
     });
-    glass(t, group).radius(17.0).on_layout(|s: &mut State, [x, ..]| s.menus_at = x)
+    glass(t, group.children(has_week(s).then(|| week_opener(s)))).radius(17.0).on_layout(|s: &mut State, [x, ..]| s.menus_at = x)
+}
+
+/// Whether there's room for its button. *Go to* has the week too.
+fn has_week(s: &State) -> bool {
+    s.window[0] >= ROOMY_W + WEEK_W
+}
+
+fn week_opener(s: &State) -> El {
+    let (t, open) = (s.theme, s.is_open(Open::Week));
+    let button = row().key("7 days").role("button").label("Next 7 days").size(WEEK_W, 34.0).gap(6.0).items_center().justify_center().radius(17.0);
+    button.fill(t.tint(if open { 0.12 } else { 0.0 })).hover(t.tint(0.05)).press(t.tint(0.09)).focusable(true).on_press(State::toggle_week).child(week::sign(t, 18.0)).child(text("7 days").font(STRONG).color(t.ink()))
 }
 
 /// Puts a menu under its button, and beside the warnings rather than over them.
@@ -69,7 +82,7 @@ pub fn panel(s: &State) -> Option<El> {
         Open::Map => under(s, Open::Map, if platform::HAS_MENU_BAR { 190.0 } else { 260.0 }, maps(s)),
         // Only a phone asks.
         Open::Hour => return None,
-        Open::Places | Open::Pace | Open::Fields | Open::Models => return None,
+        Open::Places | Open::Week | Open::Pace | Open::Fields | Open::Models => return None,
     })
 }
 
@@ -143,17 +156,26 @@ fn go_to(s: &State) -> El {
         (true, false) => "Back to the radar",
         (false, _) => "The whole country",
     };
-    let mut rows = col().w_full().child(go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" })).child(go(Command::National, country)).child(divider(t));
+    let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" });
+    let here = here.pr(4.0).child(spacer()).child(week_button(t, State::show_week_here));
+    let mut rows = col().w_full().child(here).child(go(Command::National, country)).child(divider(t));
     for (i, place) in s.places.iter().enumerate() {
         let mark = dot(8.0, places::color(t, &s.status(place)));
-        rows = rows.child(line(t, format!("go-{i}"), place.name.clone(), Some(mark), true).on_press(move |s: &mut State| {
+        let go = line(t, format!("go-{i}"), place.name.clone(), Some(mark), true).on_press(move |s: &mut State| {
             s.close_menu();
             s.visit(i);
-        }));
+        });
+        rows = rows.child(go.pr(4.0).child(spacer()).child(week_button(t, move |s| s.open_week_of(&s.places[i].clone()))));
     }
     let edit = if s.places.is_empty() { "Save a place\u{2026}" } else { "Edit your places\u{2026}" };
     let find = line(t, "find-radar", "Find a radar\u{2026}", None, true).on_press(|s: &mut State, tx: &mut Tx| s.open_picker(tx));
-    rows.child(go(Command::Places, edit)).child(divider(t)).child(find).child(go(Command::NextRadar, "See this spot from another radar"))
+    let spot = line(t, "week-spot", "Next 7 days at another spot\u{2026}", None, true).on_press(|s: &mut State| s.pick_week());
+    rows.child(spot).child(go(Command::Places, edit)).child(divider(t)).child(find).child(go(Command::NextRadar, "See this spot from another radar"))
+}
+
+/// Opens the next seven days at the place it's beside.
+fn week_button(t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+    row().key("week").role("button").label("Next 7 days").h(23.0).px(8.0).gap(5.0).items_center().radius(7.0).fill(t.tint(0.07)).hover(t.tint(0.08)).press(t.tint(0.1)).focusable(true).on_press(move |s: &mut State| press(s)).child(week::sign(t, 16.0)).child(text("7 days").font(CONTROL).color(t.ink()))
 }
 
 /// What a Mac has only in its menu bar.

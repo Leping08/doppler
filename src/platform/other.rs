@@ -78,4 +78,8 @@ impl Locator {
     pub fn request(&self) {
         (self.0)(Err("Doppler can\u{2019}t find your location here. Save a place instead"));
     }
+
+    pub fn request_if_allowed(&self) {
+        self.request();
+    }
 }

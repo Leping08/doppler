@@ -1,5 +1,5 @@
 //! The controls: the views as tabs along the bottom, which is where phones have them, with the timeline and the colours right
-//! above, and three buttons at the side that open the rest.
+//! above, and four buttons at the side that open the rest.
 
 use super::parts::{HERE, LAYERS, MORE, VIEWS, SIDE, badge, icon, side};
 use super::*;
@@ -22,9 +22,11 @@ pub fn rooms(s: &State) -> [f32; 2] {
     [pads[0] + 4.0 + TOUCH + place, bar + TAB_H + grown + pads[2]]
 }
 
+const BUTTONS: f32 = 4.0;
+
 /// Where the side buttons start, clear of the lowest note. Two lines of credits or one, they stay where they are.
 fn side_top(s: &State) -> f32 {
-    s.window[1] - rooms(s)[1] - 62.0 - 3.0 * SIDE - 2.0 * EDGE
+    s.window[1] - rooms(s)[1] - 62.0 - BUTTONS * SIDE - (BUTTONS - 1.0) * EDGE
 }
 
 /// Where the side buttons start, if there are any under the map's cards.
@@ -60,11 +62,15 @@ fn second(s: &State, width: f32) -> El {
 
 fn side_buttons(s: &State) -> El {
     let t = s.theme;
-    let layers = el().child(side(t, "layers", "Layers", "Layers", LAYERS).on_press(|s: &mut State| toggle(s, Open::Layers))).children(badge(layers::how_many_on(s)).map(|badge| badge.absolute(40.0, -5.0).inert()));
-    let here = side(t, "go-to", "Go to", "Go to a place or a radar", HERE).on_press(|s: &mut State| toggle(s, Open::GoTo));
-    let more = side(t, "more", "More", "Tools and settings", MORE).on_press(|s: &mut State| toggle(s, Open::Map));
+    let layers = el().child(side(t, "layers", "Layers", "Layers", icon(LAYERS, t.ink())).on_press(|s: &mut State| toggle(s, Open::Layers))).children(badge(layers::how_many_on(s)).map(|badge| badge.absolute(40.0, -5.0).inert()));
+    let here = side(t, "go-to", "Go to", "Go to a place or a radar", icon(HERE, t.ink())).on_press(|s: &mut State| toggle(s, Open::GoTo));
+    let more = side(t, "more", "More", "Tools and settings", icon(MORE, t.ink())).on_press(|s: &mut State| toggle(s, Open::Map));
     let buttons = if is_sideways(s) { row() } else { col() };
-    buttons.key("side").gap(EDGE).child(layers).child(here).child(more)
+    let week = side(t, "week", "7 days", "Next 7 days", week::sign(t, 25.0)).on_press(|s: &mut State| {
+        (s.list_open, s.selected) = (false, None);
+        s.toggle_week();
+    });
+    buttons.key("side").gap(EDGE).child(week).child(layers).child(here).child(more)
 }
 
 /// Where the tabs along the side end, when the phone is on its side.
@@ -83,7 +89,7 @@ fn sideways(s: &State) -> Vec<El> {
     let room = sheet.unwrap_or(w) - left - EDGE;
     let mut top = row().key("top").absolute(left, pads[0] + EDGE).w(room).gap(EDGE).items_center();
     // The radar's name gives way to warnings, whose words matter more.
-    let buttons = if sheet.is_none() { 3.0 * SIDE + 3.0 * EDGE } else { 0.0 };
+    let buttons = if sheet.is_none() { BUTTONS * (SIDE + EDGE) } else { 0.0 };
     let named = (room - buttons - EDGE).min(560.0) * if warned::stands_out(s) { 0.36 } else { 0.5 };
     let whence = parts::whence(s).map(|whence| whence.max_w(named.max(120.0)));
     let rest = room - buttons - EDGE - if whence.is_some() { named.max(120.0) } else { 0.0 };

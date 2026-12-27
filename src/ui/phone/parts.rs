@@ -62,9 +62,9 @@ pub fn touch(key: impl Into<String>, spoken: impl Into<String>) -> El {
 }
 
 /// A button at the side of the map, with its name under its picture.
-pub fn side(t: Theme, key: &'static str, name: &'static str, spoken: &'static str, path: &'static str) -> El {
+pub fn side(t: Theme, key: &'static str, name: &'static str, spoken: &'static str, picture: El) -> El {
     let named = text(name).font(bar_font(11.0, 600.0)).color(t.ink());
-    let inside = col().items_center().child(icon(path, t.ink())).child(named);
+    let inside = col().items_center().child(picture).child(named);
     glass(t, touch(key, spoken).size(SIDE, SIDE).press(t.tint(0.1)).child(inside)).radius(16.0)
 }
 
