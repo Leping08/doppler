@@ -804,6 +804,7 @@ fn band(bands: &[(f64, [u8; 4])], mm: f32) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Theme;
 
     #[test]
     fn values_survive_their_codes() {
@@ -979,8 +980,12 @@ mod tests {
 
     /// How far apart two values' colours look to one of [`EYES`]. About 0.02 can just be told apart.
     fn look_apart(field: Field, a: f32, b: f32, cones: &[[f64; 3]; 3]) -> f64 {
-        let [a, b] = [a, b].map(|value| {
-            let linear = [0, 1, 2].map(|i| (field.color(value, None)[i] as f64 / 255.0).powf(2.2));
+        colors_apart([a, b].map(|value| [0, 1, 2].map(|i| field.color(value, None)[i] as f64 / 255.0)), cones)
+    }
+
+    fn colors_apart(colors: [[f64; 3]; 2], cones: &[[f64; 3]; 3]) -> f64 {
+        let [a, b] = colors.map(|color| {
+            let linear = color.map(|part| part.powf(2.2));
             looks(cones.map(|row| (0..3).map(|i| row[i] * linear[i]).sum::<f64>().max(0.0)))
         });
         (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
@@ -1027,14 +1032,50 @@ mod tests {
         field.steps().iter().map(|step| field.color(*step, None)).zip(field.steps()).map(|(_, step)| *step * 1.001).collect()
     }
 
+    /// The land of the dark map and of the white one.
+    fn lands() -> [[f64; 3]; 2] {
+        [Theme::Dark, Theme::Light].map(|theme| theme.paint().land.map(f64::from))
+    }
+
+    /// A value's colour as it's seen with the land under it.
+    fn on_land(field: Field, value: f32, land: [f64; 3]) -> [f64; 3] {
+        let color = field.color(value, None).map(|part| part as f64 / 255.0);
+        [0, 1, 2].map(|i| color[i] * color[3] + land[i] * (1.0 - color[3]))
+    }
+
+    /// How much one colour stands out from another, as WCAG has it: from 1 to 21.
+    fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+        let [a, b] = [a, b].map(|color| {
+            let [r, g, b] = color.map(|part| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        });
+        a.max(b) / a.min(b)
+    }
+
     #[test]
     fn steps_of_spread_and_chance_differ_whatever_colours_the_eye_can_tell_apart() {
         for field in Field::ALL.into_iter().filter(|field| field.view() != View::Average) {
             for (eye, cones) in EYES.iter().enumerate() {
-                for pair in middles(field).windows(2) {
-                    let apart = look_apart(field, pair[0], pair[1], cones);
-                    assert!(apart > 0.05, "{field:?} at {pair:?} for eye {eye}: {apart:.3}");
+                for land in lands() {
+                    for pair in middles(field).windows(2) {
+                        let apart = colors_apart([pair[0], pair[1]].map(|value| on_land(field, value, land)), cones);
+                        assert!(apart > 0.036, "{field:?} at {pair:?} for eye {eye} on {land:?}: {apart:.3}");
+                    }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn more_spread_and_a_better_chance_stand_out_more_on_dark_and_white_alike() {
+        for field in Field::ALL.into_iter().filter(|field| field.view() != View::Average) {
+            for land in lands() {
+                let stands_out: Vec<f64> = middles(field).into_iter().map(|value| contrast(on_land(field, value, land), land)).collect();
+                let (first, last) = (stands_out[0], stands_out[stands_out.len() - 1]);
+                assert!(first < 2.0 && last > first * 2.0, "{field:?} on {land:?}: {stands_out:.1?}");
+                assert!(stands_out[stands_out.len() - 3..].iter().all(|step| *step > 3.0), "{field:?} on {land:?}: {stands_out:.1?}");
+                // The strongest few differ by how vivid they are, and hardly at all by this.
+                assert!(stands_out.windows(2).all(|pair| pair[1] > pair[0] * 0.97), "{field:?} on {land:?}: {stands_out:.1?}");
             }
         }
     }

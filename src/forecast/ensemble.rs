@@ -247,31 +247,34 @@ pub fn percent(value: f32) -> String {
 /// Where each of [`LIKELY`]'s colours begins, in percent. Less than the first isn't drawn, but it's still read out.
 pub const CHANCES: [f32; 10] = [5.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0];
 
-/// From agreement to its lack: a pale mauve that deepens to plum. No field has these, so that a spread of temperature never looks
-/// like a temperature.
+// Both sets are the same on every map. What's low is see-through, to sit quietly on any of them, and what's high is vivid and
+// of a middling lightness, as neither a pale colour nor a deep one stands out on dark and white alike.
+
+/// From agreement to its lack: a dusty rose that grows to a vivid magenta. No field has these, so that a spread of temperature
+/// never looks like a temperature.
 pub const APART: [[u8; 4]; 8] = [
-    [222, 204, 214, 150],
-    [203, 174, 192, 215],
-    [183, 145, 171, 240],
-    [161, 115, 152, 245],
-    [139, 88, 133, 250],
-    [117, 64, 115, 255],
-    [95, 43, 95, 255],
-    [72, 24, 76, 255],
+    [158, 98, 138, 102],
+    [160, 101, 133, 131],
+    [162, 103, 128, 160],
+    [169, 103, 126, 190],
+    [176, 98, 140, 218],
+    [185, 88, 157, 243],
+    [193, 68, 201, 255],
+    [206, 36, 228, 255],
 ];
 
-/// Unlikely is a pale blue, and it deepens to indigo as it grows certain.
+/// Unlikely is a slate blue, and it grows to a vivid one as it nears certain.
 pub const LIKELY: [[u8; 4]; 10] = [
-    [208, 220, 250, 130],
-    [176, 197, 247, 200],
-    [144, 173, 243, 235],
-    [114, 146, 237, 240],
-    [89, 119, 228, 245],
-    [73, 93, 212, 250],
-    [61, 69, 191, 255],
-    [54, 48, 165, 255],
-    [44, 32, 135, 255],
-    [34, 18, 104, 255],
+    [110, 114, 155, 102],
+    [109, 116, 155, 128],
+    [108, 118, 155, 153],
+    [106, 120, 155, 178],
+    [102, 121, 166, 201],
+    [98, 122, 176, 224],
+    [93, 123, 186, 247],
+    [88, 120, 207, 255],
+    [80, 115, 229, 255],
+    [70, 110, 255, 255],
 ];
 
 /// The colour of the step a value is in, and none below the first.
