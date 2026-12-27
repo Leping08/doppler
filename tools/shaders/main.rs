@@ -1,8 +1,8 @@
 //! Translates the map's shaders to HLSL, just as Rune does on a PC, so that they can be compiled ahead of time.
 //!
 //! `cargo run -p doppler-shaders` writes `assets/windows/shaders/`: an HLSL file for each entry point, and `shaders.json`, which
-//! lists them with the registers each uses and the name its compiled file has to have. Only Windows can compile them, with
-//! `D3DCompile` from its own `d3dcompiler_47.dll` at `D3DCOMPILE_OPTIMIZATION_LEVEL3`, as Rune would.
+//! lists them with the registers each uses and the name its compiled file has to have. Only Windows can compile them:
+//! `python tools/shaders/compile.py` does it there, with the compiler and the level Rune would use.
 //!
 //! `cargo run -p doppler-shaders -- --check` changes nothing, and fails if any of it is missing or out of date.
 

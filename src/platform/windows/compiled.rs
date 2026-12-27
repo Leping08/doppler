@@ -1,6 +1,6 @@
 //! Which of the shaders compiled ahead for Direct3D fit the app as it is. Windows can take many seconds over them itself.
 //!
-//! `tools/shaders` translates them and writes the list of them, and is built with this file too.
+//! `tools/shaders` translates and compiles them and writes the list of them, and is built with this file too.
 
 use rune_gpu::builtin_dxbc::{DXBC_MAGIC, archive_blake3_hex};
 use serde::{Deserialize, Serialize};
@@ -60,7 +60,7 @@ mod tests {
 
     #[test]
     fn every_shader_has_been_translated_for_windows_since_it_last_changed() {
-        const AGAIN: &str = "has changed. Run `cargo run -p doppler-shaders`, and compile what it says on Windows";
+        const AGAIN: &str = "has changed. Run `cargo run -p doppler-shaders`, then `python tools/shaders/compile.py` on Windows";
         let list: Vec<Listed> = serde_json::from_str(&list()).unwrap();
         for shader in SHADERS {
             for (entry_point, given) in entry_points(shader) {
@@ -72,6 +72,19 @@ mod tests {
             }
         }
         assert_eq!(list.len(), SHADERS.into_iter().flat_map(entry_points).count());
+    }
+
+    #[test]
+    fn every_shader_comes_compiled_and_whole() {
+        let listed: Vec<Listed> = serde_json::from_str(&list()).unwrap();
+        let read = |name: &str| std::fs::read(format!("{FOLDER}/{name}")).unwrap_or_default().leak();
+        let files: Vec<(&str, &'static [u8])> = listed.iter().map(|l| (l.dxbc.as_str(), &*read(&l.dxbc))).collect();
+        let (_, missing) = fitting(&list(), &files);
+        assert!(missing.is_empty(), "Run `python tools/shaders/compile.py` on Windows for {missing:?}");
+        for (name, bytes) in files {
+            // Each says how long it is, 24 bytes in.
+            assert_eq!(bytes[24..28], (bytes.len() as u32).to_le_bytes(), "{name} was cut short");
+        }
     }
 
     #[test]

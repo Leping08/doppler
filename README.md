@@ -27,15 +27,16 @@ That holds a folder to unzip anywhere, with `Doppler.exe` to double-click. It is
 time: *More info*, then *Run anyway*.
 
 The map's shaders go in it already compiled, since Windows takes many seconds over them. After changing a shader, what a pipeline
-is given or Rune's version, run this:
+is given or Rune's version, make them again. The first of these works anywhere, and the second only on Windows, with Python:
 
 ```sh
 cargo run -p doppler-shaders
+python tools/shaders/compile.py
 ```
 
-It writes the shaders in Direct3D's language to `assets/windows/shaders/`, and says which have to be compiled and to what file. That takes
-a Windows PC: `D3DCompile` from its own `d3dcompiler_47.dll`, at level 3, with the profile `shaders.json` gives. Until then the zip
-won't build. An app built without them still works, and its log says which shaders Windows had to compile.
+The first writes the shaders in Direct3D's language to `assets/windows/shaders/`, and the second compiles them there with Windows' own
+compiler. Until both are done the tests fail and the zip won't build. An app built without them still works, and its log says which
+shaders Windows had to compile.
 
 Build `target/android/doppler.apk` for Android 11 and newer, on a Mac:
 
@@ -374,7 +375,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `platform.rs` picks the file for the system Doppler runs on, and each of those has everything that differs there:
   `platform/mac.rs`, `platform/windows.rs`, `platform/android.rs`, and `platform/other.rs` for the rest, which a new system starts from.
   `platform/windows/trouble.rs` keeps the log and says on screen what went wrong, and `platform/windows/report.rs` writes its words.
-  `platform/windows/compiled.rs` picks the compiled shaders that fit, and `tools/shaders/` translates them.
+  `platform/windows/compiled.rs` picks the compiled shaders that fit, and `tools/shaders/` translates and compiles them.
   `build.rs` puts those, the icon and the version from `assets/windows/` in the exe. `android/` has what an Android app needs besides Rust:
   `DopplerActivity.kt` is its screen, `Where.kt` finds the phone, and the icons are drawn after `assets/icon.svg`.
 - `limits.rs` says how much Doppler keeps in memory, stores and fetches, on a computer and on a phone, all in one place.

@@ -13,7 +13,7 @@ zip="Doppler-windows-x64.zip"
 
 # Without its shaders compiled ahead, the app takes many seconds to start.
 if ! "${CARGO:-cargo}" run --quiet -p doppler-shaders -- --check; then
-  echo "The compiled shaders above are missing or out of date. tools/shaders/main.rs says how to make them." >&2
+  echo "The Windows shaders above are missing or out of date. Run cargo run -p doppler-shaders, then python tools/shaders/compile.py on a PC." >&2
   exit 1
 fi
 

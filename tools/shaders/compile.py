@@ -1,6 +1,6 @@
 """Compiles the shaders that `cargo run -p doppler-shaders` translated, with the compiler that comes with Windows.
 
-Run it on Windows, from anywhere: python tools/shaders/compile.py
+Run it on Windows, once that has: python tools/shaders/compile.py
 It needs only Python. It makes the .dxbc files that shaders.json names, says how long each took, and stops at one
 that doesn't compile or that reads from other registers than Rune gives it, which would draw nonsense without an error.
 """
