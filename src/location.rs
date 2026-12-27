@@ -58,11 +58,14 @@ impl State {
                 if self.location.at.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M) {
                     (self.location.at, self.location.zones, self.location.outside) = (Some(here), Vec::new(), false);
                     self.find_zones();
-                    self.go_here();
+                    if !self.week_awaits_here() {
+                        self.go_here();
+                    }
                 }
             }
             Err(why) => self.say(why),
         }
+        self.hear_week_here();
     }
 
     /// Drops a location found a while before the Mac slept: a laptop may have travelled since.

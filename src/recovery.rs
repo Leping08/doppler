@@ -268,6 +268,7 @@ impl State {
                 feed.again();
             }
             self.sounding_again();
+            self.week_again();
         }
         if !(self.machine.resting && limits::HERE.rests_warnings) {
             self.warnings.ask_again();
@@ -287,6 +288,7 @@ impl State {
                 self.tend_fires();
                 self.tend_hurricanes();
                 self.ask_rainfall();
+                self.tend_week();
                 if limits::HERE.rests_warnings {
                     self.warnings.ask_again();
                 }
@@ -307,6 +309,7 @@ impl State {
             self.tend_stations();
             self.tend_fires();
             self.tend_hurricanes();
+            self.tend_week();
         }
         self.follow_cells(self.machine.resting);
     }

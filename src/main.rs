@@ -64,6 +64,7 @@ mod tiles;
 mod track;
 mod ui;
 mod units;
+mod week;
 mod zones;
 
 use std::cell::Cell;
@@ -177,6 +178,8 @@ pub struct State {
     pub forecast: forecast::view::Forecast,
     /// The air above a spot, as a forecast has it.
     pub soundings: sounding::Soundings,
+    /// The next seven days somewhere.
+    pub week: week::Week,
     /// What reads the radar, while either of those hides it.
     aside: aside::Aside,
     pub sun: sun::Layer,
@@ -278,6 +281,7 @@ impl State {
             rainfall: Default::default(),
             forecast: forecast::view::Forecast::kept(&prefs.forecast),
             soundings: Default::default(),
+            week: Default::default(),
             aside: Default::default(),
             sun: Default::default(),
             tiles: Default::default(),
@@ -467,6 +471,7 @@ impl State {
             self.find_zones();
             self.find_sun_zone();
             self.keep_prefs();
+            self.tend_week();
         }
         let moving = self.moving.step(&mut self.camera, self.size, now, dt);
         let was_national = self.national;
@@ -577,6 +582,7 @@ fn start_feeds(app: AppHandle<State>) {
     rainfall::start(&app);
     forecast::feed::start(&app);
     sounding::start(&app);
+    week::start(&app);
     tiles::start(&app);
     let located = app.clone();
     let permitted = app.clone();
@@ -638,6 +644,7 @@ fn main() {
                     && s.rainfall.settled()
                     && s.forecast_settled()
                     && s.sounding_settled()
+                    && s.week_settled()
                     && s.tiles_settled()
         });
     // Edit and Window. `menu` adds the rest.

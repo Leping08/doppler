@@ -60,6 +60,14 @@ pub fn linked(link: &str) -> Option<String> {
     Some(if parts.next() == Some("fire") { format!("{FIRE}{code}") } else { code.to_owned() })
 }
 
+/// The Weather Service.
+pub const SERVICE: &str = "https://api.weather.gov/";
+
+/// Where the service tells about some coordinates: their zones, their time zone and where their forecasts are.
+pub fn about(at: &str) -> String {
+    format!("{SERVICE}points/{at}")
+}
+
 /// A place as the service is asked about it. It takes at most four decimals, about 11 metres.
 pub fn coordinates(at: Point) -> String {
     format!("{:.4},{:.4}", at.lat(), at.lon())
@@ -82,7 +90,7 @@ impl Finder {
         let answer = move || {
             let client = Client::new();
             for at in asked {
-                let answer = client.text(&format!("https://api.weather.gov/points/{at}"));
+                let answer = client.text(&about(&at));
                 let time_zone = answer.as_ref().ok().and_then(|json| time_zone(json));
                 let found = answer.and_then(|json| parse(&json));
                 let found = found.or_else(|error| if is_outside(&*error) { Ok(Vec::new()) } else { Err(error) });
