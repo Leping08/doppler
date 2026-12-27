@@ -261,6 +261,7 @@ pub const SCENES: &[Scene] = &[
     ("forecast-average", |s| forecast::scene_many(s, "gefs", Field::Temperature)),
     ("forecast-spread", |s| forecast::scene_many(s, "gefs", Field::Spread(Spread::Temperature))),
     ("forecast-chance", |s| forecast::scene_many(s, "refs", Field::Chance(Chance::RainInch))),
+    ("forecast-average-older", |s| forecast::scene_older_of(s, "refs", Field::Temperature)),
     ("forecast-many-models", |s| {
         forecast::scene_many(s, "refs", Field::Temperature);
         s.open = Some(Open::Models);

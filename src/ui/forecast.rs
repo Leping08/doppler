@@ -10,7 +10,7 @@ mod runs;
 mod together;
 
 pub use choose::{card as choices, height as choices_h};
-pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_playing, scene_total};
+pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_older_of, scene_playing, scene_total};
 
 use jiff::{Timestamp, ToSpan, Zoned};
 
@@ -829,7 +829,7 @@ pub fn scene_live_beside(s: &mut State, [left, right]: [&str; 2], field: Field, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forecast::ensemble::Chance;
+    use crate::forecast::ensemble::{Chance, Spread};
 
     const NEW_YORK: &str = "2026-12-26T09:20[America/New_York]";
 
@@ -971,6 +971,20 @@ mod tests {
         assert_eq!(Side::BOTH.map(|side| together::what(&s, side)), [None, Some("Average of 14 forecasts".to_owned())]);
         assert_eq!(together::brief(&s, Side::Left, &now), None);
         assert_eq!(s.forecast.views(), [View::Average], "a single forecast has neither of the others");
+    }
+
+    #[test]
+    fn an_older_run_of_many_forecasts_still_says_what_it_is() {
+        for (id, field, said) in [
+            ("refs", Field::Temperature, "REFS average, "),
+            ("gefs", Field::Spread(Spread::Temperature), "GEFS disagreement, "),
+            ("ifs_ens", Field::Chance(Chance::RainInch), "Euro ensemble chance, "),
+        ] {
+            let mut s = State::new();
+            scene_older_of(&mut s, id, field);
+            assert!(runs::header_text(&s).starts_with(said), "{}", runs::header_text(&s));
+            assert!(headline(&s, &Zoned::now()).0.contains("forecasts"), "{id}");
+        }
     }
 
     #[test]

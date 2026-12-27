@@ -706,6 +706,30 @@ mod tests {
     }
 
     #[test]
+    fn many_forecasts_keep_their_view_and_the_same_hours_from_run_to_run() {
+        for (id, model) in MODELS.iter().enumerate().filter(|(_, model)| model.members().is_some()) {
+            for field in model.fields() {
+                let mut f = forecast(model.id(), *field, [0, -12, -24].map(|start| whole(model.id(), start)).into());
+                let at = hours(36);
+                f.at = Some(at);
+                for back in 1..=2 {
+                    // REFS stops at 60 hours.
+                    if !model.leads(Run::new(hours(-12 * back))).contains(&Lead::hours((36 + 12 * back) as u16)) {
+                        continue;
+                    }
+                    f.show_run(hours(-12 * back), at, NOW);
+                    let step = f.step(NOW).unwrap();
+                    let from = f.source_in(Side::Left, &step).unwrap_or_else(|| step.source(Side::Left).unwrap());
+                    assert_eq!((f.field(), f.model, from.run.ms, step.ms), (*field, id, hours(-12 * back), at));
+                    // A chance is for the hours up to the time on show, whichever run it's from. A total begins with the newest run.
+                    let begins = if field.is_total() { hours(0) } else { from.run.ms };
+                    assert_eq!(from.run.at(from.since), begins, "{} {field:?}", model.id());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_new_run_that_comes_out_leaves_an_older_one_as_it_was() {
         let mut f = hrrr(Field::Precipitation, 5 * 60);
         f.show_run(hours(-2), hours(5), NOW);

@@ -346,8 +346,15 @@ fn header_words(s: &State, now: &Zoned) -> Option<(String, bool, Option<String>)
     }
     let (chosen, now_ms) = (s.forecast.chosen_run()?, now.timestamp().as_millisecond());
     let missing = missing(s, Side::Left, now).filter(|(_, bad)| *bad).map(|(words, _)| words);
-    let run = format!("{} {}, {}", s.forecast.model().name(), run_words(chosen, now), ago((now_ms - chosen) / 1000));
+    let model = s.forecast.model();
+    let whose = if model.members().is_some() { format!("{},", together::title(s, Side::Left)) } else { model.name().to_owned() };
+    let run = format!("{whose} {}, {}", run_words(chosen, now), ago((now_ms - chosen) / 1000));
     Some((run, s.forecast.older_run(now_ms).is_some(), missing))
+}
+
+#[cfg(test)]
+pub fn header_text(s: &State) -> String {
+    header_words(s, &Zoned::now()).map(|words| words.0).unwrap_or_default()
 }
 
 /// Says over the map that it's not the newest forecast. While the runs play it stays for the newest too, and says so.
@@ -402,6 +409,16 @@ pub fn scene_list(s: &mut State) {
 pub fn scene_older(s: &mut State) {
     let newest = stage(s, Field::Radar);
     s.choose_run(newest - 3 * HOUR_MS);
+    s.open = Some(Open::Models);
+}
+
+/// The run before the newest of a model that starts every 12 hours or more often.
+pub fn scene_older_of(s: &mut State, id: &str, field: Field) {
+    scene_run(s, field, model(id), 6);
+    let newest = s.forecast.newest(Side::Left).expect("the scene has one");
+    let runs = [0, 12].map(|back| Run::new(newest.ms - back * HOUR_MS)).map(|run| Listed { run, leads: MODELS[s.forecast.model].leads(run) });
+    s.show_example_runs(runs.to_vec());
+    s.choose_run(newest.ms - 12 * HOUR_MS);
     s.open = Some(Open::Models);
 }
 
