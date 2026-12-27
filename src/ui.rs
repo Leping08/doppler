@@ -31,6 +31,8 @@ pub use cells::cell_at;
 pub use dock::beam_m;
 #[cfg(test)]
 pub use satellite::about as about_clouds;
+#[cfg(feature = "check")]
+pub use compare::maps as map_alone;
 pub use fires::{burned_at, fire_at};
 pub use hurricanes::{cone_at, hurricane_at};
 pub use places::place_at;

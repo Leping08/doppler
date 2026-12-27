@@ -5,11 +5,15 @@
 
 // Windows would open a console beside the window.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+// The map check has the map and none of the controls.
+#![cfg_attr(feature = "check", allow(dead_code))]
 
 mod alerts;
 mod areas;
 mod aside;
 mod cells;
+#[cfg(feature = "check")]
+mod check;
 mod command;
 mod compare;
 mod dealias;
@@ -585,9 +589,18 @@ fn start_feeds(app: AppHandle<State>) {
 #[global_allocator]
 static MEMORY: memory::Memory = memory::Memory;
 
+#[cfg(all(target_os = "android", not(feature = "check")))]
+rune::android_main!(main);
+#[cfg(all(target_os = "android", feature = "check"))]
+rune::android_main!(check::main);
+
 fn main() {
     if !platform::begin() {
         return;
+    }
+    #[cfg(feature = "check")]
+    if std::env::args().any(|arg| arg == "--map-check") {
+        return check::main();
     }
     let spec = AppSpec {
         // On a small screen, the controls at the bottom matter more than room between them and the top.

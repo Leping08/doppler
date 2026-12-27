@@ -1,2 +1,10 @@
 target/
 .DS_Store
+# Whoever has the key that signs the Android app can pass anything off as an update to it. It's kept outside this folder.
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+keystore.properties
+signing/

@@ -1,0 +1,32 @@
+# Doppler for Android: the same code as the Mac's app, as the library an Android app loads. `tools/android-app.sh` builds it.
+[package]
+name = "doppler-android"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "doppler"
+path = "../src/main.rs"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+check = []
+
+[dependencies]
+rune.workspace = true
+rune-gpu.workspace = true
+rune-notify.workspace = true
+bytemuck.workspace = true
+nexrad-data.workspace = true
+nexrad-decode.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+earcutr.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+png.workspace = true
+jiff.workspace = true

@@ -26,6 +26,9 @@ tools/windows-zip.sh
 That holds a folder to unzip anywhere, with `Doppler.exe` to double-click. It isn't signed, so Windows warns the first
 time: *More info*, then *Run anyway*.
 
+For Android phones, `tools/android-app.sh check` builds `target/android/map-check.apk`, which tries out a phone's graphics chip.
+It needs Google's Android tools in `~/Library/Android`, and the script says which. `android/` holds what only that build needs.
+
 To release, set the version in `Cargo.toml`, push to `main`, then push a matching tag such as
 `v0.1.0`. GitHub signs, notarizes and publishes the app.
 
@@ -346,6 +349,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
   `ui/satellite.rs` for the clouds' key and their view's own bar, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
+- `check.rs` is a small app of its own, the *Map check*, and never part of Doppler. It puts a phone's graphics chip through
+  everything the map can draw, and writes a report of the driver, its limits, its speed and its errors.
 
 Storm-relative velocity takes off the motion given in the selected or nearest warning. Without one it
 uses the wind the radar measures between 1 and 6 km up, and says so.

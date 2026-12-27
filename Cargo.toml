@@ -4,7 +4,15 @@ version = "0.2.0"
 edition = "2024"
 publish = false
 
-[dependencies]
+[features]
+# The map by itself, trying out a phone's graphics chip. See `src/check.rs`.
+check = []
+
+[workspace]
+members = ["android"]
+
+# The Mac's app and the phone's are built from the same code with the same crates.
+[workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
 rune-gpu = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }
@@ -19,6 +27,22 @@ flate2 = "1"
 bzip2 = "0.6"
 png = "0.18"
 jiff = { version = "0.2", features = ["serde"] }
+
+[dependencies]
+rune.workspace = true
+rune-gpu.workspace = true
+rune-notify.workspace = true
+bytemuck.workspace = true
+nexrad-data.workspace = true
+nexrad-decode.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+earcutr.workspace = true
+flate2.workspace = true
+bzip2.workspace = true
+png.workspace = true
+jiff.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
