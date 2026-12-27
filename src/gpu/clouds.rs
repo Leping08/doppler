@@ -1,6 +1,9 @@
 //! Satellite clouds: a picture is uploaded once, as the satellite took it, and the shader lays it on
 //! the map. On the way from one picture to the next it carries both along with the clouds' movement.
 
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
 use super::*;
 use crate::satellite::kind::{COLORS, Kind, ROWS};
 use crate::satellite::{Codes, Drift, Ground, Layer, Onward, Picture, Sheet, Shown};
@@ -65,6 +68,9 @@ pub struct Clouds {
     moved_layout: BindGroupLayout,
     /// For one picture, and for one on its way to the next, which takes Windows longer to get ready.
     pipelines: HashMap<(TextureFormat, bool), RenderPipeline>,
+    /// Those being made on a thread of their own.
+    coming: HashMap<TextureFormat, Receiver<RenderPipeline>>,
+    waited: bool,
     /// Those already uploaded, so a loop uploads each of its pictures once.
     uploaded: Vec<Uploaded>,
     moved: Vec<Moved>,
@@ -95,6 +101,8 @@ impl Clouds {
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("clouds"), entries: &entries }),
             moved_layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("cloud movement"), entries: &[moved[0], moved[1], uniform(2)] }),
             pipelines: HashMap::new(),
+            coming: HashMap::new(),
+            waited: false,
             uploaded: Vec::new(),
             moved: Vec::new(),
         }
@@ -135,33 +143,27 @@ impl Clouds {
 
     pub fn pipeline(&mut self, device: &Device, format: TextureFormat, shown: Option<Shown<'_>>) {
         let Some(shown) = shown else { return };
-        let build = |name: &str, layouts: &[Option<&BindGroupLayout>]| {
-            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-                label: Some("clouds"),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
+        let (view, one) = (Some(&self.views.layout), Some(&self.layout));
+        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build(device, &self.module, format, "clouds_fs", &[view, one])));
+        if shown.onward.is_some() && !self.pipelines.contains_key(&(format, true)) {
+            // A phone can take seconds, and would freeze meanwhile. Until it's done the clouds go from picture to picture.
+            let coming = self.coming.entry(format).or_insert_with(|| {
+                let (tell, made) = mpsc::channel();
+                let (device, module) = (device.clone(), self.module.clone());
+                let layouts = [&self.views.layout, &self.layout, &self.layout, &self.moved_layout].map(Clone::clone);
+                std::thread::spawn(move || {
+                    let layouts = layouts.each_ref().map(Some);
+                    tell.send(timed("moving clouds", || build(&device, &module, format, "between_fs", &layouts))).ok();
+                });
+                made
             });
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("clouds"),
-                layout: Some(&layout),
-                vertex: VertexState { module: &self.module, entry_point: Some("clouds_vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(FragmentState {
-                    module: &self.module,
-                    entry_point: Some(name),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState { format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
-                }),
-                primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let (view, one, moved) = (Some(&self.views.layout), Some(&self.layout), Some(&self.moved_layout));
-        self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build("clouds_fs", &[view, one])));
-        if shown.onward.is_some() {
-            self.pipelines.entry((format, true)).or_insert_with(|| timed("moving clouds", || build("between_fs", &[view, one, one, moved])));
+            // Most computers are done at once, and a picture made without a window has to have it.
+            let patience = Duration::from_millis(if rune::is_headless() { 60_000 } else if self.waited { 0 } else { 100 });
+            self.waited = true;
+            if let Ok(made) = coming.recv_timeout(patience) {
+                self.pipelines.insert((format, true), made);
+                self.coming.remove(&format);
+            }
         }
     }
 
@@ -170,7 +172,8 @@ impl Clouds {
         let group = |picture: &Arc<Picture>| self.uploaded.iter().find(|u| Arc::ptr_eq(&u.picture, picture)).map(|u| &u.group.1);
         let Some(shown) = scene.clouds else { return };
         let Some(first) = group(shown.picture) else { return };
-        let next = shown.onward.and_then(|on| Some((group(on.to)?, &self.moved.iter().find(|m| Arc::ptr_eq(&m.drift, on.drift))?.group, on.share)));
+        let onward = shown.onward.filter(|_| self.pipelines.contains_key(&(format, true)));
+        let next = onward.and_then(|on| Some((group(on.to)?, &self.moved.iter().find(|m| Arc::ptr_eq(&m.drift, on.drift))?.group, on.share)));
         let center = scene.camera.center;
         let mut view = CloudView {
             center: base.center,
@@ -196,6 +199,26 @@ impl Clouds {
         self.views.tell(pass, &view);
         pass.draw(0..4, 0..1);
     }
+}
+
+fn build(device: &Device, module: &ShaderModule, format: TextureFormat, name: &str, layouts: &[Option<&BindGroupLayout>]) -> RenderPipeline {
+    let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor { label: Some("clouds"), bind_group_layouts: layouts, immediate_size: 0 });
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: Some("clouds"),
+        layout: Some(&layout),
+        vertex: VertexState { module, entry_point: Some("clouds_vs"), compilation_options: Default::default(), buffers: &[] },
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some(name),
+            compilation_options: Default::default(),
+            targets: &[Some(ColorTargetState { format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
+        }),
+        primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// Each satellite's layers in the order the shader has them, and where they lie.
