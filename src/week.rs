@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 
 use crate::geo::Point;
+use crate::menus::Open;
 use crate::places::Place;
 use crate::units::Temperature;
 use crate::{State, zones};
@@ -83,12 +84,16 @@ impl State {
         self.week.staged.unwrap_or_else(Timestamp::now)
     }
 
-    /// Shows the week where the user is, once they've been found.
+    /// Shows the week where the user is, and asks the system where that is.
     pub fn open_week_here(&mut self) {
         self.open_week(On::new(Of::Here, self.location.at));
-        if self.location.at.is_none() {
-            self.locate();
-        }
+        self.find_here();
+    }
+
+    /// The same, but without having the system ask the user whether it may say. They may only want to look at another place.
+    pub fn show_week_here(&mut self) {
+        self.open_week(On::new(Of::Here, self.location.at));
+        self.find_here_quietly();
     }
 
     pub fn open_week_of(&mut self, place: &Place) {
@@ -103,7 +108,7 @@ impl State {
     }
 
     pub fn is_picking_week(&self) -> bool {
-        self.week.on.as_ref().is_some_and(|on| on.of == Of::Spot && on.at.is_none())
+        self.is_open(Open::Week) && self.week.on.as_ref().is_some_and(|on| on.of == Of::Spot && on.at.is_none())
     }
 
     pub fn open_week_at(&mut self, at: Point) {
@@ -111,12 +116,17 @@ impl State {
     }
 
     fn open_week(&mut self, on: On) {
-        (self.week.on, self.week.staged) = (Some(on), None);
+        (self.picker, self.editing, self.list_open) = (None, None, self.list_open && !crate::ui::on_a_phone());
+        (self.open, self.week.on, self.week.staged) = (Some(Open::Week), Some(on), None);
         self.tend_week();
     }
 
+    pub fn toggle_week(&mut self) {
+        if self.is_open(Open::Week) { self.close_week() } else { self.show_week_here() }
+    }
+
     pub fn close_week(&mut self) {
-        (self.week.on, self.week.staged) = (None, None);
+        self.open.take_if(|open| *open == Open::Week);
         self.tend_week();
     }
 
@@ -127,25 +137,21 @@ impl State {
         }
     }
 
-    /// Whether the week is waiting to hear where the user is, which then needn't move the map.
-    pub fn week_awaits_here(&self) -> bool {
-        self.week.on.as_ref().is_some_and(|on| on.of == Of::Here && on.at.is_none())
+    /// Whether the week on show is where the user is, or will be once that's known.
+    pub fn is_week_here(&self) -> bool {
+        self.is_open(Open::Week) && self.week.on.as_ref().is_some_and(|on| on.of == Of::Here)
     }
 
-    /// Takes where the user turned out to be, or gives up when that can't be told.
+    /// Takes where the user turned out to be, when that isn't what's on show already.
     pub fn hear_week_here(&mut self) {
-        if !self.week_awaits_here() {
-            return;
-        }
-        match self.location.at {
-            Some(here) => self.open_week(On::new(Of::Here, Some(here))),
-            None => self.close_week(),
+        if self.is_week_here() && self.week.on.as_ref().is_some_and(|on| on.at != self.location.at) {
+            self.open_week(On::new(Of::Here, self.location.at));
         }
     }
 
     /// Has the feed fetch the week on show and keep it up to date, while someone may be looking.
     pub fn tend_week(&mut self) {
-        let looking = !self.resting() && self.week.staged.is_none();
+        let looking = self.is_open(Open::Week) && !self.resting() && self.week.staged.is_none();
         let celsius = self.units.temperature == Temperature::Celsius;
         let at = self.week.on.as_ref().filter(|_| looking).and_then(|on| on.at);
         let ask = at.map(|at| Ask { at: zones::coordinates(at), celsius });
@@ -182,7 +188,7 @@ impl State {
 
     /// There's nothing more to wait for.
     pub fn week_settled(&self) -> bool {
-        self.week.on.as_ref().is_none_or(|on| on.at.is_none() || on.trouble.is_some() || on.halves.is_some() && on.hours.is_some())
+        !self.is_open(Open::Week) || self.week.on.as_ref().is_none_or(|on| on.at.is_none() || on.trouble.is_some() || on.halves.is_some() && on.hours.is_some())
     }
 }
 
@@ -275,18 +281,31 @@ mod tests {
     #[test]
     fn a_week_here_waits_to_hear_where_that_is() {
         let mut s = State::new();
+        let at = |s: &State| s.week.on.as_ref().unwrap().at;
         s.open_week_here();
-        assert!(s.week_awaits_here() && s.week_settled());
+        assert!(s.is_week_here() && at(&s).is_none() && s.week_settled());
         s.location.asking = true;
-        let camera = s.camera;
-        s.hear_location(Ok(norman().at()));
-        assert!(s.week.on.as_ref().unwrap().at == Some(norman().at()) && s.camera == camera, "the map needn't move for it");
-
-        s.location.at = None;
-        s.open_week_here();
-        s.location.asking = true;
+        let site = s.site.id;
         s.hear_location(Err("Couldn\u{2019}t find you"));
-        assert!(s.week.on.is_none() && s.notice().is_some());
+        assert!(s.is_week_here() && s.location.why.is_some() && s.notice().is_none(), "it says so where the week would be");
+        s.location.asking = true;
+        s.hear_location(Ok(norman().at()));
+        assert!(at(&s) == Some(norman().at()) && s.location.why.is_none());
+        assert!(s.moving.flight.is_none() && s.site.id == site, "the map needn't move for it");
+    }
+
+    #[test]
+    fn its_button_always_starts_where_the_user_is() {
+        let mut s = State::new();
+        s.open_week_of(&norman());
+        s.toggle_week();
+        assert!(!s.is_open(Open::Week));
+        s.toggle_week();
+        assert!(s.is_week_here() && s.week.on.as_ref().unwrap().at.is_none(), "not where it was last looked at");
+        s.location.at = Some(example::city());
+        s.toggle_week();
+        s.toggle_week();
+        assert_eq!(s.week.on.as_ref().unwrap().at, Some(example::city()), "at once when that's known");
     }
 
     #[test]

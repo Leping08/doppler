@@ -95,6 +95,17 @@ pub struct Units {
 }
 
 impl Units {
+    /// These for an everyday forecast, whose wind few people think of in knots. Settings are saved whole, so knots that were chosen
+    /// can't be told from knots that were left alone, and only another unit counts as a choice.
+    pub fn everyday(self) -> Self {
+        let wind = match (self.wind, self.temperature) {
+            (Wind::Knots, Temperature::Fahrenheit) => Wind::MilesPerHour,
+            (Wind::Knots, Temperature::Celsius) => Wind::KilometresPerHour,
+            (chosen, _) => chosen,
+        };
+        Self { wind, ..self }
+    }
+
     fn far(self, metres: f64) -> (f64, &'static str) {
         match self.distance {
             Distance::Miles => (metres / MILE_M, "mi"),
@@ -146,6 +157,14 @@ impl Units {
 
     pub fn wind(self, metres_per_second: f64) -> String {
         format!("{} {}", whole(self.wind_number(metres_per_second)), self.wind.name())
+    }
+
+    /// A wind that varies, such as "5 to 9 mph".
+    pub fn wind_range(self, least: f64, most: f64) -> String {
+        match [least, most].map(|speed| whole(self.wind_number(speed))) {
+            [low, high] if low < high => format!("{low} to {high} {}", self.wind.name()),
+            _ => self.wind(most),
+        }
     }
 
     /// A hurricane's wind, to the nearest five as the Hurricane Center gives it: it isn't known any better.
@@ -325,6 +344,16 @@ mod tests {
         assert_eq!([METRIC.rough_distance(5400.0), METRIC.height(3760.0), METRIC.temperature(20.4)], ["5 km", "3,750 m", "20\u{b0}"]);
         let winds = WINDS.map(|wind| Units { wind, ..METRIC }.wind(26.8224));
         assert_eq!(winds, ["52 kt", "60 mph", "97 km/h", "27 m/s"]);
+    }
+
+    #[test]
+    fn an_everyday_wind_is_in_knots_for_nobody_and_in_any_other_unit_that_was_chosen() {
+        let usual = Units::default();
+        assert_eq!(usual.everyday().wind_range(2.24, 4.47), "5 to 10 mph");
+        let celsius = Units { temperature: Temperature::Celsius, ..usual };
+        assert_eq!(celsius.everyday().wind_range(2.24, 4.47), "8 to 16 km/h");
+        let chosen = Units { wind: Wind::MetresPerSecond, ..celsius };
+        assert_eq!((chosen.everyday(), usual.wind(5.0)), (chosen, "10 kt".into()), "the radar's stay as they are");
     }
 
     #[test]

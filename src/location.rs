@@ -1,10 +1,13 @@
-//! Where the user is, which the system is asked only when they want to go there.
+//! Where the user is, which the system is asked only when they want to go there or see its week.
 
 use crate::geo::{self, Camera, Point};
 use crate::places::Place;
 use crate::platform::Locator;
 use crate::recovery::now_ms;
 use crate::{State, zones};
+
+/// Why it isn't known while the user has yet to say whether Doppler may look.
+pub const UNASKED: &str = "Doppler doesn\u{2019}t know where you are.";
 
 /// Where the user is, once they've asked to go there.
 #[derive(Default)]
@@ -18,6 +21,10 @@ pub struct Location {
     found_ms: i64,
     /// The system has been asked, and hasn't answered.
     pub asking: bool,
+    /// It was asked without the user pressing anything for it, so the answer mustn't move the map or say anything over it.
+    quietly: bool,
+    /// Why it couldn't be found the last time.
+    pub why: Option<&'static str>,
     pub locator: Option<Locator>,
 }
 
@@ -41,9 +48,26 @@ impl State {
         if self.location.at.is_some() {
             self.go_here();
         }
+        self.find_here();
+    }
+
+    /// Asks the system where the user is. The first time, it asks them whether it may say.
+    pub fn find_here(&mut self) {
+        self.location.quietly = false;
         if let Some(locator) = &self.location.locator {
             self.location.asking = true;
             locator.request();
+        }
+    }
+
+    /// The same, only if they've already said that it may.
+    pub fn find_here_quietly(&mut self) {
+        if self.location.asking {
+            return;
+        }
+        if let Some(locator) = &self.location.locator {
+            (self.location.asking, self.location.quietly) = (true, true);
+            locator.request_if_allowed();
         }
     }
 
@@ -51,6 +75,9 @@ impl State {
         if !std::mem::take(&mut self.location.asking) {
             return;
         }
+        // The week says it in its own place, and the map needn't move for it.
+        let keep_still = std::mem::take(&mut self.location.quietly) || self.is_week_here();
+        self.location.why = found.err();
         match found {
             Ok(here) => {
                 const MOVED_M: f64 = 1000.0;
@@ -58,12 +85,13 @@ impl State {
                 if self.location.at.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M) {
                     (self.location.at, self.location.zones, self.location.outside) = (Some(here), Vec::new(), false);
                     self.find_zones();
-                    if !self.week_awaits_here() {
+                    if !keep_still {
                         self.go_here();
                     }
                 }
             }
-            Err(why) => self.say(why),
+            Err(why) if !keep_still => self.say(why),
+            Err(_) => {}
         }
         self.hear_week_here();
     }
@@ -73,6 +101,9 @@ impl State {
         const KEEP_MS: i64 = 3600 * 1000;
         if now_ms - self.location.found_ms > KEEP_MS {
             self.location.at = None;
+            if self.is_week_here() {
+                self.show_week_here();
+            }
         }
     }
 

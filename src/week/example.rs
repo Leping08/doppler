@@ -9,6 +9,7 @@ use super::read::{self, Forecast, Period};
 use super::{Of, On, Trouble};
 use crate::State;
 use crate::geo::Point;
+use crate::menus::Open;
 
 /// Each day's chance of rain or snow, in percent.
 #[cfg(test)]
@@ -31,20 +32,27 @@ pub fn hours() -> Vec<Period> {
     read::hours(include_bytes!("../../assets/example-week-hours.json")).expect("it's sound")
 }
 
-/// Opens it for a scene, with this day open, counting from today.
-pub fn show(s: &mut State, open: Option<usize>) {
-    let (forecast, hours) = (Arc::new(forecast()), Arc::new(hours()));
-    let day = open.and_then(|index| forecast.days(now()).get(index).map(|day| day.date));
-    let on = On { halves: Some(forecast), hours: Some(hours), day, ..On::new(Of::Place("Salt Lake City".into()), Some(city())) };
-    (s.week.on, s.week.staged) = (Some(on), Some(now()));
+/// Opens it for a scene.
+pub fn show(s: &mut State) {
+    let on = On { halves: Some(Arc::new(forecast())), hours: Some(Arc::new(hours())), ..On::new(Of::Place("Salt Lake City".into()), Some(city())) };
+    (s.open, s.week.on, s.week.staged) = (Some(Open::Week), Some(on), Some(now()));
 }
 
-/// Shows how it looks when something is amiss, for a scene.
-pub fn show_trouble(s: &mut State, trouble: Trouble) {
-    show(s, None);
+/// The same with a day open, counting from today.
+pub fn show_day(s: &mut State, index: usize) {
+    show(s);
+    let date = forecast().days(now()).get(index).map(|day| day.date);
+    if let Some(on) = &mut s.week.on {
+        on.day = date;
+    }
+}
+
+/// How it looks when something is amiss, with nothing to show for it unless it had come before.
+pub fn show_trouble(s: &mut State, trouble: Trouble, had_come: bool) {
+    show(s);
     if let Some(on) = &mut s.week.on {
         on.trouble = Some(trouble);
-        if !matches!(trouble, Trouble::Offline) {
+        if !had_come {
             (on.halves, on.hours) = (None, None);
         }
     }

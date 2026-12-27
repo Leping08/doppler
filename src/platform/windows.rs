@@ -11,13 +11,16 @@ use std::time::Duration;
 use rune::{App, AppHandle, CloseResponse, RenderTier, Tray, TrayError, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx};
 use rune_notify::Identity;
 use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator};
+use windows::Security::Authorization::AppCapabilityAccess::{AppCapability, AppCapabilityAccessStatus};
 use windows::Win32::Foundation::{E_ACCESSDENIED, RECT};
 use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+use windows::core::h;
 use windows_registry::CURRENT_USER;
 
 use crate::geo::Point;
+use crate::location::UNASKED;
 use crate::{State, notify};
 
 /// What the user would call the machine.
@@ -217,6 +220,17 @@ impl Locator {
         let hear = self.0.clone();
         std::thread::spawn(move || hear(find()));
     }
+
+    /// Asks once, and never the user.
+    pub fn request_if_allowed(&self) {
+        let hear = self.0.clone();
+        std::thread::spawn(move || hear(if is_allowed() { find() } else { Err(UNASKED) }));
+    }
+}
+
+/// Whether Windows says where the PC is without asking the user first. One too old to tell counts as no.
+fn is_allowed() -> bool {
+    AppCapability::Create(h!("location")).and_then(|location| location.CheckAccess()) == Ok(AppCapabilityAccessStatus::Allowed)
 }
 
 fn find() -> Result<Point, &'static str> {

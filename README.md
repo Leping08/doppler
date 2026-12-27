@@ -53,6 +53,11 @@ Everything can be done with the mouse:
 - *Layers* turns on what's drawn over the map, with a tick beside what's on and the number of them on the button. *Tools* measures,
   and puts two maps side by side. *Go to* has your location, the whole country, your places and other radars. *Map* has the three
   maps and the settings.
+- *7 days* is the ordinary weather forecast for one place, from the National Weather Service: each day's high and low, its weather and
+  the chance of rain or snow. Click a day for its hours, the day and the night in words, and the wind. It opens on where you are, and
+  the buttons above the days have your places and *Pick on the map*. *Go to* has *7 days* beside each place too, and in a small
+  window that's the way to it. The times are the place's own. It covers the United States and its territories, and isn't the *Forecast*
+  view, which draws weather models on the map.
 - The button at the top right counts the warnings and opens their list. Tornado, severe thunderstorm and flash flood warnings and
   the two kinds of watch each have a colour of their own there, and the grey dot counts all the others. In the list your places come first, then
   the urgent ones, then the others on land and at sea. Where there are more than three of a kind, click the line that counts them to see them.
@@ -67,7 +72,8 @@ On an Android phone everything is a tap:
 
 - *Radar*, *Satellite*, *Rainfall* and *Forecast* are along the bottom, with play and the times above them. The button beside the
   colours chooses what to show. Held sideways, the four are down the left side.
-- *Layers*, *Go to* and *More* are at the right. *More* has the tools, the three maps and the settings. What they open slides up from the
+- *7 days*, *Layers*, *Go to* and *More* are at the right. *7 days* is the week's weather where you are, at a place of yours or at a spot you
+  pick, as on a computer. Tap a day to open it. *More* has the tools, the three maps and the settings. What they open slides up from the
   bottom, and its X, a tap on the map or Android's Back puts it away, one thing at a time.
 - Drag to move, pinch to zoom, and hold a finger on the map to read the value there. The radar's name at the top left finds another one.
 - Tornado, severe thunderstorm and flash flood warnings are named and counted in their own colours under the top buttons. One at a
@@ -360,7 +366,15 @@ the map you left, showing the radar or the satellite, whichever was on last.
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once
   the window has been out of sight for five minutes. Warnings never do.
 - `moving.rs` pans, zooms and flies the map, and drifts it on after a throw.
-- `location.rs` asks the system where you are, only when you choose to go there.
+- `location.rs` asks the system where you are, only when you choose to go there or to see its next seven days. The *7 days* button by
+  itself never brings up the system's question: until you've allowed it, the panel offers *Use my location*.
+- `week.rs` is the next seven days at one place, and which place that is. `week/feed.rs` asks the Weather Service for it, only while it's
+  open, and keeps the answer for as long as the service says. This sends the spot's coordinates to the service. `week/read.rs` makes days of the
+  service's half days and hours. Once a day is over only its night is left, so the row says *Tonight* and has no high. A forecast that
+  can't be updated, or is a day old, says so above the days. `week/example.rs` is a real one, for pictures and tests.
+- `ui/week.rs` draws the list of days, `ui/week/hours.rs` a day's temperatures and chances of rain by the hour, `ui/week/pictures.rs` the
+  small pictures of the weather, and `ui/week/scenes.rs` has its states for pictures. Wind is in miles an hour there, or kilometres an hour with
+  Celsius, since few people outside of flying and sailing think in knots. Choosing any unit but knots in the settings changes it there too.
 - `command.rs` lists everything you can do, with its name and key, and `menu.rs` builds the menu bar from
   it.
 - `memory.rs` hands large blocks of memory back to macOS as soon as they're done with, which macOS doesn't do itself.

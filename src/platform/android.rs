@@ -9,6 +9,7 @@ use rune::{App, RenderTier};
 
 use crate::State;
 use crate::geo::Point;
+use crate::location::UNASKED;
 
 /// What the user would call the machine.
 pub const MACHINE: &str = "phone";
@@ -78,8 +79,9 @@ type Hear = Arc<dyn Fn(Result<Point, &'static str>) + Send + Sync>;
 
 /// `Where.kt` waits here for someone to ask, and answers through [`Java_dev_doppler_Where_heard`].
 struct Desk {
-    ask: Mutex<Option<Sender<()>>>,
-    asked: Mutex<Receiver<()>>,
+    /// Each says whether Android may ask the user first.
+    ask: Mutex<Option<Sender<bool>>>,
+    asked: Mutex<Receiver<bool>>,
     hear: Mutex<Option<Hear>>,
 }
 
@@ -98,9 +100,18 @@ impl Locator {
     }
 
     pub fn request(&self) {
-        if let Some(ask) = &*DESK.ask.lock().unwrap_or_else(PoisonError::into_inner) {
-            ask.send(()).ok();
-        }
+        send(true);
+    }
+
+    /// Asks once, and never the user.
+    pub fn request_if_allowed(&self) {
+        send(false);
+    }
+}
+
+fn send(may_ask_the_user: bool) {
+    if let Some(ask) = &*DESK.ask.lock().unwrap_or_else(PoisonError::into_inner) {
+        ask.send(may_ask_the_user).ok();
     }
 }
 
@@ -110,10 +121,10 @@ pub extern "system" fn Java_dev_doppler_Where_begin(_env: *mut std::ffi::c_void,
     rune_notify::android::set_small_icon(alert_icon);
 }
 
-/// Waits until the location is wanted. Its caller is a thread that does nothing else.
+/// Waits until the location is wanted, and says whether the user may be asked first. Its caller is a thread that does nothing else.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_doppler_Where_waitForAsk(_env: *mut std::ffi::c_void, _this: *mut std::ffi::c_void) {
-    DESK.asked.lock().unwrap_or_else(PoisonError::into_inner).recv().ok();
+pub extern "system" fn Java_dev_doppler_Where_waitForAsk(_env: *mut std::ffi::c_void, _this: *mut std::ffi::c_void) -> u8 {
+    DESK.asked.lock().unwrap_or_else(PoisonError::into_inner).recv().unwrap_or(false).into()
 }
 
 /// Takes the answer: a place, or why there's none. The numbers are the same in `Where.kt`.
@@ -130,6 +141,7 @@ fn understood(answer: i32, lat: f64, lon: f64) -> Result<Point, &'static str> {
         0 if lat.is_finite() && lon.is_finite() => Ok(Point::from_lat_lon(lat, lon)),
         1 => Err("Allow location in Settings \u{203a} Apps \u{203a} Doppler \u{203a} Permissions"),
         2 => Err("Location is turned off in your phone\u{2019}s Settings"),
+        4 => Err(UNASKED),
         _ => Err("Couldn\u{2019}t find your location. Try again outside or near a window"),
     }
 }

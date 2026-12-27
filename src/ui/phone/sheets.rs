@@ -27,7 +27,7 @@ pub fn tallest(s: &State) -> f32 {
 
 /// Where the open sheet can be.
 pub fn room(s: &State) -> Option<[f32; 4]> {
-    let is_open = !s.is_picking() && (s.open.is_some() || s.list_open || s.picker.is_some() || panels::is_open(s));
+    let is_open = !s.is_picking() && !s.is_picking_week() && (s.open.is_some() || s.list_open || s.picker.is_some() || panels::is_open(s));
     let [w, h] = s.window;
     is_open.then(|| if is_sideways(s) { [w - SIDE_W - EDGE, 0.0, w, h] } else { [0.0, h - tallest(s), w, h] })
 }
@@ -39,7 +39,7 @@ pub fn is_over_the_map(s: &State) -> bool {
 
 pub fn open(s: &State, cx: &mut Cx<State>) -> Option<El> {
     // The map is what's wanted then, and all of it.
-    if s.is_picking() {
+    if s.is_picking() || s.is_picking_week() {
         return None;
     }
     if s.picker.is_some() {
@@ -52,6 +52,7 @@ pub fn open(s: &State, cx: &mut Cx<State>) -> Option<El> {
         Some(Open::Map | Open::Tools) => sheet(s, "More", None, col().w_full().gap(4.0).child(title(s.theme, "Tools")).child(tools(s)).child(settings(s))),
         Some(Open::Places) => sheet(s, "Your places", None, places(s)),
         Some(Open::Pace) => sheet(s, "Time", None, pace(s)),
+        Some(Open::Week) => headed(s, super::super::week::title(s), Some("Next 7 days"), None, super::super::week::body(s, panels::inner(s) + 4.0), close),
         Some(Open::Hour) => sheet(s, "The past hour of clouds", None, hour(s)),
         Some(Open::Fields) => sheet(s, "What to show", None, choices(s)),
         Some(Open::Models) => sheet(s, "Forecast model", None, models(s)),
@@ -74,15 +75,22 @@ pub fn sheet(s: &State, name: impl Into<String>, before: Option<El>, content: El
 }
 
 pub fn shut_by(s: &State, name: impl Into<String>, before: Option<El>, content: El, close: fn(&mut State)) -> El {
+    headed(s, name, None, before, content, close)
+}
+
+/// With small print under its name.
+fn headed(s: &State, name: impl Into<String>, more: Option<&'static str>, before: Option<El>, content: El, close: fn(&mut State)) -> El {
     let (t, pads) = (s.theme, glass_now().pads);
     let name = name.into();
     let shut = touch("close", "Close").radius(TOUCH / 2.0).fill(t.tint(0.07)).size(TOUCH, TOUCH).press(t.tint(0.1)).on_press(close).child(icon(CLOSE, t.ink()));
     let indent = if before.is_some() { 4.0 } else { 18.0 };
-    let head = row().w_full().pl(indent).pr(10.0).pt(8.0).pb(4.0).gap(2.0).items_center().children(before).child(text(name).role("heading").font(bar_font(19.0, 680.0)).color(t.ink()).grow(1.0).truncate()).child(shut);
-    // The keyboard has the gesture bar under it.
-    let foot = 12.0 + if glass_now().keys > 0.0 { 0.0 } else { pads[2] };
-    let list = col().key("sheet-list").w_full().shrink().min_h(0.0).px(12.0).pb(foot).scroll(ScrollSpec::default()).child(content);
-    put(s, col().child(head).child(list))
+    let more = more.map(|more| text(more).font(bar_font(13.0, 480.0)).color(t.soft()));
+    let names = col().grow(1.0).shrink().min_w(0.0).child(text(name).role("heading").font(bar_font(19.0, 680.0)).color(t.ink()).w_full().truncate()).children(more);
+    let head = row().w_full().pl(indent).pr(10.0).pt(8.0).pb(4.0).gap(2.0).items_center().children(before).child(names).child(shut);
+    // Nothing to read goes under the gesture bar, which the keyboard has under it.
+    let foot = if glass_now().keys > 0.0 { 0.0 } else { pads[2] };
+    let list = col().key("sheet-list").w_full().shrink().min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(content);
+    put(s, col().child(head).child(list).child(el().h(foot)))
 }
 
 /// Against the bottom of the screen, or against its right side.
@@ -392,19 +400,28 @@ fn go_to(s: &State) -> El {
         (true, false) => "Back to one radar",
         (false, _) => "The whole country",
     };
-    let first = group(t).child(go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" }).child(icon(HERE, t.accent()))).child(go(Command::National, country));
+    let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" }).grow(1.0).shrink().min_w(0.0).child(icon(HERE, t.accent()));
+    let first = group(t).child(row().w_full().items_center().child(here).child(week_button(t, State::open_week_here))).child(go(Command::National, country));
     let find = line(t, "find-radar", "Find a radar\u{2026}", Some("By city or its letters".into()), true).on_press(|s: &mut State, tx: &mut Tx| s.open_picker(tx));
     let mut all = col().w_full().gap(6.0).child(first).child(title(t, "Your places"));
     let mut saved = group(t);
     for (i, place) in s.places.iter().enumerate() {
-        saved = saved.child(line(t, format!("go-{i}"), place.name.clone(), None, true).child(dot(10.0, places::color(t, &s.status(place)))).on_press(move |s: &mut State| {
+        let go = line(t, format!("go-{i}"), place.name.clone(), None, true).grow(1.0).shrink().min_w(0.0).child(dot(10.0, places::color(t, &s.status(place)))).on_press(move |s: &mut State| {
             close(s);
             s.visit(i);
-        }));
+        });
+        saved = saved.child(row().key(format!("go-row-{i}")).w_full().items_center().child(go).child(week_button(t, move |s| s.open_week_of(&s.places[i].clone()))));
     }
     let edit = line(t, "edit-places", if s.places.is_empty() { "Save a place\u{2026}" } else { "Edit places and alerts\u{2026}" }, None, true).child(icon(ONWARD, t.soft())).on_press(|s: &mut State| s.open = Some(Open::Places));
-    all = all.child(saved.child(edit)).child(title(t, "Radars"));
+    let spot = line(t, "week-spot", "Next 7 days at another spot\u{2026}", None, true).child(icon(ONWARD, t.soft())).on_press(|s: &mut State| s.pick_week());
+    all = all.child(saved.child(spot).child(edit)).child(title(t, "Radars"));
     all.child(group(t).child(find).child(go(Command::NextRadar, "See this spot from another radar")))
+}
+
+/// Opens the next seven days at the place it's beside.
+fn week_button(t: Theme, press: impl Fn(&mut State) + 'static) -> El {
+    let words = text("7 days").font(bar_font(13.5, 600.0)).color(t.ink());
+    el().px(6.0).child(touch("week", "Next 7 days").px(12.0).gap(6.0).radius(12.0).fill(t.tint(0.08)).press(t.tint(0.1)).on_press(move |s: &mut State| press(s)).child(super::super::week::sign(t, 24.0)).child(words))
 }
 
 /// That alerts stop when this closes. It comes before the places, where someone who is setting them up can't miss it.

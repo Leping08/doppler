@@ -215,6 +215,15 @@ impl Theme {
         }
     }
 
+    /// The moon in pictures of the weather, and clouds.
+    pub fn moon(self) -> Color {
+        Color::srgb(self.pick(0xc3cdea, 0x55618a))
+    }
+
+    pub fn cloud(self) -> Color {
+        Color::srgb(self.pick(0xb9c2d0, 0x6b7684))
+    }
+
     /// Wildfires' names.
     pub fn fire(self) -> Color {
         Color::srgb(self.pick(0xffa27a, 0xa62a02))

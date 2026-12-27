@@ -309,7 +309,7 @@ mod tests {
     fn the_service_gives_a_week_for_a_city_and_says_where_it_has_none() {
         let (tx, updates) = channel();
         let feed = start(move |update| tx.send(update).unwrap());
-        let mut heard = |at: &str| {
+        let heard = |at: &str| {
             let ask = Ask { at: at.into(), celsius: true };
             feed.send(Tell::Want(Some(ask.clone()))).unwrap();
             let (mut halves, mut hours) = (0, 0);

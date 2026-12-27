@@ -335,6 +335,7 @@ impl State {
     pub fn notice(&self) -> Option<&'static str> {
         let empty = self.measure.as_ref().is_some_and(|m| m.from.is_none());
         let picking = self.is_picking().then(|| ui::press("Click the map where the place is", "Tap the map where the place is"));
+        let picking = picking.or(self.is_picking_week().then(|| ui::press("Click the map where you want the next 7 days", "Tap the map where you want the next 7 days")));
         let unset = !self.national && self.rotation.as_ref().is_some_and(|r| r.at.is_none());
         let hint = empty.then(|| ui::press("Click two points to measure between them", "Tap two points to measure between them"));
         let hint = hint.or(self.sectioning().and_then(|s| match (s.line.from, s.line.to) {
@@ -379,11 +380,17 @@ impl State {
         if self.close_menu() {
             return;
         }
+        // A phone's sheet leaves too little of the map to do anything else there.
+        if ui::on_a_phone() && self.is_open(Open::Week) && !self.is_picking_week() {
+            return self.close_week();
+        }
         let ground = self.camera.unproject(at, self.size);
         let snapped = self.snap(at);
         if self.is_picking() {
             // Never a radar's dot: a place saved miles off would be watched in the wrong spot.
             self.name_place(self.location.at.filter(|&p| self.away(p, at) < 10.0).unwrap_or(ground));
+        } else if self.is_picking_week() {
+            self.open_week_at(ground);
         } else if self.metering().is_some() {
             self.rotation = Some(Meter::at(ground));
         } else if self.soundings.on.is_some() {
@@ -534,7 +541,7 @@ impl State {
             Key::Escape if self.measure.is_some() => self.measure = None,
             Key::Escape if self.soundings.on.is_some() => self.close_sounding(),
             Key::Escape if self.editing.is_some() => self.editing = None,
-            Key::Escape if self.is_open(Open::Places) => self.open = None,
+            Key::Escape if self.is_open(Open::Places) || self.is_open(Open::Week) => self.open = None,
             Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
             Key::Escape if self.selected_fire().is_some() => self.fires.selected = None,
             Key::Escape if self.selected_hurricane().is_some() => self.hurricanes.selected = None,
