@@ -1,7 +1,7 @@
 # Doppler
 
-A native app for live NEXRAD radar and National Weather Service warnings, on a Mac and on 64-bit Windows 10 and 11,
-built with [Rune](https://github.com/anomalyco/rune).
+A native app for live NEXRAD radar and National Weather Service warnings, on a Mac, on 64-bit Windows 10 and 11, and on
+Android phones, built with [Rune](https://github.com/anomalyco/rune).
 
 ## Run it
 
@@ -26,8 +26,18 @@ tools/windows-zip.sh
 That holds a folder to unzip anywhere, with `Doppler.exe` to double-click. It isn't signed, so Windows warns the first
 time: *More info*, then *Run anyway*.
 
-For Android phones, `tools/android-app.sh check` builds `target/android/map-check.apk`, which tries out a phone's graphics chip.
-It needs Google's Android tools in `~/Library/Android`, and the script says which. `android/` holds what only that build needs.
+Build `target/android/doppler.apk` for Android 8 and newer, on a Mac:
+
+```sh
+rustup target add aarch64-linux-android
+tools/android-app.sh
+```
+
+It needs Google's Android tools, Java and Kotlin in `~/Library/Android`, and the script says which. It signs the app with the key
+in `~/Library/Application Support/doppler-signing`. Android takes an update only if it's signed with that same key, so keep a copy of
+that folder somewhere safe, and never in this project. Open the file on a phone to install it. Android first asks whether to allow
+apps from wherever it came from. `tools/android-app.sh check` builds `target/android/map-check.apk`, which only tries out a phone's
+graphics chip.
 
 To release, set the version in `Cargo.toml`, push to `main`, then push a matching tag such as
 `v0.1.0`. GitHub signs, notarizes and publishes the app.
@@ -53,7 +63,19 @@ Everything can be done with the mouse:
   show how the forecast for that time changed. While an older one is on show the bar and the map say *Older run*, the timeline has
   only that run's hours, and *Back to newest* in the bar ends it. Older runs are for a single map, not two side by side.
 
-Keys do the same things, and on a Mac the menu bar lists them. On Windows, hold Ctrl where this says ⌘:
+On an Android phone everything is a tap:
+
+- *Radar*, *Satellite*, *Rainfall* and *Forecast* are along the bottom, with play and the times above them. The button beside the
+  colours chooses what to show. Held sideways, the four are down the left side.
+- *Layers*, *Go to* and *More* are at the right. *More* has the tools, the three maps and the settings. What they open slides up from the
+  bottom, and its X, a tap on the map or Android's Back puts it away, one thing at a time.
+- Drag to move, pinch to zoom, and hold a finger on the map to read the value there. The radar's name at the top left finds another one.
+- Tornado, severe thunderstorm and flash flood warnings are named and counted in their own colours under the top buttons. One at a
+  place of yours is there in words. Tap for the list, where your places come first and the urgent ones elsewhere are counted above them.
+- On mobile data, clouds show only their newest picture until you press play, and Doppler first says about how much the past hour takes.
+- Alerts come only while Doppler is on your screen: Android stops apps that aren't. Don't count on it to wake you.
+
+On a computer keys do the same things, and on a Mac the menu bar lists them. On Windows, hold Ctrl where this says ⌘:
 
 | Do this | To |
 | --- | --- |
@@ -329,9 +351,11 @@ the map you left, showing the radar or the satellite, whichever was on last.
   you is kept in `told.json`, so a warning that lasts for days isn't told again each time you open Doppler.
 - `panel.rs` decides what the warnings list and its button say.
 - `platform.rs` picks the file for the system Doppler runs on, and each of those has everything that differs there:
-  `platform/mac.rs`, `platform/windows.rs`, and `platform/other.rs` for the rest, which a new system starts from.
+  `platform/mac.rs`, `platform/windows.rs`, `platform/android.rs`, and `platform/other.rs` for the rest, which a new system starts from.
   `platform/windows/trouble.rs` keeps the log and says on screen what went wrong, and `platform/windows/report.rs` writes its words.
-  `build.rs` puts the icon and the version from `assets/windows/` in the exe.
+  `build.rs` puts the icon and the version from `assets/windows/` in the exe. `android/` has what an Android app needs besides Rust:
+  `DopplerActivity.kt` is its screen, `Where.kt` finds the phone, and the icons are drawn after `assets/icon.svg`.
+- `limits.rs` says how much Doppler keeps in memory, stores and fetches, on a computer and on a phone, all in one place.
 - `recovery.rs` notices sleep, a lost network and a hidden window, and has the feeds catch up. After a
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once
   the window has been out of sight for five minutes. Warnings never do.
@@ -348,6 +372,11 @@ the map you left, showing the radar or the satellite, whichever was on last.
   `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom,
   `ui/satellite.rs` for the clouds' key and their view's own bar, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
+- `ui/phone.rs` puts the screen together on a phone instead, over the same map, and nothing in it is only for Android. `ui/phone/tabs.rs`
+  has the bar and the buttons that stay, `ui/phone/sheets.rs` what slides up, `ui/phone/panels.rs` the tools with panels of their own,
+  `ui/phone/warned.rs` the warnings, and `ui/phone/parts.rs` what those share. `ui/phone/scenes.rs` has the states for pictures.
+  `DOPPLER_PHONE=1` draws it with `--snap` on a computer, for instance with `--scene phone-radar --size 411x918`, and
+  `1.5` in place of `1` makes the words that much larger, as a phone's settings can. The app on a computer never shows it.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 - `check.rs` is a small app of its own, the *Map check*, and never part of Doppler. It puts a phone's graphics chip through
   everything the map can draw, and writes a report of the driver, its limits, its speed and its errors.

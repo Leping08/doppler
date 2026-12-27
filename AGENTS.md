@@ -1,6 +1,6 @@
 # Doppler
 
-A native radar app in Rust for the Mac and Windows, built with [Rune](https://github.com/anomalyco/rune), plus its Nuxt
+A native radar app in Rust for the Mac, Windows and Android phones, built with [Rune](https://github.com/anomalyco/rune), plus its Nuxt
 landing page in `web/`. `README.md` lists the controls and what each source file does. Keep both
 lists current when you change them.
 
@@ -41,6 +41,17 @@ cargo clippy --all-targets --target x86_64-pc-windows-gnu
 - The rest needs a real PC. Ask for `Doppler log.txt` when something fails there.
 - Shaders go through Microsoft's older compiler on Windows, which is stricter. A test in `src/gpu.rs` catches what it is known to refuse.
 
+The phone's layout draws on a Mac too. Look at it upright, sideways, on a small screen and with large words, and check that nothing
+of it shows without `DOPPLER_PHONE`:
+
+```sh
+DOPPLER_PHONE=1 target/debug/doppler --snap /tmp/out.png --settle --scene phone-radar --size 411x918
+DOPPLER_PHONE=1.5 target/debug/doppler --snap /tmp/out.png --settle --scene phone-warned --size 360x780
+```
+
+`tools/android-app.sh` builds the app for Android, which also compiles `src/platform/android.rs`. The key that signs it is outside
+this folder. Never make another, copy it in here or print its password: phones refuse an update signed with any other.
+
 ## Keep it this way
 
 - Fast and clean come first. Panning, zooming and smoothing happen in the shader and never touch the
@@ -51,6 +62,7 @@ cargo clippy --all-targets --target x86_64-pc-windows-gnu
 - A lost connection must never read as "no warnings".
 - What differs between systems is in `src/platform/`, under the same names for each. Only `memory.rs` and `menu/keys.rs`, which
   are the Mac's own, ask which system it is elsewhere.
+- How much is kept and fetched is in `src/limits.rs`. A phone gets less, and on mobile data nothing large comes unasked.
 - Radar data stays in memory and is never written to disk.
 - Map tiles never hold up the radar or warnings, and the embedded map works without them. Keep each source's credit
   on show, cache its tiles only as long as it says, and be gentle with it: these are free, public services.

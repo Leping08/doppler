@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The same in white, for the top of the screen when an alert comes. Android ignores its colours. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="600"
+    android:viewportHeight="600">
+    <group android:translateX="-248" android:translateY="-176">
+        <path android:pathData="M318,536A170,170 0 0 1 488,706" android:strokeColor="#fff" android:strokeWidth="74" android:strokeLineCap="round" />
+        <path android:pathData="M375,381A330,330 0 0 1 643,649" android:strokeColor="#fff" android:strokeWidth="74" android:strokeLineCap="round" />
+        <path android:pathData="M447,233A490,490 0 0 1 791,577" android:strokeColor="#fff" android:strokeWidth="74" android:strokeLineCap="round" />
+        <path android:pathData="M268,706a50,50 0 1 0 100,0a50,50 0 1 0 -100,0" android:fillColor="#fff" />
+    </group>
+</vector>

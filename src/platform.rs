@@ -9,7 +9,10 @@ mod system;
 #[cfg(windows)]
 #[path = "platform/windows.rs"]
 mod system;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(target_os = "android")]
+#[path = "platform/android.rs"]
+mod system;
+#[cfg(not(any(target_os = "macos", windows, target_os = "android")))]
 #[path = "platform/other.rs"]
 mod system;
 
