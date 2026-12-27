@@ -44,8 +44,7 @@ fn points(s: &State) -> Vec<[f32; 2]> {
 
 /// The same line in the window's own coordinates: the half in focus's, while the map is split.
 fn in_window(s: &State) -> Vec<[f32; 2]> {
-    let (left, [w, _]) = s.map_place();
-    let across = left + if s.is_split() { s.focus().pick(0.0, w) } else { 0.0 };
+    let across = if s.is_split() { s.focus().pick(0.0, s.size[0]) } else { 0.0 };
     points(s).into_iter().map(|[x, y]| [x + across, y]).collect()
 }
 
@@ -133,7 +132,7 @@ fn settle(clear: [f32; 4], h: f32, line: &[[f32; 2]], now: usize) -> (usize, [f3
 }
 
 /// The slice, once the line has both its ends.
-pub fn panel(s: &State, cx: &Cx<State>) -> Option<El> {
+pub fn panel(s: &State) -> Option<El> {
     let t = s.theme;
     let section = s.sectioning()?;
     let (from, to) = section.line.from.zip(section.line.to)?;
@@ -142,10 +141,8 @@ pub fn panel(s: &State, cx: &Cx<State>) -> Option<El> {
         return None;
     }
     // What the bars and the panels at the sides leave clear.
-    let right = s.window[0] - MARGIN - if s.list_open { PANEL_W + MARGIN } else { 0.0 };
-    let beside = lead(cx) + 320.0 + MARGIN;
-    let left = if (s.layers_open || s.places_open) && right - beside > 420.0 { beside } else { MARGIN };
-    let left = sun::right(s).map_or(left, |card| card + MARGIN);
+    let left = sun::right(s).map_or(MARGIN, |card| card + MARGIN);
+    let right = if beside_panels(s) - left > 420.0 { beside_panels(s) } else { beside_list(s) };
     // Layers' notes keep their corner unless there's room beside them.
     let lifted = if right - left < MOST_W + 2.0 * NOTES_W { notes_h(s) } else { 0.0 };
     let clear = [left, clear_top(s), right, s.window[1] - dock_h(s) - 2.0 * MARGIN - lifted];

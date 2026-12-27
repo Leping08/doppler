@@ -8,12 +8,12 @@ pub fn view(s: &State) -> El {
     if s.forecast.on {
         return docked(s, forecast::dock(s));
     }
-    let raining = s.rainfall.shown.is_some();
-    let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(
-        switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth),
-    );
-    let bar = col().key("dock").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(if raining { rainfall::instead_of_timeline(t) } else { timeline(s) }).child(controls);
-    docked(s, bar)
+    if let Some(period) = s.rainfall.shown {
+        return docked(s, rainfall::dock(s, period));
+    }
+    let smooth = switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth);
+    let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(smooth);
+    docked(s, col().key("dock").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(timeline(s)).child(controls))
 }
 
 fn docked(s: &State, bar: El) -> El {
@@ -31,9 +31,6 @@ fn dock_middle(s: &State) -> Vec<El> {
     if s.is_split() {
         return vec![compare::focus_button(s), products(s), spacer(), compare::readout(s)];
     }
-    if s.rainfall.shown.is_some() {
-        return vec![products(s), spacer()];
-    }
     let value = match s.national {
         true => national_probe(s).and_then(|p| p.0),
         false => probe(s, s.product).and_then(|p| p.value),
@@ -41,6 +38,7 @@ fn dock_middle(s: &State) -> Vec<El> {
     vec![products(s), spacer(), legend(s, s.shown_product(), value), spacer(), readout(s)]
 }
 
+/// A control that's on or off, and says which.
 pub fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static str, on: bool, flip: fn(&mut State)) -> El {
     row()
         .key(key)
@@ -48,26 +46,28 @@ pub fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static s
         .label(label)
         .checked(on)
         .h(24.0)
-        .px(8.0)
+        .px(6.0)
+        .gap(7.0)
         .items_center()
         .radius(7.0)
-        .fill(t.tint(if on { 0.09 } else { 0.0 }))
-        .hover(t.tint(0.04))
+        .hover(t.tint(0.05))
         .focusable(true)
         .on_press(move |s: &mut State| flip(s))
-        .child(text(name).font(CONTROL).color(if on { t.ink() } else { t.soft() }))
+        .child(text(name).font(CONTROL).color(t.ink()))
+        .child(knob(t, on))
 }
 
 /// What plays the past hour, the hour itself, the time on show, and one radar's tilt.
 fn timeline(s: &State) -> El {
     let t = s.theme;
-    const TIME_W: f32 = 144.0;
+    // A narrow window has the scan's age here.
+    let time_w = if is_narrow(s) { 164.0 } else { 144.0 };
     const TILT_W: f32 = 92.0;
-    const UNFOLD_W: f32 = 58.0;
+    const UNFOLD_W: f32 = 88.0;
     const GAP: f32 = 10.0;
     let folds = s.can(Command::Dealias) && Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
     let extras = [(folds, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
-    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - 2.0 * GAP - extras;
+    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - time_w - 2.0 * GAP - extras;
     let mut bar = row()
         .key("timeline")
         .w_full()
@@ -76,7 +76,7 @@ fn timeline(s: &State) -> El {
         .items_center()
         .child(playing::buttons(s))
         .child(scrubber(s, track))
-        .child(shown_time(s).w(TIME_W));
+        .child(shown_time(s).w(time_w));
     if folds {
         bar = bar.child(switch(t, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
     }
@@ -134,7 +134,7 @@ fn shown_time(s: &State) -> El {
     let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
     let clock = time.to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
     let (color, note) = match (s.at_newest(), s.is_live()) {
-        (true, true) => (t.live(), "Live".to_owned()),
+        (true, true) => (t.live(), s.age().filter(|_| is_narrow(s)).map_or_else(|| "Live".to_owned(), |age| format!("Live \u{b7} {}", ago(age)))),
         (true, false) => (t.amber(), s.age().map_or_else(|| "Latest".to_owned(), ago)),
         (false, _) => (t.amber(), ago((jiff::Timestamp::now().as_second() - time.as_second()).max(0))),
     };

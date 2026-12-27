@@ -86,10 +86,10 @@ fn card_h(told: &Told) -> f32 {
 /// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
 /// would otherwise lie over.
 fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
-    let left = beside_panels(s);
+    let left = MARGIN;
     let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
     let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
-    let right = s.window[0] - MARGIN - if s.list_open { PANEL_W + 8.0 } else { 0.0 };
+    let right = beside_panels(s);
     (s.layers.sun_card && left + W + beside <= right && s.nearby_card().is_none()).then(|| [left, above_dock(s, height + notes_h(s))])
 }
 
@@ -218,17 +218,10 @@ fn panels(s: &State, card: Option<[f32; 4]>) -> Vec<[f32; 4]> {
     let dock = h - dock_h(s) - 2.0 * MARGIN;
     let mut over = vec![[0.0, 0.0, w, 56.0], [0.0, above_dock(s, notes_h(s)), if notes_h(s) > 0.0 { NOTES_W } else { 0.0 }, dock]];
     over.extend(card);
-    if s.layers_open || s.places_open {
-        over.push([0.0, 0.0, s.lead + PANEL_W, dock]);
+    if beside_panels(s) < w - MARGIN {
+        over.push([beside_panels(s), 0.0, w, dock]);
     }
-    if s.list_open {
-        over.push([w - PANEL_W - MARGIN, 0.0, w, dock]);
-    }
-    if s.rainfall.shown.is_some() {
-        over.push([0.0, above_dock(s, 0.0), MARGIN + 560.0, dock]);
-    }
-    let (left, [half, _]) = s.map_place();
-    let shifts = if s.is_split() { vec![left, left + half] } else { vec![left] };
+    let shifts = if s.is_split() { vec![0.0, s.size[0]] } else { vec![0.0] };
     let mut over: Vec<[f32; 4]> = shifts.into_iter().flat_map(|by| over.iter().map(move |r| [r[0] - by, r[1], r[2] - by, r[3]])).collect();
     over.push([0.0, dock, s.size[0], h]);
     over.extend(covered(s));
@@ -260,13 +253,13 @@ pub fn scene(s: &mut State) {
 /// As the layer is when it's first turned on.
 pub fn scene_plain(s: &mut State) {
     scene(s);
-    (s.layers.sun_card, s.layers_open) = (false, true);
+    (s.layers.sun_card, s.open) = (false, Some(Open::Layers));
 }
 
 /// With the ring, which is off until it's asked for.
 pub fn scene_ring(s: &mut State) {
     scene(s);
-    (s.layers.sun_ring, s.layers_open) = (true, true);
+    (s.layers.sun_ring, s.open, s.options_of) = (true, Some(Open::Layers), Some(crate::layers::Layer::Sun));
 }
 
 /// Sunset across the whole country, told for the middle of it.
@@ -304,7 +297,7 @@ pub fn scene_storm(s: &mut State) {
 /// With every panel open that could be in its way.
 pub fn scene_crowded(s: &mut State) {
     scene(s);
-    (s.layers_open, s.list_open, s.layers.stations, s.layers.cells) = (true, true, true, true);
+    (s.open, s.list_open, s.layers.stations, s.layers.cells) = (Some(Open::Places), true, true, true);
 }
 
 #[cfg(test)]
@@ -323,7 +316,7 @@ mod tests {
         let mut s = State::new();
         assert!(!s.layers.sun_card && !s.can(Command::Layer(Layer::SunCard)));
         scene(&mut s);
-        (s.window, s.lead) = (s.size, 90.0);
+        s.window = s.size;
         assert!(card(&s).is_some() && right(&s).is_some());
         s.layers.sun_card = false;
         assert!(card(&s).is_none() && right(&s).is_none(), "nothing makes room for it");
@@ -367,33 +360,29 @@ mod tests {
     #[test]
     fn the_card_never_lies_over_a_panel() {
         for window in [[920.0, 560.0], [1280.0, 820.0]] {
-            for open in 0..32 {
+            for open in 0..16 {
                 let on = |bit: u32| open >> bit & 1 == 1;
                 let mut s = State::new();
                 scene(&mut s);
-                (s.window, s.size, s.lead) = (window, window, 90.0);
-                (s.list_open, s.layers_open) = (on(0), on(1));
-                s.places_open = on(2) && !on(1);
-                if on(3) {
+                (s.window, s.size) = (window, window);
+                if on(2) {
                     s.show_rainfall(Period::Day);
                 }
-                if on(4) {
+                (s.list_open, s.open) = (on(0), on(1).then_some(Open::Places));
+                if on(3) {
                     let [a, b] = [250.0, 70.0].map(|bearing| geo::destination(s.site.at, 90_000.0, bearing));
                     s.section = Some(crate::section::Section::between(a, b));
                 }
                 let h = card_h(&told(&s).unwrap());
                 let Some([left, top]) = card_at(&s, h) else {
-                    assert!(window[0] < 1000.0 || on(0) && (on(1) || on(2) || on(4)), "there was room: {open:b}");
+                    assert!(window[0] < 1000.0 || on(0) && on(1) && on(3), "there was room: {open:b}");
                     continue;
                 };
                 let card = [left, top, left + W, top + h];
                 let bar = window[1] - dock_h(&s) - 2.0 * MARGIN;
                 assert!(top >= 52.0 && card[3] <= bar, "{card:?} in {window:?}, {open:b}");
-                if on(0) {
-                    assert!(card[2] <= window[0] - PANEL_W - MARGIN, "over the warnings: {open:b}");
-                }
-                let panel = if on(1) { LAYERS_W } else if s.places_open { PANEL_W } else { -90.0 };
-                assert!(left >= 90.0 + panel, "over the panel at the left: {open:b}");
+                let panels = on(0) as usize + on(1) as usize;
+                assert!(card[2] <= window[0] - MARGIN - panels as f32 * PANEL_W, "over a panel at the right: {open:b}");
             }
         }
     }

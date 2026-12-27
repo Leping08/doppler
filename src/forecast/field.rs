@@ -38,6 +38,30 @@ pub enum Field {
     SmokeOverhead,
 }
 
+/// What fields are listed under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Falling,
+    Temperature,
+    Wind,
+    Storms,
+    Smoke,
+}
+
+impl Group {
+    pub const ALL: [Group; 5] = [Group::Falling, Group::Temperature, Group::Wind, Group::Storms, Group::Smoke];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Group::Falling => "Rain and snow",
+            Group::Temperature => "Temperature",
+            Group::Wind => "Wind and pressure",
+            Group::Storms => "Storms",
+            Group::Smoke => "Smoke",
+        }
+    }
+}
+
 /// What reaches the ground.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -114,19 +138,24 @@ impl Field {
         }
     }
 
-    /// For the button that shows it.
+    /// For choosing it by.
     pub fn short_name(self) -> &'static str {
         match self {
-            Field::Radar => "Radar",
+            Field::Rate => "Rain and snow rate",
             Field::Precipitation => "Total rain",
             Field::Snowfall => "Total snow",
-            Field::Temperature => "Temp",
             Field::Gusts => "Gusts",
-            Field::Cape => "Energy",
-            Field::Helicity => "Rotation",
-            Field::Smoke => "Smoke",
-            Field::SmokeOverhead => "Sky smoke",
             other => other.name(),
+        }
+    }
+
+    pub fn group(self) -> Group {
+        match self {
+            Field::Radar | Field::Rate | Field::Precipitation | Field::Snowfall => Group::Falling,
+            Field::Temperature | Field::DewPoint => Group::Temperature,
+            Field::Wind | Field::Gusts | Field::Pressure => Group::Wind,
+            Field::Cape | Field::Helicity => Group::Storms,
+            Field::Smoke | Field::SmokeOverhead => Group::Smoke,
         }
     }
 

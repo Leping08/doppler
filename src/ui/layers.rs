@@ -1,82 +1,72 @@
-//! The panel that chooses the map and turns its layers and tools on and off.
+//! The layers menu: what's drawn on the map besides the radar and the warnings.
 
+use super::menus::{divider, toggle};
 use super::*;
 use crate::layers::Layer;
-use crate::theme::Appearance;
 
-const LAYERS: [Command; 9] = [
-    Command::Layer(Layer::Cells),
-    Command::Layer(Layer::Satellite),
-    Command::Layer(Layer::Stations),
-    Command::Layer(Layer::Fires),
-    Command::Layer(Layer::Hurricanes),
-    Command::Layer(Layer::Sun),
-    Command::Layer(Layer::SunCard),
-    Command::Layer(Layer::SunRing),
-    Command::Layer(Layer::Names),
-];
-const FORECAST: [Command; 2] = [Command::Forecast, Command::Layer(Layer::Values)];
-const RAINFALL: [Command; 3] = [Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)];
-const VIEWS: [Command; 2] = [Command::Compare, Command::Section];
+const WEATHER: [Layer; 5] = [Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Hurricanes, Layer::Fires];
+const ON_THE_MAP: [Layer; 3] = [Layer::Names, Layer::Sun, Layer::Values];
+/// What adds to the sun's layer, listed under it.
+const SUN: [Layer; 2] = [Layer::SunCard, Layer::SunRing];
 
-pub fn button(s: &State) -> El {
-    let sheets = "M7 1.6L12.6 4.8L7 8L1.4 4.8ZM1.4 7.4L7 10.6L12.6 7.4M1.4 10L7 13.2L12.6 10";
-    let name = if s.layers_open { "Hide layers" } else { "Layers" };
-    round_button(s.theme, "layers", name, icon(s.theme, sheets, s.layers_open), |s, _| s.toggle_layers())
+/// How many of the layers listed are on the map now.
+pub fn how_many_on(s: &State) -> usize {
+    WEATHER.into_iter().chain(ON_THE_MAP).filter(|layer| s.is_layer_on(*layer) && s.can_toggle_layer(*layer)).count()
 }
 
-pub fn panel(s: &State, cx: &Cx<State>) -> El {
+pub fn rows(s: &State) -> El {
     let t = s.theme;
-    // What adds to something else is only listed with that.
-    let applies = |c: &&Command| match c {
-        Command::Layer(layer @ (Layer::SunCard | Layer::SunRing | Layer::Values)) => s.can_toggle_layer(*layer),
-        _ => true,
-    };
-    let rows = |commands: &[Command]| commands.iter().filter(applies).fold(col().w_full().padding(6.0).gap(1.0), |rows, c| rows.child(command_row(s, *c)));
-    let list = col().key("layers-list").w_full().shrink().min_h(0.0).scroll(ScrollSpec::default());
-    // Under the clouds' own row, which comes second.
-    let layers = rows(&LAYERS[..2]).pb(0.0).children((!s.forecast.on).then(|| satellite::kinds(s)));
-    let list = list.child(col().w_full().padding(6.0).child(map(s))).child(rule(t)).child(layers).child(rows(&LAYERS[2..]).pt(0.0)).child(rule(t)).child(rows(&FORECAST)).child(rule(t)).child(rows(&RAINFALL)).child(rule(t)).child(rows(&VIEWS));
-    let panel = solid(glass(t, col().child(list))).key("layers-panel").w(LAYERS_W).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("layers-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
+    let mut rows = col().w_full().child(heading(t, "Weather"));
+    for layer in WEATHER {
+        rows = rows.child(layer_row(s, layer)).children((layer == Layer::Satellite && has_options_open(s, layer)).then(|| satellite::kinds(s)));
+    }
+    rows = rows.child(divider(t)).child(heading(t, "On the map"));
+    // A forecast's values are only listed over one.
+    for layer in ON_THE_MAP.into_iter().filter(|layer| *layer != Layer::Values || s.can_toggle_layer(*layer)) {
+        rows = rows.child(layer_row(s, layer));
+        if layer == Layer::Sun && has_options_open(s, layer) {
+            rows = rows.children(SUN.map(|part| layer_row(s, part).pl(32.0)));
+        }
+    }
+    rows
 }
 
-fn map(s: &State) -> El {
-    let maps = [(Appearance::Dark, "Dark", "Dark"), (Appearance::Light, "White", "White"), (Appearance::Satellite, "Satellite", "Satellite")];
-    let now = match s.theme {
-        Theme::Dark => Appearance::Dark,
-        Theme::Light => Appearance::Light,
-        Theme::Satellite => Appearance::Satellite,
-    };
-    settings::choice(s.theme, "Map", &maps, now, State::set_appearance)
+/// Whether a layer has choices of its own that apply now.
+fn has_options(s: &State, layer: Layer) -> bool {
+    matches!(layer, Layer::Satellite | Layer::Sun) && s.is_layer_on(layer) && s.can_toggle_layer(layer)
 }
 
-/// A command that turns something on, with its key and whether it is.
-pub fn command_row(s: &State, command: Command) -> El {
-    let (t, on, can) = (s.theme, s.is_on(command) == Some(true), s.can(command));
-    let key = command.key().unwrap_or_default().to_uppercase();
-    let (track, knob) = (if on { t.accent() } else { t.tint(0.16) }, if on { 14.0 } else { 2.0 });
-    let toggle = el().size(28.0, 16.0).radius(8.0).fill(track).child(el().absolute(knob, 2.0).size(12.0, 12.0).radius(6.0).fill(Color::srgb(0xffffff)));
+fn has_options_open(s: &State, layer: Layer) -> bool {
+    s.options_of == Some(layer) && has_options(s, layer)
+}
+
+fn layer_row(s: &State, layer: Layer) -> El {
+    let command = Command::Layer(layer);
+    let why_not = if s.forecast.on { "Live only" } else { "Zoom in to use" };
+    let row = toggle(s, command, (!s.can(command)).then_some(why_not)).on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx));
+    row.children(has_options(s, layer).then(|| options_button(s, layer)))
+}
+
+/// Shows a layer's own choices under it, and says which picture the clouds are.
+fn options_button(s: &State, layer: Layer) -> El {
+    let (t, open) = (s.theme, has_options_open(s, layer));
+    let (name, spoken) = if layer == Layer::Satellite { (s.layers.clouds.name(), "Choose the cloud picture") } else { ("Options", "Sunrise and sunset options") };
     row()
-        .key(command.name())
-        .role("switch")
-        .label(command.name())
-        .checked(on)
-        .disabled(!can)
-        .w_full()
-        .h(34.0)
-        .px(10.0)
-        .gap(8.0)
+        .key("options")
+        .role("button")
+        .label(spoken)
+        .h(22.0)
+        .px(8.0)
+        .gap(6.0)
         .items_center()
-        .radius(8.0)
+        .radius(6.5)
+        .fill(t.tint(0.07))
         .hover(t.tint(0.05))
+        .press(t.tint(0.09))
         .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx))
-        .child(text(command.name()).font(STRONG).color(if can { t.ink() } else { t.soft().alpha(0.5) }))
-        .child(spacer())
-        // Nothing here is ever off for another reason. A section would bring the radar back.
-        .child(text(if can { key } else if s.forecast.on && command != Command::Section { "Live only".to_owned() } else { "Zoom in to use".to_owned() }).font(SMALL).color(t.soft()))
-        .child(toggle)
+        .on_press(move |s: &mut State| s.options_of = (!open).then_some(layer))
+        .child(text(name).font(CONTROL).color(t.ink()))
+        .child(if open { chevron_up(t) } else { chevron(t) })
 }
 
 #[cfg(test)]
@@ -84,10 +74,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_layer_has_its_place_in_the_panel() {
+    fn every_layer_has_its_place_in_the_menu() {
         for layer in Layer::ALL {
-            let places = LAYERS.iter().chain(&FORECAST).filter(|c| **c == Command::Layer(layer)).count();
+            let places = WEATHER.iter().chain(&ON_THE_MAP).chain(&SUN).filter(|listed| **listed == layer).count();
             assert_eq!(places, 1, "{layer:?}");
         }
+    }
+
+    #[test]
+    fn the_count_leaves_out_layers_that_a_forecast_hides() {
+        let mut s = State::new();
+        for layer in Layer::ALL {
+            if s.is_layer_on(layer) {
+                s.toggle_layer(layer);
+            }
+        }
+        assert_eq!(how_many_on(&s), 0);
+        (s.layers.stations, s.layers.names) = (true, true);
+        assert_eq!(how_many_on(&s), 2);
+        s.show_forecast();
+        assert_eq!(how_many_on(&s), 1);
     }
 }

@@ -20,12 +20,23 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 
 ## Use it
 
+Everything can be done with the mouse:
+
+- *Radar*, *Rainfall* and *Forecast* at the top left change what the map shows. The radar's name beside them finds another one.
+- *Layers* turns on what's drawn over the map, with a tick beside what's on and the number of them on the button. *Tools* measures,
+  and puts two maps side by side. *Go to* has your location, the whole country, your places and other radars. *Map* has the three
+  maps and the settings.
+- The bar at the bottom goes with what the map shows. Over a forecast, the button at its lower left chooses what to show, and the one
+  on the violet strip chooses the model and says which run it's from.
+
+Keys do the same things, and the menu bar lists them:
+
 | Do this | To |
 | --- | --- |
 | Drag, or scroll with two fingers | Pan |
 | Pinch, turn a mouse wheel, or hold ⌘ and scroll | Zoom, down to single streets and buildings |
 | G | Next map: dark, white, or satellite photos with roads and names on them |
-| Click a dot, or press ⌘K | Change radar |
+| Click a dot or the radar's name, or press ⌘K | Change radar |
 | Click a warning | Read it, see the storm's path, and when it comes near your places |
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
@@ -51,9 +62,9 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | A | Wildfires burning now in the US, and the ground they've burned. Click one for its size, containment and latest report. Smaller ones appear as you zoom in |
 | J | Hurricane tracks: the National Hurricane Center's forecast for each tropical storm, with where it has been, how strong it may be, the cone its centre may stay in, and coasts under a watch or warning. Click one for more, or choose it in the list to go there |
-| U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. The layers panel can add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
+| U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. The layers menu can add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
 | H | Road and county names, which appear as you zoom in |
-| Y | Show every layer and view in one panel |
+| Y | Open the layers menu |
 | N, or zoom out | Show the whole country. Zoom in anywhere to return to live radar |
 | S | Smooth, or show raw bins |
 | W | Show the warnings list |
@@ -98,7 +109,8 @@ left.
   out a pixel blends the colours of all the cells under it, so that small showers neither vanish nor flicker.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Smoothing rounds off the
-  cells and never goes past the values around it. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar.
+  cells and never goes past the values around it. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and
+  `ui/forecast/choose.rs` has the cards that choose the field and the model.
   Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
 - `forecast/isobars.rs` finds the highs and lows and where to write the lines' values, once for each picture. It works from
   a smoothed copy, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
@@ -155,7 +167,7 @@ left.
   hour, all at full detail. It keeps only the tiles of a picture that have something in them.
 - `national.rs` moves between one radar and the whole country.
 - `rainfall.rs` fetches MRMS rainfall totals, which come hourly and run to the time shown rather than to
-  now. The one made with the most rain gauges arrives about an hour late. If it's missing, the card says
+  now. The one made with the most rain gauges arrives about an hour late. If it's missing, the bar says
   what stands in for it. They are estimates, and snow counts as the water in it.
 - `cells.rs` reads the radar's own storm tracking and circulation products. They are estimates too: they
   miss storms and flag false ones.
@@ -209,7 +221,7 @@ left.
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
   minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
   is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
-  is straight up. Both are off until you turn them on in the layers panel. While a past scan is on show, the sun is
+  is straight up. Both are off until you turn them on in the layers menu. While a past scan is on show, the sun is
   where it was then. `ui/sun.rs` draws the card and the ring.
 - `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches.
@@ -233,8 +245,10 @@ left.
 - `prefs.rs` keeps your settings and where you left off, and `units.rs` writes every measurement. `files.rs` saves
   both your settings and your places without losing a file it couldn't read.
 - `names.rs` holds county names and interstate shields.
+- `menus.rs` keeps track of which menu, card or panel is open: one at a time, and a click on the map closes most of them.
 - `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
-  `ui/dock.rs` along the bottom, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
+  `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom, the
+  panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `theme.rs` holds the colours of the controls and of the dark, white and satellite maps.
 

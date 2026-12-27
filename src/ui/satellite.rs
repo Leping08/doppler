@@ -25,7 +25,7 @@ fn words(kind: Kind, status: Status, scanned: bool) -> String {
         Kind::Visible => ("Visible clouds", "visible clouds"),
     };
     match status {
-        Status::Shown { dark: Dark::All, .. } if !kind.has_night() => "Too dark for visible clouds. Press E for infrared.".to_owned(),
+        Status::Shown { dark: Dark::All, .. } if !kind.has_night() => "Too dark for visible clouds. Choose Infrared in Layers.".to_owned(),
         Status::Shown { ms, behind_ms, partial, dark, origin } => {
             let gap = behind_ms.map(|gap| (gap.abs() + 30_000) / 60_000).unwrap_or_default();
             let when = match behind_ms {
@@ -93,8 +93,7 @@ pub fn kinds(s: &State) -> El {
         let some = Kind::ALL.into_iter().filter(|k| k.needs_sun() == by_day);
         group = group.child(some.fold(row().w_full(), |line, kind| line.child(choice(s, kind))));
     }
-    let key = Command::NextClouds.key().unwrap_or_default().to_uppercase();
-    row().w_full().px(10.0).pb(6.0).gap(9.0).items_center().child(group.shrink()).child(text(key).font(SMALL).color(t.soft()))
+    row().w_full().px(9.0).pb(6.0).child(group)
 }
 
 fn choice(s: &State, kind: Kind) -> El {
@@ -121,7 +120,7 @@ mod tests {
     #[test]
     fn night_and_a_backup_picture_are_said_plainly() {
         let words = |dark, origin| words(Kind::Visible, shown(None, false, dark, origin), true);
-        assert_eq!(words(Dark::All, Origin::Files), "Too dark for visible clouds. Press E for infrared.");
+        assert_eq!(words(Dark::All, Origin::Files), "Too dark for visible clouds. Choose Infrared in Layers.");
         assert!(words(Dark::Some, Origin::Files).ends_with("Too dark where striped"));
         assert!(words(Dark::None, Origin::NowCoast).ends_with("less sharp"));
         assert_eq!(Kind::Visible.next(), Kind::Infrared, "as the note promises");

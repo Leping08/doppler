@@ -10,7 +10,8 @@ use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::palette::{Moment, Product};
 use crate::sweep::Sweep;
-use crate::ui::{LAYERS_W, MARGIN, PANEL_W};
+use crate::menus::Open;
+use crate::ui::{BESIDE, MARGIN, PANEL_W};
 
 /// The least room a half needs, in points. It holds a half's header.
 const NARROWEST: f32 = 240.0;
@@ -59,13 +60,12 @@ impl Compare {
     }
 }
 
-/// Where the map goes in a window split in two: its left edge, and the size of a half. `left` and
-/// `right` are what open panels take. One there's no room beside lies over the map instead.
-fn halves([w, h]: [f32; 2], left: f32, right: f32) -> (f32, [f32; 2]) {
-    let fits = |taken: f32| w - taken >= 2.0 * NARROWEST;
-    let right = if fits(right) { right } else { 0.0 };
-    let left = if fits(left + right) { left } else { 0.0 };
-    (left, [(w - left - right) / 2.0, h])
+/// The size of a half of a window split in two, beside as many of the panels open at the right as leave enough. The
+/// rest lie over the map instead.
+fn half([w, h]: [f32; 2], panels: usize) -> [f32; 2] {
+    let room = |panels: usize| if panels == 0 { w } else { w - 2.0 * MARGIN - panels as f32 * PANEL_W - (panels - 1) as f32 * BESIDE };
+    let beside = (0..=panels).rev().map(room).find(|room| *room >= 2.0 * NARROWEST);
+    [beside.unwrap_or(w) / 2.0, h]
 }
 
 /// The camera that shows the same ground in a map of another size: whatever fits in a circle.
@@ -249,22 +249,16 @@ impl State {
 
     // ---- room in the window
 
-    /// Where the map goes in the window: its left edge, and the size of a half, or of all of it
-    /// while it's whole. Halves make room for open panels, which would hide most of one.
-    pub fn map_place(&self) -> (f32, [f32; 2]) {
-        if !self.is_split() {
-            return (0.0, self.window);
-        }
-        let panel = [(self.places_open, PANEL_W), (self.layers_open, LAYERS_W)].into_iter().filter(|p| p.0).map(|p| p.1).fold(0.0, f32::max);
-        let left = if panel > 0.0 { self.lead + panel + MARGIN } else { 0.0 };
-        let right = if self.list_open { PANEL_W + 2.0 * MARGIN } else { 0.0 };
-        halves(self.window, left, right)
+    /// The map's size: a half's, or the window's while it's whole. Halves make room for the panels at the right, which
+    /// would hide most of one. Menus come and go too fast for that.
+    pub fn map_size(&self) -> [f32; 2] {
+        if self.is_split() { half(self.window, self.list_open as usize + self.is_open(Open::Places) as usize) } else { self.window }
     }
 
     /// Takes up a new layout of the map, keeping the ground that was in view, and says whether there
     /// was one. A flight in progress lands on the same ground too.
     pub fn fit(&mut self) -> bool {
-        let (from, to) = (self.size, self.map_place().1);
+        let (from, to) = (self.size, self.map_size());
         if self.window[0] == 0.0 || from[0] == 0.0 || from == to {
             return false;
         }
@@ -361,7 +355,7 @@ mod tests {
         // As far as the nearest edge, in metres.
         let reach = |s: &State| s.size[0].min(s.size[1]) as f64 / 2.0 / s.camera.scale() / s.camera.center.per_metre();
         let (before, whole) = (s.camera, reach(&s));
-        let changes: [fn(&mut State); 5] = [State::toggle_compare, |s| s.list_open = true, |s| s.places_open = true, |s| s.list_open = false, |s| s.places_open = false];
+        let changes: [fn(&mut State); 5] = [State::toggle_compare, |s| s.list_open = true, |s| s.open = Some(Open::Places), |s| s.list_open = false, |s| s.open = None];
         for change in changes {
             change(&mut s);
             assert!(s.fit() && !s.fit(), "it settles at once");
@@ -399,10 +393,10 @@ mod tests {
     #[test]
     fn halves_make_room_for_panels_that_leave_enough() {
         let small = [920.0, 560.0];
-        assert_eq!(halves(small, 0.0, 348.0), (0.0, [286.0, 560.0]));
-        assert_eq!(halves(small, 426.0, 0.0), (426.0, [247.0, 560.0]));
-        assert_eq!(halves(small, 426.0, 348.0), (0.0, [286.0, 560.0]), "with both open, one lies over the map");
-        assert_eq!(halves([1280.0, 820.0], 426.0, 348.0), (426.0, [253.0, 820.0]));
+        assert_eq!(half(small, 0), [460.0, 560.0]);
+        assert_eq!(half(small, 1), [286.0, 560.0]);
+        assert_eq!(half(small, 2), [286.0, 560.0], "with both open, one lies over the map");
+        assert_eq!(half([1280.0, 820.0], 2), [302.0, 820.0]);
     }
 
     #[test]

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::alerts::Warning;
 use crate::geo::{self, Camera, Point};
+use crate::menus::Open;
 use crate::{Link, State, files, ui, zones};
 
 /// Long enough for "Grandma and Grandpa's house", short enough for a map and a notification.
@@ -149,16 +150,6 @@ fn field(name: &str) -> TextEdit {
 }
 
 impl State {
-    pub fn toggle_places(&mut self) {
-        (self.picker, self.editing, self.layers_open) = (None, None, false);
-        self.places_open = !self.places_open;
-    }
-
-    /// Shows the places' panel, in the spot the layers' would have.
-    pub fn open_places(&mut self) {
-        (self.places_open, self.layers_open) = (true, false);
-    }
-
     /// Whether a place is under a warning. The last list still counts while a new one can't be
     /// had, but only for what it warned of: it never makes a place clear.
     pub fn status(&self, place: &Place) -> Status<'_> {
@@ -187,7 +178,7 @@ impl State {
     /// Asks what to call a new place.
     pub fn name_place(&mut self, at: Point) {
         if valid(&Place::new("", at)) {
-            self.open_places();
+            self.open = Some(Open::Places);
             self.editing = Some(Editing::Naming { at, name: field("") });
         } else {
             self.say("That\u{2019}s too far off the map to save");
@@ -249,8 +240,8 @@ impl State {
         }
         let mut to = Camera::around(at, 90_000.0, self.size);
         // Centre it in the part of the map the panel leaves clear. Halves make room for the panel.
-        if !self.is_split() {
-            to.pan(ui::PANEL_W / 2.0, 0.0);
+        if self.is_open(Open::Places) && !self.is_split() {
+            to.pan(-ui::PANEL_W / 2.0, 0.0);
         }
         self.fly(to);
     }
@@ -490,11 +481,11 @@ mod tests {
     }
 
     #[test]
-    fn a_places_panel_takes_the_layers_panels_spot() {
+    fn naming_a_place_takes_over_from_an_open_menu() {
         let mut s = State::new();
-        s.toggle_layers();
+        s.toggle(Open::Layers);
         s.name_place(Point::from_lat_lon(35.3, -97.5));
-        assert!(s.places_open && !s.layers_open);
+        assert!(s.is_open(Open::Places));
     }
 
     #[test]

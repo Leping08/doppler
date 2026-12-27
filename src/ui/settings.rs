@@ -69,7 +69,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         choice(t, "Wind and radar velocity", &winds, units.wind, |s, wind| s.units = Units { wind, ..s.units }),
         choice(t, "Temperature", &temperatures, units.temperature, |s, temperature| s.units = Units { temperature, ..s.units }),
     ];
-    let radar = SWITCHES.map(|c| layers::command_row(s, c));
+    let radar = SWITCHES.map(|c| switch_row(s, c));
     let note = "Doppler reopens with the radar, view and layers you left. Wording quoted from the Weather Service keeps its own units.";
     col()
         .w_full()
@@ -90,6 +90,27 @@ fn group(t: Theme, name: Option<&'static str>, rows: Vec<El>) -> El {
         Some(name) => group.child(heading(t, name)).child(rows),
         None => group.child(rows),
     }
+}
+
+fn switch_row(s: &State, command: Command) -> El {
+    let (t, on, can) = (s.theme, s.is_on(command) == Some(true), s.can(command));
+    row()
+        .key(command.name())
+        .role("switch")
+        .label(command.name())
+        .checked(on)
+        .disabled(!can)
+        .w_full()
+        .h(34.0)
+        .px(10.0)
+        .items_center()
+        .radius(8.0)
+        .hover(t.tint(0.05))
+        .focusable(true)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx))
+        .child(text(command.name()).font(STRONG).color(if can { t.ink() } else { t.soft().alpha(0.5) }))
+        .child(spacer())
+        .child(knob(t, on))
 }
 
 /// One of a few, each with its name as shown and as spoken. A press applies it and saves it.

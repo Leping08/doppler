@@ -190,9 +190,4 @@ impl State {
     pub fn selected_fire(&self) -> Option<&fires::Fire> {
         self.fires.selected().filter(|_| self.layers.fires)
     }
-
-    pub fn toggle_layers(&mut self) {
-        (self.picker, self.editing, self.places_open) = (None, None, false);
-        self.layers_open = !self.layers_open;
-    }
 }

@@ -1,41 +1,42 @@
-//! The rainfall card: which period, what time it covers, its colours and the amount at the pointer.
+//! Rainfall's own bar: which period, what time it covers, its colours and the amount at the pointer.
 
 use super::*;
 use crate::rainfall::{BANDS, MM_PER_INCH, Reading, Total, View, band, example};
 
-const W: f32 = 560.0;
-pub const H: f32 = 96.0;
-const PAD: f32 = 10.0;
 const BAND_W: f32 = 24.0;
-const CAVEAT: &str = "Estimates, weaker in mountains and far from radars. Snow counts as the water in it.";
+const CAVEAT: &str = "Estimates, weaker in mountains and far from radars. Snow counts as water.";
 const ELSEWHERE: &str = "Totals aren\u{2019}t available here, only in the lower 48 states and nearby.";
 
-/// It sits over the dock at the left, where the warnings list leaves room for it.
-pub fn card(s: &State, period: Period) -> El {
+/// The rows of rainfall's bar, in place of the radar's.
+pub fn dock(s: &State, period: Period) -> El {
     let t = s.theme;
     let total = s.rainfall.total();
     let (words, color) = covering(s, period, total);
     let head = row()
         .w_full()
-        .h(26.0)
-        .gap(10.0)
+        .h(28.0)
+        .gap(12.0)
         .items_center()
         .child(periods(t, period))
         .child(text(words).font(CLOCK).color(color))
         .child(spacer())
         .child(amount(s, total))
-        .child(close(t));
+        .child(dock::switch(t, "smooth", "Smooth", "Smooth the rainfall", s.smooth, |s| s.smooth = !s.smooth));
     let view = total.map(|total| {
         let corner = |at: [f32; 2]| s.camera.unproject(at, s.size);
         total.between(corner([0.0; 2]), corner(s.size))
     });
     let (note, color) = note(s, total, view);
-    let key = row().w_full().h(30.0).gap(12.0).items_center().child(scale(s, total)).child(text(note).font(SMALL).color(color).shrink().truncate());
     let last = if view == Some(View::NoData) { ELSEWHERE } else { CAVEAT };
-    let content = col().role("group").label(period.name()).w(W).h(H).px(PAD).pt(7.0).gap(5.0).child(head).child(key).child(text(last).font(SMALL).color(t.soft()));
-    let top = (s.window[1] - dock_h(s) - MARGIN - 2.0 - 8.0 - H).max(52.0);
-    let card = solid(glass(t, content)).key("rainfall-card").on_wheel(|_: &mut State, _, _| true);
-    el().key("rainfall-place").absolute(MARGIN, top).frame_motion(Anim::INSTANT).child(card)
+    let notes = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(1.0)
+        .child(text(note).font(SMALL).color(color).w_full().truncate())
+        .child(text(last).font(SMALL).color(t.soft()).w_full().truncate());
+    let key = row().w_full().h(34.0).gap(14.0).items_center().child(scale(s, total)).child(notes);
+    col().key("dock").role("group").label(period.name()).w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(head).child(key)
 }
 
 /// Such as "24 hours to 8:00 AM".
@@ -88,26 +89,9 @@ fn amount(s: &State, total: Option<&Total>) -> El {
 
 fn periods(t: Theme, shown: Period) -> El {
     Period::ALL.into_iter().fold(segments(t, "periods", "Rainfall period"), |group, period| {
-        let words = format!("{} hr", period.hours());
-        group.child(segment(t, words, period.name(), period == shown).h(21.0).px(8.0).on_press(move |s: &mut State| s.show_rainfall(period)))
+        let words = format!("{} hours", period.hours());
+        group.child(segment(t, words, period.name(), period == shown).h(23.0).px(10.0).on_press(move |s: &mut State| s.show_rainfall(period)))
     })
-}
-
-fn close(t: Theme) -> El {
-    let cross = Shape::new().stroke(vec![[1.5, 1.5], [7.5, 7.5]], 1.4, t.soft()).stroke(vec![[7.5, 1.5], [1.5, 7.5]], 1.4, t.soft());
-    row()
-        .key("rainfall-close")
-        .role("button")
-        .label("Back to the radar")
-        .help("Back to the radar")
-        .size(22.0, 22.0)
-        .items_center()
-        .justify_center()
-        .radius(6.5)
-        .hover(t.tint(0.07))
-        .focusable(true)
-        .on_press(State::hide_rainfall)
-        .child(canvas(cross).size(9.0, 9.0))
 }
 
 /// Each band's colour and where it starts, with a mark at the pointer's.
@@ -145,12 +129,6 @@ pub fn bands(t: Theme, depths: &[(String, Vec<[u8; 4]>)], unit: String, marked: 
 fn short(depth: &str) -> String {
     let number = depth.split(' ').next().unwrap_or_default();
     if number.contains('.') { number.trim_end_matches('0').trim_end_matches('.').to_owned() } else { number.to_owned() }
-}
-
-/// The loop is the radar's. A total comes once an hour, so there's nothing to play.
-pub fn instead_of_timeline(t: Theme) -> El {
-    let words = "Radar hidden while rainfall is on. Choose a product to bring it back.";
-    row().key("timeline").w_full().h(28.0).px(8.0).items_center().child(text(words).font(SMALL).color(t.soft()))
 }
 
 /// A made-up storm ashore near the radar, whose total ended so many hours ago.

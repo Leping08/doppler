@@ -35,7 +35,7 @@ fn placer(s: &State, piece: &Piece) -> impl Fn([i16; 2]) -> [f32; 2] + use<> {
 fn bounds(s: &State, piece: &Piece) -> [f32; 4] {
     let (min, max) = piece.within.bounds();
     let ([x0, y0], [x1, y1]) = (s.camera.project(min, s.size), s.camera.project(max, s.size));
-    [x0.max(0.0), y0.max(TOP_BAR[3]), x1.min(s.size[0]), y1.min(s.size[1])]
+    [x0.max(0.0), y0.max(TOP_H), x1.min(s.size[0]), y1.min(s.size[1])]
 }
 
 fn is_in(bounds: [f32; 4], [x, y]: [f32; 2]) -> bool {
@@ -273,7 +273,10 @@ pub fn credits(s: &State) -> El {
     let mut row = row().key("credits").absolute(0.0, s.window[1] - H - 1.0).w_full().h(H).px(10.0).gap(5.0).justify_end().frame_motion(Anim::INSTANT);
     for (credit, _) in forecast::credits(s) {
         let words = text(credit.short).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
-        let open = |s: &mut State| s.forecast.credit_open = !s.forecast.credit_open;
+        let open = |s: &mut State| {
+            s.close_menu();
+            s.forecast.credit_open = !s.forecast.credit_open;
+        };
         row = row.child(rune::row().key(credit.short).role("button").label(credit.short).help("Its licence, and what Doppler changes").h(H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
     }
     if streets {

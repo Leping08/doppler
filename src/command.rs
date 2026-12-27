@@ -1,10 +1,11 @@
-//! Everything the user can tell Doppler to do. Keys, the menu bar and the layers panel all read this.
+//! Everything the user can tell Doppler to do. Keys, the menu bar and the menus on the map all read this.
 
 use rune::Tx;
 
 use crate::State;
 use crate::forecast::MODELS;
 use crate::layers::Layer;
+use crate::menus::Open;
 use crate::palette::Product;
 use crate::playback::{Ending, Speed};
 use crate::rainfall::Period;
@@ -131,7 +132,7 @@ impl Command {
             Command::LowerTilt => "Lower tilt",
             Command::Dealias => "Dealias velocities",
             Command::Smooth => "Smooth radar bins",
-            Command::Compare => "Side by side",
+            Command::Compare => "Two maps side by side",
             Command::Layer(layer) => layer.name(),
             Command::Clouds(kind) => kind.name(),
             Command::NextClouds => "Next cloud picture",
@@ -245,9 +246,9 @@ impl State {
             Command::Recentre => self.recentre(),
             Command::ZoomIn => self.zoom_by(0.7),
             Command::ZoomOut => self.zoom_by(-0.7),
-            Command::Places => self.toggle_places(),
+            Command::Places => self.toggle(Open::Places),
             Command::Warnings => self.list_open = !self.list_open,
-            Command::Layers => self.toggle_layers(),
+            Command::Layers => self.toggle(Open::Layers),
             Command::NextMap => self.next_map(),
             Command::Theme => self.toggle_theme(),
             Command::Settings => self.open_settings(tx),
@@ -272,9 +273,9 @@ impl State {
             Command::Rotation => self.metering().is_some(),
             Command::Section => self.sectioning().is_some(),
             Command::National => self.national,
-            Command::Places => self.places_open,
+            Command::Places => self.is_open(Open::Places),
             Command::Warnings => self.list_open,
-            Command::Layers => self.layers_open,
+            Command::Layers => self.is_open(Open::Layers),
             Command::Theme => self.theme == crate::Theme::Light,
             _ => return None,
         })

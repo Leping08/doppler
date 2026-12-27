@@ -70,7 +70,7 @@ fn step_button(s: &State, step: Command) -> El {
 
 /// The speed and the ending in short. Press it to choose others.
 fn pace_button(s: &State) -> El {
-    let (t, pace, open) = (s.theme, s.playback.pace, s.playback.pace_open);
+    let (t, pace, open) = (s.theme, s.playback.pace, s.is_open(Open::Pace));
     let color = if open { t.ink() } else { t.soft() };
     let ending = match pace.ending {
         Ending::Stop => "M1 6H8M5.4 3.2L8.2 6L5.4 8.8M10.8 2V10",
@@ -82,7 +82,7 @@ fn pace_button(s: &State) -> El {
         .gap(6.0)
         .fill(t.tint(if open { 0.09 } else { 0.05 }))
         .h(24.0)
-        .on_press(|s: &mut State| s.playback.pace_open = !s.playback.pace_open)
+        .on_press(|s: &mut State| s.toggle(Open::Pace))
         .child(text(pace.speed.short_name()).font(CLOCK).color(color))
         .child(canvas(icon).size(12.0, 12.0))
 }
@@ -90,7 +90,7 @@ fn pace_button(s: &State) -> El {
 /// The choice of speed and ending, over the button it opens from.
 pub fn card(s: &State) -> Option<El> {
     // Rainfall has no timeline.
-    if !s.playback.pace_open || s.rainfall.shown.is_some() {
+    if !s.is_open(Open::Pace) || s.rainfall.shown.is_some() {
         return None;
     }
     let (t, pace) = (s.theme, s.playback.pace);
@@ -98,11 +98,8 @@ pub fn card(s: &State) -> Option<El> {
     let endings = Ending::ALL.map(|ending| (ending, ending.short_name(), ending.name()));
     let rows = col()
         .w(CARD_W)
-        .h(CARD_H)
         .padding(6.0)
         .child(settings::choice(t, "Speed", &speeds, pace.speed, State::set_speed))
         .child(settings::choice(t, "At the end", &endings, pace.ending, State::set_ending));
-    let left = (s.window[0] - DOCK_W) / 2.0 + DOCK_PAD;
-    let top = s.window[1] - dock_h(s) - MARGIN - 2.0 - 8.0 - CARD_H;
-    Some(el().key("pace-place").absolute(left.max(MARGIN), top).frame_motion(Anim::INSTANT).child(solid(glass(t, rows)).key("pace-card")))
+    Some(above(s, "pace-card", dock_left(s), CARD_H, rows))
 }

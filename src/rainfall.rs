@@ -110,6 +110,8 @@ pub enum View {
 pub struct Rainfall {
     /// The period on the map, in place of the radar.
     pub shown: Option<Period>,
+    /// The one shown last, to come back to.
+    last: Period,
     pub link: Link,
     /// The one on show, and the one before it.
     totals: Vec<Total>,
@@ -118,7 +120,7 @@ pub struct Rainfall {
 
 impl Default for Rainfall {
     fn default() -> Self {
-        Self { shown: None, link: Link::Connecting, totals: Vec::new(), feed: None }
+        Self { shown: None, last: Period::Day, link: Link::Connecting, totals: Vec::new(), feed: None }
     }
 }
 
@@ -166,15 +168,22 @@ impl State {
     }
 
     pub fn show_rainfall(&mut self, period: Period) {
+        self.close_menu();
         self.put_radar_aside();
         self.drop_forecast();
-        self.rainfall.shown = Some(period);
+        (self.rainfall.shown, self.rainfall.last) = (Some(period), period);
         self.ask_rainfall();
+    }
+
+    /// Shows the period that was on show last.
+    pub fn show_last_rainfall(&mut self) {
+        self.show_rainfall(self.rainfall.last);
     }
 
     /// Brings back the radar as it was left.
     pub fn hide_rainfall(&mut self) {
         if self.drop_rainfall() {
+            self.close_menu();
             self.bring_radar_back();
         }
     }
@@ -507,6 +516,7 @@ pub fn example(period: Period, source: Source, center: Point, end_ms: i64) -> To
 mod tests {
     use super::*;
     use crate::measuring::Measure;
+    use crate::menus::Open;
     use crate::command::Command;
     use crate::palette::Product;
     use crate::rotation::Meter;
@@ -696,8 +706,8 @@ mod tests {
     fn escape_closes_the_places_panel_then_rainfall_then_a_warning() {
         let (mut s, mut tx) = (State::new(), Tx::default());
         s.show_rainfall(Period::Day);
-        (s.places_open, s.selected) = (true, Some("a".into()));
-        let open = |s: &State| (s.places_open, s.rainfall.shown.is_some(), s.selected.is_some());
+        (s.open, s.selected) = (Some(Open::Places), Some("a".into()));
+        let open = |s: &State| (s.is_open(Open::Places), s.rainfall.shown.is_some(), s.selected.is_some());
         let escape = KeyEvent { key: Key::Escape, mods: Default::default() };
         for left in [(false, true, true), (false, false, true), (false, false, false)] {
             assert!(s.on_key(&escape, &mut tx));

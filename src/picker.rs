@@ -13,6 +13,7 @@ pub struct Picker {
 
 impl State {
     pub fn open_picker(&mut self, tx: &mut Tx) {
+        self.close_menu();
         self.picker = Some(Picker::default());
         tx.focus_when_shown("search", false);
     }

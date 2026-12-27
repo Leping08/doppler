@@ -24,7 +24,7 @@ fn counties_from(s: &State) -> f64 {
 
 /// In the window and below the top bar, where only pieces would show between the buttons.
 fn in_view(s: &State, [x, y]: [f32; 2], half: f32) -> bool {
-    x > -half && y > TOP_BAR[3] + SHIELD_H / 2.0 && x < s.size[0] + half && y < s.size[1] + SHIELD_H
+    x > -half && y > TOP_H + SHIELD_H / 2.0 && x < s.size[0] + half && y < s.size[1] + SHIELD_H
 }
 
 /// Interstate numbers along their roads, from Doppler's own list.

@@ -23,6 +23,7 @@ mod location;
 mod memory;
 mod measuring;
 mod menu;
+mod menus;
 mod mosaic;
 mod motion;
 mod moving;
@@ -65,6 +66,7 @@ use geo::{Camera, Point, SITES, Site};
 use layers::{Layer, Layers};
 use location::{Location, Locator};
 use measuring::Measure;
+use menus::Open;
 use moving::Moving;
 use national::Mosaics;
 use notify::{Notifications, Notifier};
@@ -105,8 +107,8 @@ pub struct State {
     now: f64,
     /// The window's size, for what's laid out in it.
     pub window: [f32; 2],
-    /// Where the top bar's controls start, and the panels under them.
-    pub lead: f32,
+    /// Where the menus' buttons start in the top bar.
+    pub menus_at: f32,
     /// The map's size: one half's while it's split.
     pub size: [f32; 2],
     pub camera: Camera,
@@ -138,6 +140,10 @@ pub struct State {
     /// The list shows watches that cover none of the user's places.
     pub elsewhere_open: bool,
     pub picker: Option<Picker>,
+    /// The menu, card or panel that's open.
+    pub open: Option<Open>,
+    /// The layer whose own choices show under it in the layers menu.
+    pub options_of: Option<Layer>,
     pub measure: Option<Measure>,
     pub rotation: Option<Meter>,
     pub section: Option<section::Section>,
@@ -147,7 +153,6 @@ pub struct State {
     pub over: Option<Side>,
     /// What's drawn on the map besides the radar and warnings.
     pub layers: Layers,
-    pub layers_open: bool,
     pub cells: cells::Cells,
     pub satellite: satellite::Satellite,
     pub stations: stations::Stations,
@@ -179,7 +184,6 @@ pub struct State {
     pub places_unreadable: bool,
     /// As they were last read or saved.
     saved_places: Vec<Place>,
-    pub places_open: bool,
     pub editing: Option<Editing>,
     pub notifications: Notifications,
     pub location: Location,
@@ -216,7 +220,7 @@ impl State {
         Self {
             now: 0.0,
             window: [0.0; 2],
-            lead: 0.0,
+            menus_at: 0.0,
             size: [0.0; 2],
             camera: Camera { center: site.at, zoom: 15.0 },
             moving: Moving::default(),
@@ -237,13 +241,15 @@ impl State {
             list_open: false,
             elsewhere_open: false,
             picker: None,
+            // Nothing is being watched then, which the panel says.
+            open: places_unreadable.then_some(Open::Places),
+            options_of: None,
             measure: None,
             rotation: None,
             section: None,
             compare: None,
             over: None,
             layers: prefs.layers,
-            layers_open: false,
             cells: Default::default(),
             satellite: Default::default(),
             stations: Default::default(),
@@ -265,8 +271,6 @@ impl State {
             places,
             places_unreadable,
             saved_places,
-            // Nothing is being watched, which the panel says.
-            places_open: places_unreadable,
             editing: None,
             notifications: Notifications::default(),
             location: Location::default(),
@@ -342,7 +346,7 @@ impl State {
     }
 
     fn click(&mut self, at: [f32; 2], clicks: u32) {
-        if std::mem::take(&mut self.playback.pace_open) {
+        if self.close_menu() {
             return;
         }
         let ground = self.camera.unproject(at, self.size);
@@ -365,7 +369,7 @@ impl State {
         } else if let Some(site) = self.site_at(at) {
             self.open_site(site);
         } else if let Some(index) = ui::place_at(self, at) {
-            self.open_places();
+            self.open = Some(Open::Places);
             self.visit(index);
         } else if let Some(id) = ui::cell_at(self, at).map(|c| c.id.clone()) {
             self.close_cards();
@@ -400,7 +404,7 @@ impl State {
     pub fn on_resize(&mut self, [_, _, w, h]: [f32; 4]) {
         let first = self.size[0] == 0.0;
         self.window = [w, h];
-        self.size = self.map_place().1;
+        self.size = self.map_size();
         if first {
             self.camera = self.left_at().unwrap_or_else(|| if self.national { geo::country(self.size) } else { self.home() });
             self.open_clicked();
@@ -467,14 +471,13 @@ impl State {
             Key::Up => self.run(Command::HigherTilt, tx),
             Key::Down => self.run(Command::LowerTilt, tx),
             Key::Escape if self.picker.is_some() => self.picker = None,
-            Key::Escape if self.playback.pace_open => self.playback.pace_open = false,
+            Key::Escape if self.close_menu() => {}
             Key::Escape if self.nearby_card().is_some() => self.close_nearby_card(),
             Key::Escape if self.metering().is_some() => self.rotation = None,
             Key::Escape if self.sectioning().is_some() => self.section = None,
             Key::Escape if self.measure.is_some() => self.measure = None,
             Key::Escape if self.editing.is_some() => self.editing = None,
-            Key::Escape if self.layers_open => self.layers_open = false,
-            Key::Escape if self.places_open => self.places_open = false,
+            Key::Escape if self.is_open(Open::Places) => self.open = None,
             Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
             Key::Escape if self.selected_fire().is_some() => self.fires.selected = None,
             Key::Escape if self.selected_hurricane().is_some() => self.hurricanes.selected = None,

@@ -13,14 +13,14 @@ pub fn maps(s: &State) -> El {
     if !s.is_split() {
         return layer.child(ground(s, Side::Left));
     }
-    let (left, [w, _]) = s.map_place();
+    let [w, _] = s.map_size();
     let half = |side: Side| {
         // The left half is the whole map's element, so splitting it doesn't start another.
         ground(s, side)
             .key(side.pick("ground", "ground-right"))
             .role("group")
             .label(name(s, side))
-            .absolute(left + side.pick(0.0, w), 0.0)
+            .absolute(side.pick(0.0, w), 0.0)
             .w(w)
             .clip_rounded(0.0)
             .frame_motion(Anim::INSTANT)
@@ -30,7 +30,7 @@ pub fn maps(s: &State) -> El {
             .child(if s.forecast.on { forecast::header(s, side) } else { header(s, side) })
     };
     let line = el().w_full().h_full().fill(s.theme.tint(0.3));
-    let divider = el().key("divider").absolute(left + w - 1.0, 0.0).w(2.0).h_full().fill(s.theme.surface()).inert().child(line);
+    let divider = el().key("divider").absolute(w - 1.0, 0.0).w(2.0).h_full().fill(s.theme.surface()).inert().child(line);
     layer.children(Side::BOTH.map(half)).child(divider.frame_motion(Anim::INSTANT).transition(Transition::none()))
 }
 

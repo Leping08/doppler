@@ -16,7 +16,13 @@ pub const SCENES: &[Scene] = &[
     ("correlation", |s| s.product = Product::Correlation),
     ("width", |s| s.product = Product::SpectrumWidth),
     ("zdr", |s| s.product = Product::DifferentialReflectivity),
-    ("layers", |s| s.layers_open = true),
+    ("layers", |s| s.open = Some(Open::Layers)),
+    ("tools", |s| s.open = Some(Open::Tools)),
+    ("go-to", |s| {
+        places::scene(s);
+        (s.editing, s.open) = (None, Some(Open::GoTo));
+    }),
+    ("maps", |s| s.open = Some(Open::Map)),
     ("stations", stations::scene),
     ("stations-past", |s| {
         stations::scene(s);
@@ -76,7 +82,7 @@ pub const SCENES: &[Scene] = &[
     ("clouds-color", |s| crate::satellite::example_of(s, Clouds::TrueColor, true)),
     ("clouds-vapor", |s| {
         crate::satellite::example_of(s, Clouds::WaterVapor, false);
-        s.layers_open = true;
+        (s.open, s.options_of) = (Some(Open::Layers), Some(crate::layers::Layer::Satellite));
     }),
     // The rest wait for the feed's own.
     ("satellite", |s| s.layers.satellite = true),
@@ -185,7 +191,7 @@ pub const SCENES: &[Scene] = &[
         (s.warnings.link, s.notifications.permission) = (Link::Offline, Some(crate::notify::Permission::Denied));
         s.rename_place(1);
     }),
-    ("places-empty", |s| (s.places, s.places_open, s.notifications.permission) = (Vec::new(), true, Some(crate::notify::Permission::NotDetermined))),
+    ("places-empty", |s| (s.places, s.open, s.notifications.permission) = (Vec::new(), Some(Open::Places), Some(crate::notify::Permission::NotDetermined))),
     ("watches", watches),
     ("watches-unchecked", |s| {
         watches(s);
@@ -196,7 +202,7 @@ pub const SCENES: &[Scene] = &[
     ("rainfall", |s| rainfall::scene(s, Source::Gauges, 1)),
     ("rainfall-old", |s| {
         rainfall::scene(s, Source::Radar, 9);
-        (s.list_open, s.layers_open) = (true, true);
+        (s.list_open, s.open) = (true, Some(Open::Layers));
     }),
     // These two wait for the feed's own.
     ("rainfall-24", |s| s.show_rainfall(Period::Day)),
@@ -207,9 +213,21 @@ pub const SCENES: &[Scene] = &[
     ("forecast", |s| forecast::scene(s, Field::Radar)),
     ("forecast-pace", |s| {
         forecast::scene(s, Field::Radar);
-        s.playback.pace_open = true;
+        s.open = Some(Open::Pace);
         s.set_ending(crate::playback::Ending::Rock);
         s.play_forecast();
+    }),
+    ("forecast-fields", |s| {
+        forecast::scene(s, Field::Radar);
+        s.open = Some(Open::Fields);
+    }),
+    ("forecast-models", |s| {
+        forecast::scene(s, Field::Radar);
+        s.open = Some(Open::Models);
+    }),
+    ("forecast-beside-models", |s| {
+        forecast::scene_beside(s, Field::Radar);
+        s.open = Some(Open::Models);
     }),
     ("forecast-wind", |s| forecast::scene(s, Field::Wind)),
     ("forecast-pressure", |s| {
@@ -218,7 +236,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("forecast-snow", |s| {
         forecast::scene(s, Field::Snowfall);
-        s.layers_open = true;
+        s.open = Some(Open::Layers);
     }),
     ("forecast-smoke", |s| forecast::scene_smoke(s, Field::Smoke)),
     ("forecast-smoke-overhead", |s| forecast::scene_smoke(s, Field::SmokeOverhead)),

@@ -518,6 +518,7 @@ impl State {
         if self.forecast.on {
             return;
         }
+        self.close_menu();
         self.put_radar_aside();
         self.drop_rainfall();
         // What belongs to the radar or to now would be out of place.
@@ -540,6 +541,7 @@ impl State {
     /// Brings back the radar as it was left.
     pub fn hide_forecast(&mut self) {
         if self.drop_forecast() {
+            self.close_menu();
             self.bring_radar_back();
         }
     }

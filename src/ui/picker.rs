@@ -38,18 +38,18 @@ pub fn panel(s: &State, cx: &mut Cx<State>) -> El {
             s.picker = None;
             s.run(Command::NextRadar, tx);
         })
-        .child(text("See this spot from another radar").font(STRONG).color(t.ink()))
-        .child(spacer())
-        .child(text("B").font(SMALL).color(t.soft()));
+        .child(text("See this spot from another radar").font(STRONG).color(t.ink()));
     let panel = glass(t, col().w(PANEL_W).child(field).child(rule(t)).child(rows).children(another.then(|| rule(t))).children(another.then_some(next)))
         .key("picker")
         .clip_rounded(13.0);
+    // Under the radar's button, or over a forecast, near the menu it opens from.
+    let left = if s.forecast.on { beside_list(s) - PANEL_W } else { top_bar::site_at(cx) };
     el().key("picker-layer")
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .on_press(|s: &mut State| s.picker = None)
-        .child(panel.absolute(lead(cx), 52.0).on_press(|_: &mut State| {}))
+        .child(panel.absolute(left, 52.0).on_press(|_: &mut State| {}))
 }
 
 fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {

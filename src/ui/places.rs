@@ -83,7 +83,7 @@ pub fn pins(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     layer
 }
 
-fn color(t: Theme, status: &Status) -> Color {
+pub fn color(t: Theme, status: &Status) -> Color {
     match status {
         Status::Unknown | Status::Outside | Status::Unchecked { warnings: false } => t.soft(),
         Status::Incomplete | Status::Unchecked { warnings: true } => t.amber(),
@@ -92,13 +92,8 @@ fn color(t: Theme, status: &Status) -> Color {
     }
 }
 
-pub fn button(s: &State) -> El {
-    let pin = "M7 13.2C7 13.2 11.6 8.8 11.6 5.4A4.6 4.6 0 1 0 2.4 5.4C2.4 8.8 7 13.2 7 13.2ZM7 3.9A1.5 1.5 0 1 1 7 6.9A1.5 1.5 0 1 1 7 3.9Z";
-    let name = if s.places_open { "Hide your places" } else { "Your places" };
-    round_button(s.theme, "places", name, icon(s.theme, pin, s.places_open), |s, _| s.toggle_places())
-}
-
-pub fn panel(s: &State, cx: &Cx<State>) -> El {
+/// At the right, where the menu that leads here is.
+pub fn panel(s: &State) -> El {
     let t = s.theme;
     let mut list = col().key("places-list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
     for (note, color) in notes(s) {
@@ -120,7 +115,7 @@ pub fn panel(s: &State, cx: &Cx<State>) -> El {
     }
     let content = col().child(list).child(add).child(rule(t)).child(alert_note(s));
     let panel = solid(glass(t, content)).key("places-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("places-place").absolute(lead(cx), 52.0).frame_motion(Anim::INSTANT).child(panel)
+    el().key("places-place").absolute((beside_list(s) - PANEL_W).max(MARGIN), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 
 /// What to know before trusting the list.
@@ -283,7 +278,7 @@ pub fn scene(s: &mut State) {
     s.places = places.map(|(name, metres, bearing)| Place { zones: vec!["OKC109".into()], ..Place::new(name, at(metres, bearing)) }).to_vec();
     s.location.at = Some(at(60_000.0, 200.0));
     (s.warnings.list, s.warnings.link, s.staged) = (std::sync::Arc::new(vec![warning]), Link::Live, true);
-    (s.places_open, s.notifications.permission) = (true, Some(notify::Permission::Allowed));
+    (s.open, s.notifications.permission) = (Some(Open::Places), Some(notify::Permission::Allowed));
     s.name_place(at(60_000.0, 200.0));
 }
 

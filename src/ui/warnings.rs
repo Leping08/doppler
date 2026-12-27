@@ -86,7 +86,7 @@ pub fn panel(s: &State) -> El {
             list = list.child(warning_row(s, warning, None, is_open(warning)));
         }
     }
-    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN).clip_rounded(13.0);
+    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
     el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
 }
 

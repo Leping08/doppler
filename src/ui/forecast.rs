@@ -4,7 +4,10 @@
 //! With two models side by side, each half has a header that says whose it is, from which run, and in how much detail. The
 //! bar has what they share.
 
+mod choose;
 pub mod marks;
+
+pub use choose::{card as choices, height as choices_h};
 
 use jiff::{Timestamp, ToSpan, Zoned};
 
@@ -16,12 +19,14 @@ use crate::forecast::{Credit, HOUR_MS, Lead, MODELS, Model, Run};
 use crate::rainfall::{BANDS, MM_PER_INCH};
 use crate::recovery::now_ms;
 
-pub const H: f32 = 137.0;
+pub const H: f32 = 118.0;
 const WIDE: f32 = DOCK_W - 2.0 * DOCK_PAD;
 const WHITE: u32 = 0xffffff;
+/// For bad news on the violet.
+const WARNING: u32 = 0xffe08a;
 const HEAD: TextStyle = TextStyle::new(13.0, 620.0).features("\"tnum\"");
 
-/// The four rows of the bar.
+/// The three rows of the bar.
 pub fn dock(s: &State) -> El {
     let now = Zoned::now();
     let bottom = row()
@@ -29,38 +34,17 @@ pub fn dock(s: &State) -> El {
         .h(34.0)
         .gap(12.0)
         .items_center()
+        .child(choose::field_button(s))
         .child(legend(s))
         .child(notes(s, &now))
         .child(readout(s))
         .child(dock::switch(s.theme, "smooth", "Smooth", "Smooth the forecast", s.smooth, |s| s.smooth = !s.smooth));
-    col().key("dock").role("group").label("Forecast").w(DOCK_W).h(H).px(DOCK_PAD).pt(6.0).gap(3.0).child(strip(s, &now)).child(timeline(s, &now)).child(fields(s)).child(bottom)
+    col().key("dock").role("group").label("Forecast").w(DOCK_W).h(H).px(DOCK_PAD).pt(6.0).gap(4.0).child(strip(s, &now)).child(timeline(s, &now)).child(bottom)
 }
 
 /// A violet edge around the whole map.
 pub fn frame(s: &State) -> El {
     el().key("forecast-frame").absolute(0.0, 0.0).w_full().h_full().border(3.0, s.theme.forecast()).inert().frame_motion(Anim::INSTANT)
-}
-
-/// The way back, where the radar's name was.
-pub fn back_button(s: &State) -> El {
-    let t = s.theme;
-    let arrow = canvas(Shape::new().stroke(vec![[6.0, 1.5], [2.5, 5.0], [6.0, 8.5]], 1.6, t.ink())).size(9.0, 10.0);
-    let button = row()
-        .key("live-radar")
-        .role("button")
-        .label("Back to live radar")
-        .help("Back to live radar (F)")
-        .h(34.0)
-        .px(13.0)
-        .gap(8.0)
-        .items_center()
-        .child(arrow)
-        .child(text("Back to live radar").font(TITLE).color(t.ink()))
-        .hover(t.tint(0.05))
-        .press(t.tint(0.09))
-        .focusable(true)
-        .on_press(State::hide_forecast);
-    glass(t, button).radius(17.0)
 }
 
 // ---- words
@@ -163,24 +147,38 @@ fn km(km: f64) -> String {
     format!("{} km", (km * 10.0).round() / 10.0)
 }
 
+/// When a run's finer points come out, if they're still to come.
+fn finer_to_come(s: &State, side: Side, now: &Zoned) -> Option<String> {
+    let model = model_in(s, side);
+    let from = s.forecast.source_in(side, &s.forecast.step(now.timestamp().as_millisecond())?)?;
+    if from.run.fine || !model.has(from.run.finer(), from.lead, s.forecast.field()) {
+        return None;
+    }
+    let hours = (model.fine_minutes(from.run)? + 30) / 60;
+    Some(format!("Those {} apart come out about {hours} hours after the start", km(model.cell_km())))
+}
+
 /// What the run and the distance between its points mean, and whether finer ones are still to come.
 fn about_run(s: &State, side: Side, now: &Zoned) -> String {
-    let model = model_in(s, side);
-    let from = s.forecast.step(now.timestamp().as_millisecond()).and_then(|step| s.forecast.source_in(side, &step));
-    let lacks_finer = from.filter(|from| !from.run.fine && model.has(from.run.finer(), from.lead, s.forecast.field()));
-    let finer = lacks_finer.and_then(|from| model.fine_minutes(from.run)).map(|minutes| {
-        format!(". Those {} apart come out about {} hours after the start", km(model.cell_km()), (minutes + 30) / 60)
-    });
+    let finer = finer_to_come(s, side, now).map(|finer| format!(". {finer}"));
     format!("When this forecast was started, and how far apart its points are: {}{}", detail(s, side, now), finer.unwrap_or_default())
+}
+
+/// How far ahead a model goes: "48 hours", "16 days".
+fn reach_of(model: &dyn Model) -> String {
+    let furthest = model.furthest();
+    if furthest > 72 { format!("{} days", furthest / 24) } else { format!("{furthest} hours") }
+}
+
+/// How large a model's cells are. Some fields may only come in larger ones.
+fn cells_of(model: &dyn Model) -> String {
+    let coarsest = model.fields().iter().map(|field| model.field_km(*field)).fold(model.cell_km(), f64::max);
+    if coarsest > model.cell_km() { format!("{} to {}", model.cell_km(), km(coarsest)) } else { km(coarsest) }
 }
 
 /// What a model is, for its button.
 fn about_model(model: &dyn Model) -> String {
-    let furthest = model.furthest();
-    let far = if furthest > 72 { format!("{} days", furthest / 24) } else { format!("{furthest} hours") };
-    // Some fields may only come in larger cells.
-    let coarsest = model.fields().iter().map(|field| model.field_km(*field)).fold(model.cell_km(), f64::max);
-    let cells = if coarsest > model.cell_km() { format!("{} to {}", model.cell_km(), km(coarsest)) } else { km(coarsest) };
+    let (far, cells) = (reach_of(model), cells_of(model));
     let quarters = if model.quarters() > 0 { format!(", every 15 minutes for the first {} hours", model.quarters()) } else { String::new() };
     format!("{}. {}, {cells}, up to {far} ahead{quarters}", model.full_name(), model.covers())
 }
@@ -190,33 +188,13 @@ fn about_model(model: &dyn Model) -> String {
 fn strip(s: &State, now: &Zoned) -> El {
     let white = Color::srgb(WHITE);
     let (words, bad) = headline(s, now);
-    let mut models = row().key("models").role("radiogroup").label("Model").gap(2.0);
-    for (i, model) in MODELS.iter().enumerate() {
-        let on = i == s.forecast.model;
-        let across = s.forecast.is_split() && i == s.forecast.model_in(s.forecast.focus().across());
-        let button = row()
-                .key(model.id())
-                .role("radio")
-                .label(model.name())
-                .help(about_model(*model))
-                .checked(on)
-                .h(22.0)
-                .px(8.0)
-                .items_center()
-                .radius(6.0)
-                .fill(white.alpha(if on { 0.24 } else { 0.0 }))
-                .hover(white.alpha(if on { 0.0 } else { 0.1 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| s.choose_model(i))
-                .child(text(model.name()).font(CONTROL).color(white.alpha(if on { 1.0 } else { 0.82 })));
-        // The one in the half that the buttons aren't for.
-        models = models.child(if across { button.border(1.0, white.alpha(0.5)) } else { button });
-    }
-    let color = if bad { Color::srgb(0xffe08a) } else { white };
+    // The halves can't say this for themselves.
+    let words = if let Some(why) = instead(s).filter(|_| s.forecast.is_split()) { format!("{words} \u{b7} {why}") } else { words };
+    let color = if bad { Color::srgb(WARNING) } else { white };
     row()
         .key("strip")
         .w_full()
-        .h(29.0)
+        .h(30.0)
         .pl(11.0)
         .pr(4.0)
         .gap(10.0)
@@ -225,25 +203,16 @@ fn strip(s: &State, now: &Zoned) -> El {
         .fill(s.theme.forecast())
         .child(row().role("status").shrink().min_w(0.0).child(text(words).font(HEAD).color(color).truncate()))
         .child(spacer())
-        .child(models)
+        .child(choose::model_button(s, now))
 }
 
 // ---- the timeline
 
 fn timeline(s: &State, now: &Zoned) -> El {
-    // Side by side, each half says which run it's from.
-    let run_w: f32 = if s.forecast.is_split() { 0.0 } else { 204.0 };
     const GAP: f32 = 10.0;
-    let t = s.theme;
     let steps = s.forecast.steps(now.timestamp().as_millisecond());
-    let mut run = row().key("run").w(run_w).justify_end().pr(6.0);
-    if let Some((words, old)) = source(s, Side::Left, now).filter(|_| !s.forecast.is_split()) {
-        let words = format!("{words} \u{b7} {}", detail(s, Side::Left, now));
-        let help = if old { OLD_RUN.to_owned() } else { about_run(s, Side::Left, now) };
-        run = run.child(text(words).font(SMALL).color(if old { t.amber() } else { t.soft() }).truncate()).help(help);
-    }
-    let track = WIDE - playing::W - run_w - 2.0 * GAP;
-    row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(playing::buttons(s)).child(scrubber(s, &steps, track, now)).child(run)
+    let track = WIDE - playing::W - GAP;
+    row().key("timeline").w_full().h(30.0).gap(GAP).items_center().child(playing::buttons(s)).child(scrubber(s, &steps, track, now))
 }
 
 /// Midnights between two times, where the user is.
@@ -314,17 +283,6 @@ fn is_on_hour(step: &Step) -> bool {
     step.ms % HOUR_MS == 0
 }
 
-// ---- the fields
-
-fn fields(s: &State) -> El {
-    let t = s.theme;
-    let group = s.forecast.fields().into_iter().fold(segments(t, "fields", "What to show"), |group, field| {
-        let on = field == s.forecast.field();
-        group.child(segment(t, field.short_name(), field.name(), on).help(field.name()).h(22.0).px(8.0).on_press(move |s: &mut State| s.choose_field(field)))
-    });
-    row().w_full().h(28.0).items_center().child(group)
-}
-
 // ---- the colours
 
 /// What a half's model says where the pointer is. `None` with no pointer or picture, and `Some(None)` off the model's map.
@@ -393,14 +351,16 @@ fn snow_band(mm: f32) -> Option<usize> {
 fn notes(s: &State, now: &Zoned) -> El {
     let (t, field, split) = (s.theme, s.forecast.field(), s.forecast.is_split());
     let place = col().key("forecast-notes").grow(1.0).shrink().min_w(0.0).justify_center();
-    let words = if split { instead(s).unwrap_or_default() } else { particulars(s, Side::Left, now).join(". ") };
+    let words = if split { String::new() } else { particulars(s, Side::Left, now).join(". ") };
     if field.has_kinds() {
-        let mut key = row().gap(10.0);
-        for kind in Falls::ALL {
+        let kinds = Falls::ALL.map(|kind| {
             // A colour from the middle of each.
             let [r, g, b, _] = field.color(field.on_legend(0.36), Some(kind));
-            key = key.child(row().gap(5.0).items_center().child(dot(7.0, rgb([r, g, b]))).child(text(kind.name()).font(SMALL).color(t.soft())));
-        }
+            row().gap(5.0).items_center().child(dot(7.0, rgb([r, g, b]))).child(text(kind.name()).font(SMALL).color(t.soft()))
+        });
+        let line = |kinds: &[El]| row().gap(8.0).children(kinds.iter().cloned());
+        // Two models' values need the room beside it.
+        let key = if split { col().child(line(&kinds[..2])).child(line(&kinds[2..])) } else { line(&kinds) };
         let place = place.gap(1.0).child(key);
         return if words.is_empty() { place } else { place.help(words.clone()).child(text(words).font(SMALL).color(t.soft()).w_full().truncate()) };
     }
@@ -436,8 +396,8 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
 /// particles, and this is one moment's smoke, so neither may pass for an air quality reading.
 fn smoke_words(s: &State, side: Side) -> String {
     match pointed(s, side).flatten().and_then(|reading| says(Field::Smoke, &reading)) {
-        Some(value) => format!("EPA calls 24 hours at this level {}. This is one moment, and smoke alone", epa_category(value).to_lowercase()),
-        None => "Marked where EPA\u{2019}s air quality steps begin. Those are for 24 hours, and this is one moment".to_owned(),
+        Some(value) => format!("EPA calls 24 hours at this level {}. This is one moment", epa_category(value).to_lowercase()),
+        None => "EPA\u{2019}s air quality steps, which are for 24 hours. This is one moment".to_owned(),
     }
 }
 
@@ -482,7 +442,7 @@ fn readout(s: &State) -> El {
     let place = || whereabouts(s.pointer.map(|at| s.camera.unproject(at, s.size)).unwrap_or(s.camera.center));
     let mut width = 142.0;
     let (value, detail) = if s.forecast.is_split() {
-        width = 262.0;
+        width = if field.has_kinds() { 240.0 } else { 262.0 };
         let readings = Side::BOTH.map(|side| pointed(s, side));
         let value = |side: Side| {
             let value = match &readings[side as usize] {

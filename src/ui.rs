@@ -8,6 +8,7 @@ mod fires;
 mod forecast;
 mod hurricanes;
 mod layers;
+mod menus;
 mod nearby;
 mod names;
 mod picker;
@@ -40,6 +41,7 @@ use crate::command::Command;
 use crate::compare::Side;
 use crate::forecast::field::Field;
 use crate::geo::{self, PLACES, RANGE_M, Site};
+use crate::menus::Open;
 use crate::palette::{Moment, Product};
 use crate::places::Place;
 use crate::rainfall::{Period, Source};
@@ -63,13 +65,17 @@ const TICK: TextStyle = TextStyle::new(10.0, 500.0).features("\"tnum\"");
 
 pub const MARGIN: f32 = 14.0;
 pub const PANEL_W: f32 = 320.0;
-pub const LAYERS_W: f32 = 270.0;
+/// The room between panels side by side.
+pub const BESIDE: f32 = 8.0;
 const DOCK_W: f32 = 806.0;
 const DOCK_H: f32 = 76.0;
 const DOCK_PAD: f32 = 8.0;
 const LEGEND_W: f32 = 190.0;
-/// About where the top bar's buttons are, as left, top, right and bottom.
-const TOP_BAR: [f32; 4] = [0.0, 0.0, 644.0, 44.0];
+/// How far down the top bar's buttons reach, and about how far across those at the left do.
+const TOP_H: f32 = 44.0;
+const TOP_LEFT_W: f32 = 596.0;
+/// Below this much window, the top bar has to say less.
+const ROOMY_W: f32 = 1080.0;
 
 fn rgb([r, g, b]: [u8; 3]) -> Color {
     Color::srgb((r as u32) << 16 | (g as u32) << 8 | b as u32)
@@ -130,32 +136,29 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(forecast::frame(s));
     }
     root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
-    if let Some(panel) = section::panel(s, cx) {
+    if let Some(panel) = section::panel(s) {
         root = root.child(panel);
-    }
-    if let Some(period) = s.rainfall.shown {
-        root = root.child(rainfall::card(s, period));
     }
     if s.list_open {
         root = root.child(warnings::panel(s));
     }
-    if s.layers_open {
-        root = root.child(layers::panel(s, cx));
-    }
-    if s.places_open {
-        root = root.child(places::panel(s, cx));
+    if s.is_open(Open::Places) {
+        root = root.child(places::panel(s));
     }
     if let Some(card) = forecast::credit_card(s) {
-        root = root.child(card);
-    }
-    if let Some(card) = playing::card(s) {
         root = root.child(card);
     }
     if let Some(card) = sun::card(s) {
         root = root.child(card);
     }
+    if let Some(card) = playing::card(s).or_else(|| forecast::choices(s)) {
+        root = root.child(card);
+    }
     if let Some(round) = s.nearby_card() {
         root = root.child(nearby::card(s, round));
+    }
+    if let Some(menu) = menus::panel(s) {
+        root = root.child(menu);
     }
     if let Some(notice) = s.notice() {
         root = root.child(notice_pill(s, notice));
@@ -197,25 +200,41 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     ahead.chain(notes.into_iter().flatten()).collect()
 }
 
-/// Where a stack of cards `height` tall goes above the dock at the left, and above the rainfall.
+/// Where a stack of cards `height` tall goes above the dock at the left, and above the choices rising from it.
 fn above_dock(s: &State, height: f32) -> f32 {
-    let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 8.0 } else { 0.0 };
-    (s.window[1] - dock_h(s) - 2.0 * MARGIN - 2.0 - rainfall - height).max(56.0)
+    let choices = forecast::choices_h(s).map_or(0.0, |h| h + BESIDE);
+    (s.window[1] - dock_h(s) - 2.0 * MARGIN - 2.0 - choices - height).max(56.0)
 }
 
-/// The left edge of a card above the dock: beside a panel that's open, where it would cover some of that.
-fn beside_panels(s: &State) -> f32 {
-    match (s.layers_open, s.places_open) {
-        (true, _) => s.lead + LAYERS_W + 8.0,
-        (_, true) => s.lead + PANEL_W + 8.0,
-        _ => MARGIN,
-    }
-}
-
-/// How tall a panel under the top bar at the left may be: down to the dock, or to the rainfall.
+/// How tall a panel under the top bar may be: down to the dock, or to the choices rising from it.
 fn side_h(s: &State) -> f32 {
-    let rainfall = if s.rainfall.shown.is_some() { rainfall::H + 2.0 } else { 0.0 };
-    s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN - rainfall
+    let choices = forecast::choices_h(s).map_or(0.0, |h| h + BESIDE);
+    s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN - choices
+}
+
+/// The right edge of what opens beside the warnings list.
+fn beside_list(s: &State) -> f32 {
+    s.window[0] - MARGIN - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
+}
+
+/// The right edge of what goes beside both the warnings list and the saved places.
+fn beside_panels(s: &State) -> f32 {
+    beside_list(s) - if s.is_open(Open::Places) { PANEL_W + BESIDE } else { 0.0 }
+}
+
+fn dock_left(s: &State) -> f32 {
+    ((s.window[0] - DOCK_W) / 2.0).max(MARGIN)
+}
+
+/// A card of choices that rises from a button in the dock.
+fn above(s: &State, key: &'static str, left: f32, height: f32, choices: El) -> El {
+    let top = s.window[1] - dock_h(s) - MARGIN - 2.0 - BESIDE - height;
+    let card = solid(glass(s.theme, choices.h(height))).key(key).on_wheel(|_: &mut State, _, _| true);
+    el().key("choices-place").absolute(left, top).frame_motion(Anim::INSTANT).child(card)
+}
+
+fn is_narrow(s: &State) -> bool {
+    s.window[0] < ROOMY_W
 }
 
 /// How much of the corner above the dock the layers' notes take.
@@ -263,7 +282,13 @@ fn map(s: &State, side: Side) -> El {
 /// What controls hide of the map, as left, top, right and bottom. The halves share one answer, so
 /// that a name shows in both or in neither.
 fn covered(s: &State) -> Vec<[f32; 4]> {
-    let mut hidden = if s.is_split() { vec![[0.0, 0.0, s.size[0], TOP_BAR[3]], compare::HEADER] } else { vec![TOP_BAR] };
+    let strip = [0.0, 0.0, s.size[0], TOP_H];
+    let mut hidden = match s.is_split() {
+        true => vec![strip, compare::HEADER],
+        // Until it's laid out, the menus could be anywhere.
+        false if s.menus_at <= TOP_LEFT_W => vec![strip],
+        false => vec![[0.0, 0.0, TOP_LEFT_W, TOP_H], [s.menus_at, 0.0, s.size[0], TOP_H]],
+    };
     hidden.extend(streets::credits_room(s));
     hidden
 }
@@ -532,25 +557,13 @@ fn lead(cx: &Cx<State>) -> f32 {
     cx.titlebar_inset().max(0.0) + MARGIN
 }
 
-fn icon(t: Theme, path: &str, on: bool) -> Shape {
-    Shape::new().stroke_svg(path, 1.2, LineCap::Round, if on { t.accent() } else { t.ink() })
-}
-
-fn round_button(t: Theme, key: &'static str, name: &'static str, icon: Shape, press: fn(&mut State, &mut Tx)) -> El {
-    let button = row()
-        .key(key)
-        .role("button")
-        .label(name)
-        .help(name)
-        .size(34.0, 34.0)
-        .items_center()
-        .justify_center()
-        .hover(t.tint(0.05))
-        .press(t.tint(0.09))
-        .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
-        .child(canvas(icon).size(14.0, 14.0));
-    glass(t, button).radius(17.0)
+/// A switch, as part of a control that says what it's for.
+fn knob(t: Theme, on: bool) -> El {
+    const W: f32 = 26.0;
+    const D: f32 = 11.0;
+    let left = if on { W - D - 2.0 } else { 2.0 };
+    let knob = el().absolute(left, 2.0).size(D, D).radius(D / 2.0).fill(Color::srgb(0xffffff));
+    el().size(W, D + 4.0).radius(D / 2.0 + 2.0).fill(if on { t.accent() } else { t.tint(0.2) }).child(knob)
 }
 
 fn notice_pill(s: &State, notice: &'static str) -> El {
@@ -641,6 +654,36 @@ mod tests {
             }
         }
         assert!(cut.is_empty(), "the window is 920 wide: {cut:?}");
+    }
+
+    /// Whatever is chosen from, the warnings' button and list stay in sight.
+    #[test]
+    fn nothing_that_opens_covers_the_warnings() {
+        let sizes = [[920.0, 560.0], [1280.0, 820.0]];
+        let opens = [Open::Layers, Open::Tools, Open::GoTo, Open::Map, Open::Places, Open::Pace, Open::Fields, Open::Models];
+        for (size, open) in sizes.into_iter().flat_map(|size| opens.map(|open| (size, open))) {
+            let (_, found) = placed(size, move |s| {
+                scenes::watches(s);
+                if matches!(open, Open::Fields | Open::Models) {
+                    s.show_forecast();
+                }
+                s.open = Some(open);
+            });
+            let key = match open {
+                Open::Places => "places-panel",
+                Open::Pace => "pace-card",
+                Open::Fields => "fields-card",
+                Open::Models => "models-card",
+                _ => "menu",
+            };
+            let edges = |key: &str| {
+                let [x, y, w, h] = bounds(&found, key);
+                [x, y, x + w, y + h]
+            };
+            let (card, dock) = (edges(key), edges("dock-surface"));
+            assert!(!overlap(card, edges("warnings")) && !overlap(card, edges("warning-panel")), "{open:?} at {card:?} in {size:?}");
+            assert!(card[0] >= 0.0 && card[1] >= 0.0 && card[2] <= size[0] && !overlap(card, dock), "{open:?} at {card:?} in {size:?}");
+        }
     }
 
     #[test]

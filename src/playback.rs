@@ -121,8 +121,6 @@ pub struct Playback {
     pub next_frame: Option<f64>,
     pub way: Way,
     pub pace: Pace,
-    /// The card that chooses the pace is open.
-    pub pace_open: bool,
 }
 
 impl State {
@@ -314,16 +312,5 @@ mod tests {
         s.play_loop();
         let rest = s.playback.next_frame.unwrap() - s.now;
         assert!((rest - LOOP_FRAME_SECONDS / 2.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn a_click_on_the_map_closes_the_choice_of_speed_and_does_nothing_else() {
-        let mut s = looping(Ending::Rock);
-        s.on_resize([0.0, 0.0, 1280.0, 820.0]);
-        (s.playback.pace_open, s.selected) = (true, Some("a warning".into()));
-        s.click([600.0, 300.0], 1);
-        assert!(!s.playback.pace_open && s.selected.is_some());
-        s.click([600.0, 300.0], 1);
-        assert!(s.selected.is_none());
     }
 }
