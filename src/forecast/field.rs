@@ -10,7 +10,7 @@ use crate::units::Units;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Field {
-    /// What a radar would see, in dBZ: the strongest echo at any height.
+    /// What a radar would see 1 km above the ground, in dBZ.
     #[default]
     Radar,
     /// How fast rain and snow fall, in millimetres of water an hour: the average since the step before.
@@ -133,7 +133,7 @@ impl Field {
     /// What it is, in a few words.
     pub fn about(self) -> &'static str {
         match self {
-            Field::Radar => "What radar may see",
+            Field::Radar => "Echoes about 1 km up",
             Field::Rate => "How fast it falls",
             Field::Precipitation => "Rain, and water in snow",
             Field::Snowfall => "New snow\u{2019}s depth",
@@ -188,14 +188,18 @@ impl Field {
         if value.is_nan() {
             return 0;
         }
+        let kind = kind.map_or(0, |kind| kind as u16 + 1);
+        kind << KIND_SHIFT | (1 + (self.along(value) * STEPS).round() as u16)
+    }
+
+    /// How far along the scale a value is, from 0 to 1.
+    pub fn along(self, value: f32) -> f32 {
         let Scale { least, most, knee } = self.scale();
         let value = value.clamp(least, most);
-        let along = match knee {
+        match knee {
             Some(knee) => (value / knee).ln_1p() / (most / knee).ln_1p(),
             None => (value - least) / (most - least),
-        };
-        let kind = kind.map_or(0, |kind| kind as u16 + 1);
-        kind << KIND_SHIFT | (1 + (along * STEPS).round() as u16)
+        }
     }
 
     pub fn read(self, code: u16) -> Option<(f32, Option<Kind>)> {
@@ -350,8 +354,29 @@ impl Field {
         }
     }
 
+    /// Where each step of colour begins, for the fields drawn in steps with crisp edges. Below the first there's no colour.
+    pub fn steps(self) -> &'static [f32] {
+        match self {
+            Field::Radar => &[10.0, 15.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 75.0],
+            // From the least that isn't dry, and then at round hundredths of an inch.
+            Field::Rate => &[DRY_RATE, 0.254, 0.635, 1.27, 2.54, 5.08, 12.7, 25.4],
+            _ => &[],
+        }
+    }
+
+    /// The value whose colour a whole step has: the one in its middle.
+    fn stands_for(self, value: f32) -> f32 {
+        let steps = self.steps();
+        match (steps.partition_point(|step| *step <= value), steps) {
+            (_, []) => value,
+            (0, _) => self.ends().0,
+            (n, _) => steps.get(n).map_or(steps[n - 1], |next| self.value((self.along(steps[n - 1]) + self.along(*next)) / 2.0)),
+        }
+    }
+
     /// The colour of a value. Only simulated radar's and the rate's depend on what falls.
     pub fn color(self, value: f32, kind: Option<Kind>) -> [u8; 4] {
+        let value = self.stands_for(value);
         match (self, kind) {
             (Field::Radar, Some(Kind::Snow)) => blend(SNOW_ECHO, value),
             (Field::Radar, Some(Kind::Mix)) => blend(MIX_ECHO, value),
@@ -368,7 +393,9 @@ impl Field {
     /// Colours at even steps along the scale: a row for no kind, then one for each.
     pub fn table(self) -> Vec<[u8; 4]> {
         let kinds = [None, Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix)];
-        kinds.iter().flat_map(|kind| (0..COLORS).map(move |i| self.color(self.value(i as f32 / (COLORS - 1) as f32), *kind))).collect()
+        // Each has the colour of the most it's used for, so that a value right where a step begins is in that step.
+        let color = |i: usize, kind| self.color(self.value((i as f32 + 0.5) / (COLORS - 1) as f32), kind);
+        kinds.iter().flat_map(|kind| (0..COLORS).map(move |i| color(i, *kind))).collect()
     }
 
     /// The values at the ends of the legend. Depths have bands instead.
@@ -410,9 +437,10 @@ impl Field {
     /// The legend's marks, in the user's units: each one's value, and what it says.
     pub fn ticks(self, units: Units) -> Vec<(f32, String)> {
         if self == Field::Rate {
-            let marks: &[f64] = if units.is_metric() { &[0.2, 1.0, 2.0, 5.0, 10.0] } else { &[0.01, 0.05, 0.1, 0.2, 0.5] };
-            let per = if units.is_metric() { 1.0 } else { MM_PER_INCH };
-            return marks.iter().map(|mark| ((mark * per) as f32, mark.to_string())).collect();
+            // Where some of its steps begin, in both units.
+            let marks = [("0.01", "0.25"), ("0.05", "1.3"), ("0.1", "2.5"), ("0.2", "5"), ("0.5", "13")];
+            let mark = |(inches, mm): (&str, &str)| ((inches.parse::<f64>().unwrap_or_default() * MM_PER_INCH) as f32, if units.is_metric() { mm } else { inches }.to_owned());
+            return marks.map(mark).to_vec();
         }
         let whole = |marks: &[f32]| marks.iter().map(|mark| (*mark, mark.to_string())).collect();
         match self {
@@ -620,7 +648,7 @@ mod tests {
 
     #[test]
     fn what_a_model_leaves_out_and_calm_dry_weather_let_the_map_through() {
-        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0), (Field::Smoke, 0.5), (Field::SmokeOverhead, 3.0)] {
+        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE * 0.99), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0), (Field::Smoke, 0.5), (Field::SmokeOverhead, 3.0)] {
             for kind in [None, Some(Kind::Snow), Some(Kind::Mix)] {
                 assert_eq!(field.color(value, kind)[3], 0, "{field:?}");
             }
@@ -629,12 +657,36 @@ mod tests {
 
     #[test]
     fn rain_looks_as_the_radar_shows_it_and_snow_and_ice_do_not() {
-        for dbz in [15.0, 25.0, 35.0, 45.0] {
+        for dbz in [12.5, 17.5, 27.5, 37.5, 47.5, 57.5, 67.5] {
             let rain = Field::Radar.color(dbz, Some(Kind::Rain));
-            assert_eq!(rain, Product::Reflectivity.color(dbz));
+            // The middle of a step, to within rounding.
+            assert!(rain.iter().zip(Product::Reflectivity.color(dbz)).all(|(a, b)| a.abs_diff(b) <= 1), "{dbz} dBZ: {rain:?}");
             let apart = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).map(|(a, b)| a.abs_diff(b) as u32).sum::<u32>();
             let (snow, mix) = (Field::Radar.color(dbz, Some(Kind::Snow)), Field::Radar.color(dbz, Some(Kind::Mix)));
             assert!(apart(rain, snow) > 60 && apart(rain, mix) > 60 && apart(snow, mix) > 60, "{dbz} dBZ: {rain:?} {snow:?} {mix:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_is_one_colour_with_a_crisp_edge_and_nothing_shows_below_the_first() {
+        for field in [Field::Radar, Field::Rate] {
+            let (steps, table) = (field.steps(), field.table());
+            // As the shader finds it, from the code a cell has.
+            let shown = |value: f32, kind: Kind| {
+                let along = (field.code(value, Some(kind)) & VALUE_BITS) as f32 - 1.0;
+                table[(kind as usize + 1) * COLORS + (along / STEPS * (COLORS - 1) as f32).round() as usize]
+            };
+            for kind in Kind::ALL {
+                assert_eq!(shown(steps[0] * 0.98, kind)[3], 0, "{field:?}");
+                for step in steps.windows(2) {
+                    let [first, last] = [step[0], step[0] + (step[1] - step[0]) * 0.98].map(|value| shown(value, kind));
+                    assert!(first == last && first == field.color(step[0], Some(kind)) && first[3] > 60, "{field:?} {kind:?} from {step:?}: {first:?} {last:?}");
+                    let apart: u32 = first.iter().zip(shown(step[1], kind)).map(|(a, b)| a.abs_diff(b) as u32).sum();
+                    // Snow and ice are as dark as they get near the top.
+                    let darkest = kind != Kind::Rain && step[1] >= if field == Field::Radar { 55.0 } else { 12.7 };
+                    assert!(apart > 20 || darkest, "{field:?} {kind:?} at {}: {apart}", step[1]);
+                }
+            }
         }
     }
 

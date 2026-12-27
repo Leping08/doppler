@@ -21,7 +21,8 @@ struct View {
     // How far apart the stripes over missing data are, and how far along them the slot's centre is.
     stripes: vec2<f32>,
     // Pressure: how strongly the lines for every 2 hPa and for every 1 show, added up, then how many of the grid's columns the
-    // smoothed copy has one of. Temperature: freezing's place along the scale, then how strongly its line shows.
+    // smoothed copy has one of. Temperature: freezing's place along the scale, then how strongly its line shows. In steps:
+    // nought's place along the scale, then how many cells there are to a pixel.
     lines: vec2<f32>,
     // How far apart arrows are, and how far along them the slot's centre is.
     arrows: vec4<f32>,
@@ -46,6 +47,7 @@ const MANY = 8u;
 const ARROWS = 16u;
 const ISOBARS = 32u;
 const FREEZING = 64u;
+const STEPPED = 128u;
 const VALUE = 16383u;
 // The scale of pressure, in hPa.
 const PRESSURES = vec2<f32>(850.0, 1100.0);
@@ -129,6 +131,19 @@ fn weights(t: f32) -> vec4<f32> {
     return vec4<f32>(f.x, n.x, n.y, f.y) / 6.0;
 }
 
+// The same for colours in steps: Catmull and Rom's, as the live radar has it. It goes through every cell's own value, so that
+// no step is lost from the middle of a storm or a thin line of them.
+fn exact_weights(t: f32) -> vec4<f32> {
+    let u = 1.0 - t;
+    return vec4<f32>(-0.5 * t * u * u, 1.0 + t * t * (1.5 * t - 2.5), 1.0 + u * u * (1.5 * u - 2.5), -0.5 * u * t * t);
+}
+
+// A code's place along the scale, for smoothing. In steps nothing counts as less than nought: how far below that a dry cell
+// is says nothing of the shower beside it, and would eat into its edge.
+fn smoothable(code: u32) -> f32 {
+    return max(read(code), select(0.0, view.lines.x, has(STEPPED)));
+}
+
 // The field at a place in the grid. Smoothed, it's a blend of the cells around, of the kind most of the nearest four have.
 fn sample(cell: vec2<f32>) -> Sample {
     let nearest = code_at(vec2<i32>(round(cell)));
@@ -147,7 +162,7 @@ fn sample(cell: vec2<f32>) -> Sample {
         let code = code_at(corner + step);
         if (code & VALUE) == 0u { continue; }
         let w = mix(1.0 - f.x, f.x, f32(step.x)) * mix(1.0 - f.y, f.y, f32(step.y));
-        let along = read(code);
+        let along = smoothable(code);
         sum += along * w;
         weight += w;
         least = min(least, along);
@@ -164,12 +179,16 @@ fn sample(cell: vec2<f32>) -> Sample {
     if has(MANY) { return Sample(straight, kind); }
     var across = weights(f.x);
     var down = weights(f.y);
+    if has(STEPPED) {
+        across = exact_weights(f.x);
+        down = exact_weights(f.y);
+    }
     var curved = 0.0;
     for (var row = 0; row < 4; row++) {
         for (var col = 0; col < 4; col++) {
             let code = code_at(corner + vec2<i32>(col - 1, row - 1));
             if (code & VALUE) == 0u { return Sample(straight, kind); }
-            curved += read(code) * across[col] * down[row];
+            curved += smoothable(code) * across[col] * down[row];
         }
     }
     // Never more or less than the four nearest cells have.
@@ -187,6 +206,29 @@ fn color_at(px: vec2<f32>) -> vec4<f32> {
     let s = sample(cell_at(px));
     if s.along < 0.0 { return vec4<f32>(0.0); }
     return color_of(s);
+}
+
+// The mean colour of a pixel, from places all over it, so that small showers and thin lines never drop out between two pixels or
+// flicker as the map moves. Far out it covers several cells, and then each counts for its own share.
+fn mean_color(px: vec2<f32>) -> vec4<f32> {
+    if !has(STEPPED) || view.lines.y < 1.5 {
+        return (color_at(px + vec2<f32>(-0.375, -0.125)) + color_at(px + vec2<f32>(0.125, -0.375)) + color_at(px + vec2<f32>(0.375, 0.125)) + color_at(px + vec2<f32>(-0.125, 0.375))) * 0.25;
+    }
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 16; i++) {
+        sum += color_at(px + vec2<f32>(f32(i & 3), f32(i >> 2)) * 0.25 - 0.375);
+    }
+    return sum / 16.0;
+}
+
+// A smoothed pixel's colour in steps, where the field changes by `slope` across it. Each step's edge is as sharp as the screen
+// can show without jagging.
+fn step_color(s: Sample, slope: f32) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        sum += color_of(Sample(clamp(s.along + slope * (f32(i) * 0.25 - 0.375), 0.0, 1.0), s.kind));
+    }
+    return sum * 0.25;
 }
 
 // Smoothed pressure at a place in the grid, then how fast it changes along columns and rows. A blend of 16 values that's as
@@ -289,11 +331,14 @@ fn forecast_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         return output(vec4<f32>(view.ink.rgb, 0.05 + 0.13 * stripe));
     }
     var c = color_of(here);
-    if has(MANY) {
-        c = (color_at(px + vec2<f32>(-0.375, -0.125)) + color_at(px + vec2<f32>(0.125, -0.375)) + color_at(px + vec2<f32>(0.375, 0.125)) + color_at(px + vec2<f32>(-0.125, 0.375))) * 0.25;
-    }
     // Next to missing data the slope is off a cliff. A raw cell has none: its sides are the line.
-    if has(FREEZING) && has(SMOOTH) && slope > 0.0 && slope < 0.3 {
+    let sloped = has(SMOOTH) && slope > 0.0 && slope < 0.3;
+    if has(MANY) || (has(STEPPED) && !has(SMOOTH)) {
+        c = mean_color(px);
+    } else if has(STEPPED) && sloped {
+        c = step_color(here, slope);
+    }
+    if has(FREEZING) && sloped {
         let line = covered(abs(here.along - view.lines.x) / slope, 0.35) * view.lines.y;
         c = over(vec4<f32>(DARK * line, line), c);
     }

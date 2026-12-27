@@ -31,6 +31,13 @@ pub fn falling(at: Time<'_>) -> [Wanted<'_>; 4] {
     ]
 }
 
+/// Simulated radar, and what falls below it. The strongest echo at any height, `REFC`, is there too, but it smears storms with
+/// rain and ice far above the ground.
+pub fn radar(at: Time<'_>) -> [Wanted<'_>; 5] {
+    let [rain, snow, pellets, freezing] = falling(at);
+    [("REFD", "1000 m above ground", at, AS_IS), rain, snow, pellets, freezing]
+}
+
 /// What the two models that work out single storms have, HRRR and RRFS.
 pub const STORM_FIELDS: &[Field] = {
     use Field::*;
@@ -39,7 +46,6 @@ pub const STORM_FIELDS: &[Field] = {
 
 /// How one of the two names what the other names differently.
 pub struct Names {
-    pub radar_level: &'static str,
     pub pressure: &'static str,
     /// What sets smoke apart from other things in the air, if there are any.
     pub smoke: &'static str,
@@ -55,7 +61,7 @@ pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, names: &N
     let wanted = match field {
         // Simulated radar shows where rain and snow are in more detail.
         Field::Rate => return Err("this model has simulated radar instead".into()),
-        Field::Radar => &[&[("REFC", names.radar_level, now, AS_IS)][..], &falling(now)].concat(),
+        Field::Radar => &radar(now),
         Field::Precipitation => &[("APCP", GROUND, total, AS_IS)][..],
         Field::Snowfall => &[("ASNOW", GROUND, total, MILLIMETRES)],
         Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
@@ -226,7 +232,7 @@ mod tests {
         assert!(lines("<html>\n", RUN).is_err() && lines("", RUN).is_err() && lines("\n", RUN).is_err());
     }
     /// Fetches every field of NOAA's models as the feed does, and writes it to `$OUT` for comparing with another decoder. `MODEL`
-    /// and `HOURS`, such as "6,120" or "6.25" for a quarter past, pick what to fetch.
+    /// and `HOURS`, such as "6,120" or "6.25" for a quarter past, and `FIELD`, such as "Radar", pick what to fetch.
     #[test]
     #[ignore = "asks NOAA"]
     fn noaa_answers() {
@@ -235,6 +241,7 @@ mod tests {
         let client = crate::net::Client::new();
         let leads: Vec<Lead> = std::env::var("HOURS").unwrap_or("6,6.25,18".into()).split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let wanted = std::env::var("MODEL").unwrap_or("hrrr,rrfs,nbm,gfs".into());
+        let only = std::env::var("FIELD").ok();
         for model in MODELS.iter().filter(|model| wanted.split(',').any(|id| id == model.id())) {
             // These servers sometimes ask callers to slow down.
             let get = |path: &str, range: Option<(u64, u64)>| {
@@ -259,7 +266,7 @@ mod tests {
             let now = jiff::Timestamp::now().as_millisecond().div_euclid(crate::forecast::HOUR_MS);
             let runs = (0..30).map(|back| Run::new((now - back) * crate::forecast::HOUR_MS)).filter(|run| model.runs().contains(&run.hour()));
             let run = { runs }.find(whole).expect("a whole run");
-            let jobs: Vec<(Lead, Field)> = leads.iter().flat_map(|lead| model.fields().iter().map(|field| (*lead, *field))).filter(|(lead, field)| model.leads(run).contains(lead) && model.has(run, *lead, *field)).collect();
+            let jobs: Vec<(Lead, Field)> = leads.iter().flat_map(|lead| model.fields().iter().map(|field| (*lead, *field))).filter(|(_, field)| only.as_ref().is_none_or(|only| *only == format!("{field:?}"))).filter(|(lead, field)| model.leads(run).contains(lead) && model.has(run, *lead, *field)).collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
                 while let Some((lead, field)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() {

@@ -15,7 +15,7 @@ const QUARTERS: &str = "subhf";
 const READY_MINUTES: [i64; 2] = [80, 115];
 
 /// Smoke is all it has in the air, so its lists say no more of it.
-const NAMES: noaa::Names = noaa::Names { radar_level: "entire atmosphere", pressure: "MSLMA", smoke: "" };
+const NAMES: noaa::Names = noaa::Names { pressure: "MSLMA", smoke: "" };
 
 impl Hrrr {
     /// The runs that go on to 48 hours. The rest stop at 18.
@@ -131,6 +131,8 @@ mod tests {
     const SIX: &str = "\
 1:0:d=2026122615:REFC:entire atmosphere:6 hour fcst:
 2:555688:d=2026122615:RETOP:cloud top:6 hour fcst:
+6:2820593:d=2026122615:REFD:1000 m above ground:6 hour fcst:
+7:3096159:d=2026122615:REFD:4000 m above ground:6 hour fcst:
 10:4800000:d=2026122615:GUST:surface:6 hour fcst:
 41:28960007:d=2026122615:MSLMA:mean sea level:6 hour fcst:
 45:31000000:d=2026122615:MXUPHL:5000-2000 m above ground:5-6 hour max fcst:
@@ -158,7 +160,7 @@ mod tests {
             assert_eq!(found.earlier, None);
         }
         let places = |field| Hrrr.find(SIX, RUN, Lead::hours(6), field).unwrap().pieces.iter().map(|p| (p.from, p.to)).collect::<Vec<_>>();
-        assert_eq!(places(Field::Radar)[0], (0, Some(555688)));
+        assert_eq!(places(Field::Radar)[0], (2820593, Some(3096159)), "near the ground, not the strongest at any height");
         assert_eq!(places(Field::Radar)[1..3], [(65612149, Some(73000000)), (65580037, Some(65605511))]);
         assert_eq!(places(Field::Precipitation), [(61000000, Some(63000000))], "the total, not the past hour's");
         assert_eq!((places(Field::Smoke), places(Field::SmokeOverhead)), (vec![(55000000, Some(56000000))], vec![(81901891, None)]));
@@ -170,6 +172,7 @@ mod tests {
     /// Lines from the list of the quarters before 6 hours, where rain starts again each time.
     const QUARTERS_LIST: &str = "\
 1:0:d=2026122615:REFC:entire atmosphere:315 min fcst:
+6:2741198:d=2026122615:REFD:1000 m above ground:315 min fcst:
 9:12000000:d=2026122615:GUST:surface:315 min fcst:
 15:13500000:d=2026122615:TMP:2 m above ground:315 min fcst:
 16:14700000:d=2026122615:DPT:2 m above ground:315 min fcst:
@@ -183,6 +186,7 @@ mod tests {
 32:27549208:d=2026122615:CRAIN:surface:315 min fcst:
 40:40000000:d=2026122615:UPHL:5000-2000 m above ground:315 min fcst:
 50:51654212:d=2026122615:REFC:entire atmosphere:330 min fcst:
+55:54400000:d=2026122615:REFD:1000 m above ground:330 min fcst:
 75:73000000:d=2026122615:APCP:surface:315-330 min acc fcst:
 80:75000000:d=2026122615:CAPE:surface:345 min fcst:
 ";

@@ -30,7 +30,7 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 | 1 to 6 | Reflectivity, velocity, storm-relative velocity, correlation coefficient, spectrum width, differential reflectivity |
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar |
 | F | Forecasts ahead of now, from weather models. A violet edge and bar mean it's a forecast, not radar. Same key or Esc for the radar |
-| K, Q | Next model, next field: simulated radar or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead |
+| K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Press play under the map, or Space | Play or pause the past hour, or a forecast |
@@ -91,6 +91,11 @@ left.
 - Two models side by side always show the same field at the same time, and each half names its model, run and cell size.
   The timeline has only the times both have, until one of them ends. Rain and snow add up from the start of a run, so
   those come from the newest runs that started together. Two models that agree can still both be wrong.
+- Simulated radar is what a radar would see 1 km above the ground, in every model that has it: HRRR, RRFS and GFS. The strongest
+  echo at any height would show more, but it smears storms with rain and ice that are far overhead. It's in steps of 5 dBZ with
+  crisp edges, in the live radar's colours, from 10 dBZ up, and rain and snow rates are in steps too. Smooth rounds the outlines
+  and leaves the edges crisp, and each cell's centre keeps its own colour. Without it you see the model's square cells. From far
+  out a pixel blends the colours of all the cells under it, so that small showers neither vanish nor flicker.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Smoothing rounds off the
   cells and never goes past the values around it. Stripes mean the model has nothing there. `ui/forecast.rs` is its bar.

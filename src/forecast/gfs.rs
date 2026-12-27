@@ -155,8 +155,8 @@ impl Model for Gfs {
         let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
         let mut earlier = None;
         let pieces = match field {
-            Field::Radar => &[&[("REFC", "entire atmosphere", now, AS_IS)][..], &noaa::falling(now)].concat(),
-            Field::Precipitation => &[("APCP", GROUND, Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, AS_IS)][..],
+            Field::Radar => &noaa::radar(now)[..],
+            Field::Precipitation => &[("APCP", GROUND, Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, AS_IS)],
             // It gives no snowfall, only whether it mostly snowed since its short totals last started again.
             Field::Snowfall => {
                 earlier = (since > 0).then_some(Earlier::Rest(Lead::hours(since)));
@@ -229,6 +229,8 @@ mod tests {
 606:429984508:d=2026122606:CICEP:surface:120-123 hour ave fcst:
 624:437450587:d=2026122606:CAPE:surface:123 hour fcst:
 710:438431549:d=2026122606:CAPE:180-0 mb above ground:123 hour fcst:
+742:439000000:d=2026122606:REFD:4000 m above ground:123 hour fcst:
+743:439280000:d=2026122606:REFD:1000 m above ground:123 hour fcst:
 ";
 
     #[test]
@@ -240,7 +242,7 @@ mod tests {
         assert_eq!(places(Field::Temperature), [416583431], "2 m up, not at 2 mb");
         assert_eq!(places(Field::Precipitation), [428052918], "the whole run's");
         assert_eq!(places(Field::Pressure), [428300000], "the one that holds up over mountains");
-        assert_eq!(places(Field::Radar), [3379174, 429844105, 429803318, 429842996, 429843206], "what falls now, not lately");
+        assert_eq!(places(Field::Radar), [439280000, 429844105, 429803318, 429842996, 429843206], "what falls now, not lately");
         assert!(Gfs.find(LIST, RUN, Lead::hours(120), Field::Radar).is_err(), "another hour");
         assert!(Gfs.find(LIST, RUN, Lead::hours(123), Field::Helicity).is_err());
     }

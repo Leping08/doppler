@@ -352,15 +352,21 @@ fn legend(s: &State) -> El {
         let value = reading.and_then(|r| if field == Field::Snowfall { snow_band(r.value) } else { band(r.value) });
         return rainfall::bands(t, &bands, unit, value);
     }
-    const STEPS: usize = 80;
+    const SHADES: usize = 80;
+    // Where each colour begins along it, and where the last ends: the map's own steps, or shades too close to tell apart.
+    let edges: Vec<f32> = match field.steps() {
+        [] => (0..=SHADES).map(|shade| shade as f32 / SHADES as f32).collect(),
+        steps => steps.iter().map(|step| field.along_legend(*step)).take_while(|along| *along < 1.0).chain([1.0]).collect(),
+    };
     let kinds: &[Option<Falls>] = if field.has_kinds() { &[Some(Falls::Rain), Some(Falls::Snow), Some(Falls::Mix)] } else { &[None] };
     let (top, tall, apart) = if field.has_kinds() { (1.0, 5.0, 6.0) } else { (8.0, 8.0, 0.0) };
     let mut scale = el().key("legend").inert().w(LEGEND_W).h(34.0);
     for (i, kind) in kinds.iter().enumerate() {
-        let mut bar = row().key(format!("bar-{i}")).absolute(0.0, top + i as f32 * apart).w(LEGEND_W).h(tall).clip_rounded(tall / 2.0);
-        for step in 0..STEPS {
-            let [r, g, b, a] = field.color(field.on_legend((step as f32 + 0.5) / STEPS as f32), *kind);
-            bar = bar.child(el().w(LEGEND_W / STEPS as f32).h(tall).fill(rgb([r, g, b]).alpha(a as f32 / 255.0)));
+        let from = edges[0] * LEGEND_W;
+        let mut bar = row().key(format!("bar-{i}")).absolute(from, top + i as f32 * apart).w(LEGEND_W - from).h(tall).clip_rounded(tall / 2.0);
+        for edge in edges.windows(2) {
+            let [r, g, b, a] = field.color(field.on_legend((edge[0] + edge[1]) / 2.0), *kind);
+            bar = bar.child(el().w((edge[1] - edge[0]) * LEGEND_W).h(tall).fill(rgb([r, g, b]).alpha(a as f32 / 255.0)));
         }
         scale = scale.child(bar);
     }
@@ -934,6 +940,16 @@ mod tests {
                     let there = i as f32 / 10.0;
                     assert!((field.along_legend(field.on_legend(there)) - there).abs() < 1e-3);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_legend_in_steps_has_its_marks_where_they_begin() {
+        for field in [Field::Radar, Field::Rate] {
+            for units in [Units::default(), scenes::METRIC] {
+                let ticks = field.ticks(units);
+                assert!(ticks.iter().all(|(value, _)| field.steps().iter().any(|step| (step - value).abs() < 1e-3)), "{field:?}: {ticks:?}");
             }
         }
     }

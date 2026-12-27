@@ -16,7 +16,6 @@ const READY_MINUTES: [i64; 2] = [115, 230];
 
 /// It has dust in the air too. Smoke is what its lists call dry organic matter, of which it has no other kind.
 const NAMES: noaa::Names = noaa::Names {
-    radar_level: "entire atmosphere (considered as a single layer)",
     pressure: "MSLET",
     smoke: "aerosol=Particulate organic matter dry:aerosol_size <2.5e-06",
 };
@@ -131,6 +130,8 @@ mod tests {
 1:0:d=2026122612:REFC:entire atmosphere (considered as a single layer):18 hour fcst:
 2:900000:d=2026122612:RETOP:cloud top:18 hour fcst:
 10:9504744:d=2026122612:GUST:surface:18 hour fcst:
+16:11900000:d=2026122612:REFD:1000 m above ground:18 hour fcst:
+17:12000000:d=2026122612:REFD:4000 m above ground:18 hour fcst:
 14:12049334:d=2026122612:MSLET:mean sea level:18 hour fcst:
 20:17378388:d=2026122612:MXUPHL:5000-2000 m above ground:17-18 hour max fcst:
 21:17453952:d=2026122612:MNUPHL:5000-2000 m above ground:17-18 hour min fcst:
@@ -162,6 +163,7 @@ mod tests {
             let found = Rrfs.find(LIST, RUN, Lead::hours(18), *field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
             assert_eq!(found.earlier, None);
         }
+        assert_eq!(Rrfs.find(LIST, RUN, Lead::hours(18), Field::Radar).unwrap().pieces[0].from, 11900000, "near the ground, not the strongest at any height");
         assert_eq!(Rrfs.find(LIST, RUN, Lead::hours(18), Field::Precipitation).unwrap().pieces[0].from, 101965799, "the total, not the past hour's");
         assert!(Rrfs.find(LIST, RUN, Lead::hours(17), Field::Radar).is_err());
         let smoke = [Field::Smoke, Field::SmokeOverhead].map(|field| Rrfs.find(LIST, RUN, Lead::hours(18), field).unwrap().pieces[0].from);

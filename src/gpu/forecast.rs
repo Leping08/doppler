@@ -32,6 +32,7 @@ const MANY: u32 = 8;
 const ARROWS: u32 = 16;
 const ISOBARS: u32 = 32;
 const FREEZING: u32 = 64;
+const STEPPED: u32 = 128;
 
 struct Uploaded {
     picture: Arc<Picture>,
@@ -183,6 +184,10 @@ impl Forecasts {
             let (least, most) = picture.field.ends();
             // Over mountains it's everywhere, so from far out it's fainter.
             view.lines = [-least / (most - least), if per_pixel > 0.7 { 0.45 } else { 0.8 }];
+        }
+        if !picture.field.steps().is_empty() {
+            flags |= STEPPED;
+            view.lines = [picture.field.along(0.0), per_pixel as f32];
         }
         view.flags = flags;
         pass.set_pipeline(&self.pipelines[&format]);
