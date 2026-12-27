@@ -3,13 +3,11 @@
 //! One goes with the forecast on show and follows its timeline. The newest few are kept in memory while the tool is on, so nothing
 //! is fetched twice. Only the hour the timeline comes to rest on is fetched: while it plays, those at hand show as it passes them.
 
-// Its panel comes next.
-#![allow(dead_code)]
-
 pub mod block;
 pub mod example;
 pub mod feed;
 pub mod profile;
+pub mod skewt;
 pub mod source;
 
 use std::sync::Arc;
@@ -18,6 +16,7 @@ use std::sync::mpsc::Sender;
 use crate::State;
 use crate::compare::Side;
 use crate::forecast::MODELS;
+use crate::forecast::view::Forecast;
 use crate::geo::Point;
 use crate::recovery::now_ms;
 use block::{Block, Column};
@@ -75,6 +74,8 @@ pub struct Sounding {
     side: Option<Side>,
     /// The last one there was for the spot, which may be for another hour than the one on the timeline.
     pub shown: Option<Shown>,
+    /// How far down the diagram the pointer is, from 0 at the top to 1 at the bottom.
+    pub hover: Option<f32>,
     /// The time on the timeline, and when that will have rested there long enough.
     due: Option<(i64, f64)>,
     status: Option<Status>,
@@ -196,8 +197,7 @@ impl State {
         let Some(on) = &mut self.soundings.on else { return (Fetch::Nothing, Status::Unplaced) };
         let Some(at) = on.at else { return (Fetch::Nothing, Status::Unplaced) };
         let Some(step) = step else { return (Fetch::Nothing, Status::NoHour) };
-        // The half it was clicked in may have been put away since.
-        let side = on.side.filter(|side| self.forecast.sides().contains(side)).unwrap_or(self.forecast.focus());
+        let side = side_of(on, &self.forecast);
         let map = MODELS[self.forecast.model_in(side)].id();
         let all = choices(map, step.source(side).map(|from| from.run), step.ms, at, now_ms);
         self.soundings.gone.retain(|gone| gone.2 > now_ms);
@@ -233,6 +233,11 @@ impl State {
             _ if playing || self.now < due => (Fetch::AsBefore, status),
             _ => (Fetch::Now(choice.ask), status),
         }
+    }
+
+    /// The half of the map whose model it goes by.
+    pub fn sounding_side(&self) -> Side {
+        self.soundings.on.as_ref().map_or(self.forecast.focus(), |on| side_of(on, &self.forecast))
     }
 
     pub fn sounding_status(&self) -> Status {
@@ -272,6 +277,11 @@ impl State {
         let shown = self.soundings.on.take().and_then(|on| on.shown).filter(|_| at.is_some());
         (self.soundings.on, self.soundings.staged) = (Some(Sounding { at, shown, status: Some(status), ..Sounding::default() }), true);
     }
+}
+
+/// The half it was clicked in, unless that has been put away since.
+fn side_of(on: &Sounding, forecast: &Forecast) -> Side {
+    on.side.filter(|side| forecast.sides().contains(side)).unwrap_or(forecast.focus())
 }
 
 enum Fetch {
@@ -446,6 +456,8 @@ mod tests {
     #[test]
     fn a_missing_file_gives_way_to_the_next_and_none_at_all_says_so() {
         let (mut s, _tells, now) = over_a_forecast();
+        // An hour that won't have passed by the end.
+        s.step_forecast(3);
         s.sound(norman());
         let mut makers = Vec::new();
         while let Some(ask) = s.soundings.told {

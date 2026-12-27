@@ -56,6 +56,7 @@ Keys do the same things, and the menu bar lists them:
 | M | Measure: click two points, or drag from one to the other. Drag an end to move it, Esc to clear |
 | R | Measure rotation: click where inbound meets outbound. Click elsewhere to move it, Esc to end |
 | X | Cross-section: click two points to see a slice through the storm between them, by height. Striped areas weren't scanned |
+| Choose Sounding in *Tools*, over a forecast | See the air above a spot, from the ground up: click the map, and a panel draws its temperature, moisture and winds by height, and says what they mean for freezing and storms. Click elsewhere to move it, point at the diagram for values, and press its X to close it |
 | C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
 | I | Satellite clouds under the radar: infrared, water vapor, storm tops, true color or visible |
 | E | Next kind of cloud picture. With the clouds off, it brings back the last one |
@@ -156,6 +157,15 @@ left.
   `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
   them, and `ui/streets.rs` writes the names and credits. Without them the embedded map still works.
 - `radar.rs` holds what has come from the radar on show, and changes to another one or another tilt.
+- `sounding.rs` is the air above one spot in a forecast. It follows the timeline once that rests, never fetches while it
+  plays, and keeps the last few files in memory. `sounding/source.rs` chooses the model and run: the GFS for itself, the RAP
+  under the HRRR and RRFS, which aren't read by height, and the GFS wherever neither will do. The panel says which, and why.
+  NOAA's [NOMADS](https://nomads.ncep.noaa.gov) cuts out the piece of the file, two degrees across, so it's never told the
+  exact spot. `sounding/feed.rs` asks for one at a time, ten seconds apart as NOAA wishes, and waits longer if it's turned
+  away. `sounding/block.rs` finds the cell nearest the spot in a file and drops the levels below its ground.
+- `sounding/profile.rs` does the sums on one cell's air: the freezing level, the energy of rising air and what holds it
+  back, the change of wind with height, and the moisture. `sounding/skewt.rs` places it all on a skew-T diagram,
+  `ui/sounding.rs` draws the panel, and `sounding/example.rs` makes up profiles for pictures and tests.
 - `measuring.rs` measures between two points, and draws the line that `section.rs` slices along.
 - `motion.rs` works out how storms here are moving, which storm-relative velocity takes off.
 - `picker.rs` searches for a radar by name or code.

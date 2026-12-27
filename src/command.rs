@@ -35,6 +35,7 @@ pub enum Command {
     Measure,
     Rotation,
     Section,
+    Sounding,
     FindRadar,
     NextRadar,
     PreviousRadar,
@@ -100,6 +101,7 @@ impl Command {
         Command::Measure,
         Command::Rotation,
         Command::Section,
+        Command::Sounding,
         Command::FindRadar,
         Command::NextRadar,
         Command::PreviousRadar,
@@ -139,6 +141,7 @@ impl Command {
             Command::Measure => "Measure a distance",
             Command::Rotation => "Measure rotation",
             Command::Section => "Cross-section",
+            Command::Sounding => "Sounding",
             Command::FindRadar => "Find a radar",
             Command::NextRadar => "Next radar here",
             Command::PreviousRadar => "Previous radar here",
@@ -194,8 +197,8 @@ impl Command {
             Command::Theme => "t",
             // Arrows and shortcuts with ⌘ have no text of their own.
             Command::StepBack | Command::StepForward | Command::HigherTilt | Command::LowerTilt | Command::FindRadar | Command::Settings => return None,
-            // `NextClouds` goes through the kinds, and the timeline has buttons for the rest.
-            Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) => return None,
+            // `NextClouds` goes through the kinds, and the menus and bars have the rest.
+            Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::Sounding => return None,
         })
     }
 
@@ -238,6 +241,7 @@ impl State {
                 self.show_radar_for_tool();
                 self.toggle_section();
             }
+            Command::Sounding => self.toggle_sounding(),
             Command::FindRadar => self.open_picker(tx),
             Command::NextRadar => self.step_radar(1),
             Command::PreviousRadar => self.step_radar(-1),
@@ -272,6 +276,7 @@ impl State {
             Command::Measure => self.measure.is_some(),
             Command::Rotation => self.metering().is_some(),
             Command::Section => self.sectioning().is_some(),
+            Command::Sounding => self.soundings.on.is_some(),
             Command::National => self.national,
             Command::Places => self.is_open(Open::Places),
             Command::Warnings => self.list_open,
@@ -300,6 +305,8 @@ impl State {
             Command::Layer(layer) => self.can_toggle_layer(layer),
             // The national picture has no heights.
             Command::Section => !self.national,
+            // Only a forecast has the air at every height.
+            Command::Sounding => self.forecast.on,
             // From the national picture this goes to a radar that has it.
             Command::Show(product) => self.national || self.site.measures(product.moment()),
             // An airport's velocities come unfolded.

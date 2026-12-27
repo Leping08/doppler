@@ -19,6 +19,7 @@ mod satellite;
 mod scenes;
 mod section;
 pub mod settings;
+mod sounding;
 mod stations;
 mod streets;
 mod sun;
@@ -139,6 +140,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(panel) = section::panel(s) {
         root = root.child(panel);
     }
+    if let Some(panel) = sounding::panel(s) {
+        root = root.child(panel);
+    }
     if s.list_open {
         root = root.child(warnings::panel(s));
     }
@@ -175,7 +179,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 /// this element's, not the window's. The halves differ only in their echoes or forecasts, in which one says what
 /// needs saying once, and in where the pointer is, so nothing else here asks which `side` this is.
 fn ground(s: &State, side: Side) -> El {
-    let mut ground = el().key("ground").w_full().h_full().child(map(s, side)).child(section::line(s)).child(labels(s, side));
+    let mut ground = el().key("ground").w_full().h_full().child(map(s, side)).child(section::line(s)).child(labels(s, side)).child(sounding::mark(s));
     if s.speaks(side) {
         ground = ground.child(measure_pill(s)).child(rotation_card(s)).child(cells::card(s)).child(fires::card(s)).child(hurricanes::card(s));
     }
@@ -217,9 +221,10 @@ fn beside_list(s: &State) -> f32 {
     s.window[0] - MARGIN - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
 }
 
-/// The right edge of what goes beside both the warnings list and the saved places.
+/// The right edge of what goes beside the warnings list, the saved places and a sounding.
 fn beside_panels(s: &State) -> f32 {
-    beside_list(s) - if s.is_open(Open::Places) { PANEL_W + BESIDE } else { 0.0 }
+    let right = beside_list(s) - if s.is_open(Open::Places) { PANEL_W + BESIDE } else { 0.0 };
+    sounding::left(s).map_or(right, |left| right.min(left - BESIDE))
 }
 
 fn dock_left(s: &State) -> f32 {
@@ -251,7 +256,7 @@ fn layer_notes(s: &State) -> El {
 fn map(s: &State, side: Side) -> El {
     let over_mark = s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some() || fire_at(s, at).is_some() || hurricane_at(s, at).is_some());
     let cursor = match (s.measuring_cursor(), s.hovered_site) {
-        _ if s.is_picking() => Cursor::Crosshair,
+        _ if s.is_picking() || s.soundings.on.is_some() => Cursor::Crosshair,
         (Some(cursor), _) => cursor,
         (None, None) if over_mark => Cursor::Pointer,
         (None, Some(_)) => Cursor::Pointer,
@@ -325,7 +330,7 @@ fn labels(s: &State, side: Side) -> El {
     taken.extend(covered(s));
     // Names keep off the ends of a measurement or cross-section, and the spot radars are listed for.
     let ends = s.measured().or(s.section_ends()).into_iter().flat_map(|(from, to)| [from, to]);
-    let spot = s.nearby_card().map(|n| n.ground);
+    let spot = s.nearby_card().map(|n| n.ground).or(s.soundings.on.as_ref().and_then(|on| on.at));
     for end in ends.chain(s.couplet().into_iter().flatten()).chain(spot) {
         let [x, y] = s.camera.project(end, s.size);
         taken.push([x - 9.0, y - 9.0, x + 9.0, y + 9.0]);
@@ -724,5 +729,35 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_sounding_leaves_the_middle_of_the_map_the_dock_and_the_warnings_clear() {
+        use crate::sounding::example::Example;
+        type Change = (&'static str, fn(&mut State));
+        let changes: [Change; 5] = [
+            ("alone", |_| {}),
+            ("with places", |s| s.open = Some(Open::Places)),
+            ("with warnings", |s| s.list_open = true),
+            ("with both", |s| (s.open, s.list_open) = (Some(Open::Places), true)),
+            ("side by side", |s| s.toggle_compare()),
+        ];
+        for size in [[920.0, 560.0], [1280.0, 820.0], [1920.0, 1080.0]] {
+            for example in [Example::Stormy, Example::Capped, Example::Icy] {
+                for (what, change) in changes {
+                    let (_, found) = placed(size, move |s| {
+                        sounding::scene(s, example);
+                        change(s);
+                    });
+                    let [x, y, w, h] = bounds(&found, "sounding-panel");
+                    let seen = format!("{what} at {size:?}: {w:.0}x{h:.0} at {x:.0},{y:.0}");
+                    assert!(y >= 56.0 && y + h <= bounds(&found, "dock-surface")[1], "{seen}");
+                    assert!(x >= MARGIN && x + w <= size[0] - MARGIN + 0.5 && h >= 200.0, "{seen}");
+                    assert!(x + w < size[0] * 0.42 || x > size[0] * 0.58, "{seen}");
+                    let [px, py, pw, ph] = bounds(&found, "sounding-diagram");
+                    assert!(px > x && px + pw < x + w && py + ph < y + h, "the whole diagram shows. {seen}");
+                }
+            }
+        }
     }
 }

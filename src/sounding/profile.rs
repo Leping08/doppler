@@ -219,7 +219,7 @@ impl Profile {
 
     /// The temperature, the vapour's pressure and the height at a pressure. All run evenly with its logarithm, but for the vapour,
     /// whose dew point does.
-    fn at(&self, hpa: f64) -> Level {
+    pub fn at(&self, hpa: f64) -> Level {
         let above = self.levels.partition_point(|level| level.hpa >= hpa).clamp(1, self.levels.len() - 1);
         let (low, high) = (self.levels[above - 1], self.levels[above]);
         let along = ((low.hpa / hpa).ln() / (low.hpa / high.hpa).ln()).clamp(0.0, 1.0);
@@ -228,16 +228,22 @@ impl Profile {
         Level { hpa, height_m: mix(low.height_m, high.height_m), temp_c: mix(low.temp_c, high.temp_c), dew_c, wind: None }
     }
 
+    /// The pressure at a height above the ground.
+    pub fn hpa_at(&self, up_m: f64) -> Option<f64> {
+        let ([low, high], along) = self.between(up_m)?;
+        Some(low.hpa * (high.hpa / low.hpa).powf(along))
+    }
+
     fn mark(&self, hpa: f64) -> Mark {
         Mark { hpa, up_m: (self.at(hpa).height_m - self.ground().height_m).max(0.0) }
     }
 
     /// What becomes of the air that would rise most readily: the warmest and dampest of the lowest 300 hPa. That's at the
-    /// ground on most afternoons, and above the chilled air of a night.
+    /// ground on most afternoons, and above the chilled air of a night. If none would, it's the air at the ground.
     pub fn most_unstable(&self) -> Option<Lift> {
         let most = self.ground().hpa - LOWEST;
         let from = self.levels.iter().filter(|level| level.hpa >= most && level.dew_c.is_some()).max_by(|a, b| a.warmth().total_cmp(&b.warmth()))?;
-        self.lift(*from)
+        self.lift(*from).filter(|lift| lift.free.is_some()).or_else(|| self.lift(*self.ground()))
     }
 
     /// Lifts air of this temperature and dew point from this pressure to the top.
@@ -269,7 +275,8 @@ impl Profile {
             pushes.push([hpa, DRY_AIR * (virtual_k(temp_c, vapour_hpa, hpa) - self.at(hpa).virtual_k())]);
         }
         let (free, energy, cap) = free_stretch(&pushes, cloud);
-        let free = free.map(|ends| ends.map(|hpa| self.mark(hpa)));
+        // Less than a joule is a stir and no rise.
+        let free = free.filter(|_| energy >= 1.0).map(|ends| ends.map(|hpa| self.mark(hpa)));
         Some(Lift { from: self.mark(from.hpa), cloud: self.mark(cloud), free, energy, cap, path })
     }
 
@@ -410,7 +417,7 @@ mod tests {
             assert_eq!(lift.from.up_m, 0.0, "the ground's air is the warmest and dampest");
         }
         let icy = Example::Icy.profile().most_unstable().unwrap();
-        assert!(icy.energy == 0.0 && icy.free.is_none() && icy.from.up_m > 500.0, "the warm air is aloft");
+        assert!(icy.energy < 1.0 && icy.free.is_none() && icy.from.up_m == 0.0, "nothing rises, so it's the ground's air");
     }
 
     #[test]

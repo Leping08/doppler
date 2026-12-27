@@ -50,7 +50,7 @@ pub fn frame(s: &State) -> El {
 // ---- words
 
 /// A time to come, always with its day: "Sat 8 PM". A week on, that day could be either of two, so it has its date.
-fn when(ms: i64, now: &Zoned) -> String {
+pub fn when(ms: i64, now: &Zoned) -> String {
     let time = at(ms, now);
     let far = now.date().checked_add(6.days()).is_ok_and(|week| time.date() >= week);
     let clock = hour_of(&time);
@@ -78,7 +78,7 @@ fn ahead(ms: i64, now_ms: i64) -> String {
 }
 
 /// When a run began, with the day unless it's today: "11 AM run", "Fri 7 PM run".
-fn run_words(ms: i64, now: &Zoned) -> String {
+pub fn run_words(ms: i64, now: &Zoned) -> String {
     let time = at(ms, now);
     let clock = hour_of(&time);
     if time.date() == now.date() { format!("{clock} run") } else { format!("{} {clock} run", time.strftime("%a")) }
@@ -88,7 +88,7 @@ fn model_in(s: &State, side: Side) -> &'static dyn Model {
     MODELS[s.forecast.model_in(side)]
 }
 
-fn trouble(s: &State) -> &'static str {
+pub fn trouble(s: &State) -> &'static str {
     if s.online() { "Can\u{2019}t connect. Trying again." } else { "Offline" }
 }
 
@@ -143,7 +143,7 @@ fn detail(s: &State, side: Side, now: &Zoned) -> String {
 }
 
 /// "10 km", or "2.5 km".
-fn km(km: f64) -> String {
+pub fn km(km: f64) -> String {
     format!("{} km", (km * 10.0).round() / 10.0)
 }
 
@@ -500,7 +500,7 @@ fn readout(s: &State) -> El {
 }
 
 /// The nearest city, or far from any, the coordinates.
-fn whereabouts(at: geo::Point) -> String {
+pub fn whereabouts(at: geo::Point) -> String {
     const NEAR_M: f64 = 160_000.0;
     let city = dock::nearest_city(at);
     if geo::distance_bearing(city.at, at).0 < NEAR_M {

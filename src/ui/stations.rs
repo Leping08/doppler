@@ -16,15 +16,15 @@ const STAFF: f32 = 26.0;
 const EDGE: f32 = 40.0;
 
 /// A wind barb around a station at the origin, in points with y down.
-struct Barb {
-    lines: Vec<[[f32; 2]; 2]>,
+pub struct Barb {
+    pub lines: Vec<[[f32; 2]; 2]>,
     /// Filled, for 50 knots each.
-    flags: Vec<[[f32; 2]; 3]>,
+    pub flags: Vec<[[f32; 2]; 3]>,
 }
 
 /// The staff points to where the wind comes from. Its strokes are on the clockwise side, as they
 /// are drawn north of the equator: half for 5 knots, full for 10.
-fn barb(bearing: f64, knots: f64) -> Barb {
+pub fn barb(bearing: f64, knots: f64) -> Barb {
     const FULL: f32 = 10.0;
     /// Strokes lean outwards by this much.
     const LEAN: f32 = 3.5;
@@ -137,7 +137,7 @@ pub fn plots(s: &State, taken: &mut Vec<[f32; 4]>) -> (El, Option<El>) {
 
 /// The pointer, unless it's busy with something else on the map.
 fn pointer(s: &State) -> Option<[f32; 2]> {
-    let busy = s.measuring_cursor().is_some() || s.is_picking() || s.section.is_some() || s.hovered_site.is_some();
+    let busy = s.measuring_cursor().is_some() || s.is_picking() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
     s.pointer.filter(|&at| !busy && place_at(s, at).is_none())
 }
 

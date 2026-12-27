@@ -4,6 +4,8 @@
 //! Every scene can be had on the white and satellite maps too, with the look in `settings.json`.
 
 use super::*;
+use crate::sounding::Status;
+use crate::sounding::example::Example;
 
 pub const METRIC: Units = Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
 
@@ -256,6 +258,17 @@ pub const SCENES: &[Scene] = &[
     }),
     ("forecast-beside-ended", forecast::scene_beside_ended),
     // These wait for the feed's own.
+    ("sounding", |s| sounding::scene(s, Example::Stormy)),
+    ("sounding-capped", |s| sounding::scene(s, Example::Capped)),
+    ("sounding-winter", |s| sounding::scene(s, Example::Icy)),
+    ("sounding-loading", |s| sounding::scene_standing(s, Status::Loading)),
+    ("sounding-offline", |s| sounding::scene_standing(s, Status::Offline)),
+    ("sounding-unplaced", |s| {
+        forecast::scene(s, Field::Radar);
+        s.toggle_sounding();
+    }),
+    ("sounding-live", |s| sounding::scene_live(s, "hrrr", 7)),
+    ("sounding-live-gfs", |s| sounding::scene_live(s, "gfs", 60)),
     ("forecast-live", |s| forecast::scene_live(s, "hrrr", Field::Radar, 7)),
     ("forecast-live-wind", |s| forecast::scene_live(s, "hrrr", Field::Wind, 7)),
     ("forecast-live-temperature", |s| forecast::scene_live(s, "hrrr", Field::Temperature, 7)),

@@ -109,6 +109,7 @@ fn tools(s: &State) -> El {
         .child(tool(Command::Measure, None))
         .child(tool(Command::Rotation, reads_radar))
         .child(tool(Command::Section, far_out.or(reads_radar)))
+        .child(tool(Command::Sounding, (!s.can(Command::Sounding)).then_some("In a forecast")))
         .child(divider(s.theme))
         .child(tool(Command::Compare, s.rainfall.shown.and(reads_radar)))
 }

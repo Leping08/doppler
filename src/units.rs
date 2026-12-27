@@ -45,7 +45,7 @@ pub enum Temperature {
 }
 
 impl Wind {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Wind::Knots => "kt",
             Wind::MilesPerHour => "mph",

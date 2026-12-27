@@ -23,12 +23,11 @@ impl Maker {
         }
     }
 
-    /// Across one of its cells.
-    pub fn cell_m(self) -> f64 {
+    /// Across one of its cells, as NOAA gives it.
+    pub fn cell_km(self) -> f64 {
         match self {
-            Self::Rap => 13_545.0,
-            // A quarter of a degree, from north to south.
-            Self::Gfs => 27_799.0,
+            Self::Rap => 13.0,
+            Self::Gfs => 25.0,
         }
     }
 
