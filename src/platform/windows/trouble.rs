@@ -12,13 +12,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, DiagnosticCode, DiagnosticSeverity, MessageButton, MessageDialog};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
-use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+};
 use windows::core::PCWSTR;
 use windows_registry::LOCAL_MACHINE;
 
@@ -45,7 +47,7 @@ struct Heard {
 
 /// Starts the log, and has everything that can end the app written there first.
 pub fn begin() {
-    let _ = FILE.set(place());
+    _ = FILE.set(place());
     write(&format!("\r\nDoppler {} on {}", env!("CARGO_PKG_VERSION"), windows_name()));
     cards().iter().for_each(|card| write(&format!("Graphics card: {card}")));
 
@@ -62,61 +64,103 @@ pub fn begin() {
     // SAFETY: `crashed` has the signature Windows calls, and is there for as long as the app is.
     unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 
-    let (say, heard) = channel();
-    listen(say);
-    *HEARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(heard);
+    let (feed, heard) = channel();
+    listen(feed);
+    *HEARD.lock().unwrap_or_else(PoisonError::into_inner) = Some(heard);
 }
 
-fn listen(say: Sender<Heard>) {
+fn listen(feed: Sender<Heard>) {
     rune::on_diagnostic(move |d| {
         let line = format!("Drawing: {} ({}, {:?})", d.message(), d.severity(), d.code());
         let refused = d.severity() != DiagnosticSeverity::Degraded && d.code() == DiagnosticCode::GpuUncapturedError;
-        let _ = say.send(Heard { line, refused });
+        _ = feed.send(Heard { line, refused });
     });
 }
 
 /// Writes down what's heard of drawing, and speaks up if the window can't be drawn at all.
 pub fn watch(app: AppHandle<State>) {
-    let Some(heard) = HEARD.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-    let watch = move || {
-        let (mut named, mut told, mut undrawn) = (false, false, false);
-        let mut drawn = Instant::now();
+    let Some(heard) = HEARD.lock().unwrap_or_else(PoisonError::into_inner).take() else { return };
+    // Without a thread for this, the app goes on all the same.
+    _ = std::thread::Builder::new().name("trouble".to_owned()).spawn(move || Watch::new(app).run(&heard));
+}
+
+struct Watch {
+    app: AppHandle<State>,
+    /// The log says which card the window is drawn with.
+    named: bool,
+    /// The user has been told that something is wrong with drawing, which once is enough for.
+    told: bool,
+    /// The map is blank for want of the graphics card.
+    undrawn: bool,
+    /// When the card was last in use.
+    drawn: Instant,
+}
+
+impl Watch {
+    fn new(app: AppHandle<State>) -> Self {
+        Self { app, named: false, told: false, undrawn: false, drawn: Instant::now() }
+    }
+
+    fn run(mut self, heard: &Receiver<Heard>) {
         loop {
             match heard.recv_timeout(Duration::from_secs(1)) {
-                Ok(Heard { line, refused }) => {
-                    write(&line);
-                    if refused && !std::mem::replace(&mut told, true) {
-                        tell("Doppler is having trouble drawing the map");
-                    }
-                }
+                Ok(heard) => self.hear(heard),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if let Some(card) = app.gpu_adapter_info().filter(|_| !named) {
-                named = true;
-                write(&format!("Drawing with {} ({:?}, driver {} {})", card.name, card.backend, card.driver, card.driver_info));
-            }
-            if !WITHOUT_CARD.load(Ordering::Relaxed) {
-                drawn = Instant::now();
-            }
-            if undrawn != (drawn.elapsed() > PATIENCE) {
-                undrawn = !undrawn;
-                app.update(move |s, _| s.undrawn = undrawn);
-                write(if undrawn { "The graphics card can't be used, so the map is blank" } else { "The graphics card can be used again" });
-                if undrawn && !std::mem::replace(&mut told, true) {
-                    tell("Doppler can\u{2019}t draw the map with this graphics card");
-                }
-            }
-            // Rune has given up on the window by then, and without one the app would only seem to have vanished.
-            if let Some(error) = app.window_error() {
-                write(&format!("The window can't be drawn: {error}"));
-                tell("Doppler can\u{2019}t draw its window");
-                app.quit();
+            self.name_card();
+            self.check_card();
+            if self.quit_without_window() {
                 return;
             }
         }
-    };
-    let _ = std::thread::Builder::new().name("trouble".to_owned()).spawn(watch);
+    }
+
+    fn hear(&mut self, Heard { line, refused }: Heard) {
+        write(&line);
+        if refused {
+            self.tell_once("Doppler is having trouble drawing the map");
+        }
+    }
+
+    fn name_card(&mut self) {
+        if let Some(card) = self.app.gpu_adapter_info().filter(|_| !self.named) {
+            self.named = true;
+            write(&format!("Drawing with {} ({:?}, driver {} {})", card.name, card.backend, card.driver, card.driver_info));
+        }
+    }
+
+    /// Notices when the map goes blank for want of the graphics card, and when it's back.
+    fn check_card(&mut self) {
+        if !WITHOUT_CARD.load(Ordering::Relaxed) {
+            self.drawn = Instant::now();
+        }
+        let undrawn = self.drawn.elapsed() > PATIENCE;
+        if undrawn == self.undrawn {
+            return;
+        }
+        self.undrawn = undrawn;
+        self.app.update(move |s, _| s.undrawn = undrawn);
+        write(if undrawn { "The graphics card can't be used, so the map is blank" } else { "The graphics card can be used again" });
+        if undrawn {
+            self.tell_once("Doppler can\u{2019}t draw the map with this graphics card");
+        }
+    }
+
+    /// Quits if Rune has given up on the window. Without one the app would only seem to have vanished.
+    fn quit_without_window(&self) -> bool {
+        let Some(error) = self.app.window_error() else { return false };
+        write(&format!("The window can't be drawn: {error}"));
+        tell("Doppler can\u{2019}t draw its window");
+        self.app.quit();
+        true
+    }
+
+    fn tell_once(&mut self, what: &str) {
+        if !std::mem::replace(&mut self.told, true) {
+            tell(what);
+        }
+    }
 }
 
 /// Adds a line to the log. There's nobody to tell if that fails.
@@ -127,7 +171,7 @@ pub fn write(line: &str) {
         Some(line) => format!("\r\n{time}  {line}\r\n"),
         None => format!("{time}  {line}\r\n"),
     };
-    let _ = OpenOptions::new().create(true).append(true).open(file).and_then(|mut file| file.write_all(line.as_bytes()));
+    _ = OpenOptions::new().create(true).append(true).open(file).and_then(|mut file| file.write_all(line.as_bytes()));
 }
 
 /// Says what happened and where the log is, and waits until that's been read.
@@ -136,8 +180,15 @@ pub fn tell(what: &str) {
         return;
     }
     let Some(file) = FILE.get() else { return };
-    let detail = format!("What went wrong is written in this file:\n{}\n\nSend it back so that it can be fixed. It doesn\u{2019}t have your location or saved places in it.", file.display());
-    let dialog = MessageDialog::error(what).title("Doppler").detail(detail).button(MessageButton::default_action("Show the file")).button(MessageButton::cancel("Close"));
+    let detail = format!(
+        "What went wrong is written in this file:\n{}\n\nSend it back so that it can be fixed. It doesn\u{2019}t have your location or saved places in it.",
+        file.display()
+    );
+    let dialog = MessageDialog::error(what)
+        .title("Doppler")
+        .detail(detail)
+        .button(MessageButton::default_action("Show the file"))
+        .button(MessageButton::cancel("Close"));
     // On a thread of its own, since this one may be in the middle of drawing the window.
     let shown = std::thread::spawn(move || dialog.show()).join();
     if let Ok(Some(0)) = shown {
@@ -149,7 +200,7 @@ pub fn tell(what: &str) {
 pub fn show() {
     if let Some(file) = FILE.get() {
         // Explorer reads this its own way, with quotes only around the path.
-        let _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
+        _ = Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", file.display())).spawn();
     }
 }
 

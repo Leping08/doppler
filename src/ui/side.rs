@@ -34,7 +34,9 @@ pub fn buttons(s: &State) -> Vec<El> {
     let ink = s.theme.ink();
     let count = menus::how_many_on(s);
     let number = || text(count.to_string()).font(TextStyle::new(11.0, 650.0)).color(Color::srgb(0xffffff));
-    let badge = (count > 0).then(|| row().absolute(40.0, -5.0).inert().h(18.0).min_w(18.0).px(5.0).items_center().justify_center().radius(9.0).fill(Color::srgb(BADGE)).child(number()));
+    let badge = (count > 0).then(|| {
+        row().absolute(40.0, -5.0).inert().h(18.0).min_w(18.0).px(5.0).items_center().justify_center().radius(9.0).fill(Color::srgb(BADGE)).child(number())
+    });
     let week = button(s, "week", "7 days", "Next 7 days", week::sign(s.theme, 25.0), s.is_open(Open::Week), |s| {
         if phone::is_on() {
             (s.list_open, s.selected) = (false, None);

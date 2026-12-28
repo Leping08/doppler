@@ -1,7 +1,7 @@
 //! What NOAA's models share: buckets on Amazon's servers, and the list of contents beside each file.
 
 use super::field::{Field, Kind};
-use super::{Found, Lead, Part, Piece, Run};
+use super::{Earlier, Found, Lead, Part, Piece, Run};
 use crate::net::Result;
 
 /// The largest message worth fetching, several times any here, so that a bad list can't ask for a whole file.
@@ -10,11 +10,10 @@ const MOST_BYTES: u64 = 24 << 20;
 pub const GROUND: &str = "surface";
 pub const TWO_M: &str = "2 m above ground";
 pub const TEN_M: &str = "10 m above ground";
+pub const SEA_LEVEL: &str = "mean sea level";
+/// The depth of the air, as lists have it.
+pub const SKY: &str = "entire atmosphere (considered as a single layer)";
 
-pub const AS_IS: Part = Part::Value(|value| value);
-pub const CELSIUS: Part = Part::Value(|kelvin| kelvin - 273.15);
-pub const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
-pub const MILLIMETRES: Part = Part::Value(|metres| metres * 1000.0);
 const MICROGRAMS: Part = Part::Value(|kilograms| kilograms * 1e9);
 const MILLIGRAMS: Part = Part::Value(|kilograms| kilograms * 1e6);
 
@@ -35,20 +34,17 @@ pub fn falling(at: Time<'_>) -> [Wanted<'_>; 4] {
 /// rain and ice far above the ground.
 pub fn radar(at: Time<'_>) -> [Wanted<'_>; 5] {
     let [rain, snow, pellets, freezing] = falling(at);
-    [("REFD", "1000 m above ground", at, AS_IS), rain, snow, pellets, freezing]
+    [("REFD", "1000 m above ground", at, Part::AS_IS), rain, snow, pellets, freezing]
 }
-
-/// The depth of the air, as lists have it.
-pub const SKY: &str = "entire atmosphere (considered as a single layer)";
 
 /// What's higher up, or in all of the air, which every model here that has it gives alike. Nothing for other fields.
 pub fn aloft(field: Field, at: Time<'_>) -> Vec<Wanted<'_>> {
     match field {
         Field::JetStream => vec![("UGRD", "250 mb", at, Part::East), ("VGRD", "250 mb", at, Part::North)],
         Field::Spin => vec![("HGT", "500 mb", at, Part::Height), ("ABSV", "500 mb", at, Part::AbsoluteSpin)],
-        Field::TemperatureAloft => vec![("TMP", "850 mb", at, CELSIUS), ("UGRD", "850 mb", at, Part::East), ("VGRD", "850 mb", at, Part::North)],
+        Field::TemperatureAloft => vec![("TMP", "850 mb", at, Part::CELSIUS), ("UGRD", "850 mb", at, Part::East), ("VGRD", "850 mb", at, Part::North)],
         // Kilograms on a square metre are millimetres.
-        Field::Moisture => vec![("PWAT", SKY, at, AS_IS)],
+        Field::Moisture => vec![("PWAT", SKY, at, Part::AS_IS)],
         _ => Vec::new(),
     }
 }
@@ -58,14 +54,53 @@ pub fn ground(at: Time<'_>) -> Wanted<'_> {
     ("PRES", GROUND, at, Part::GroundPressure)
 }
 
+/// The same as [`aloft`] for a field that needs to know where the ground is, from a file that says.
+pub fn aloft_and_ground(field: Field, at: Time<'_>) -> Vec<Wanted<'_>> {
+    [vec![ground(at)], aloft(field, at)].concat()
+}
+
+/// The mark before a time that its totals count from, if they start again every so many hours.
+pub fn mark_before(lead: Lead, every_hours: u16) -> Lead {
+    Lead::hours(lead.in_hours().saturating_sub(1) / every_hours * every_hours)
+}
+
+/// The rest of a total that only counts since a time. There's none before the run starts.
+pub fn rest(since: Lead) -> Option<Earlier> {
+    (since > Lead::START).then_some(Earlier::Rest(since))
+}
+
 /// What the two models that work out single storms have, HRRR and RRFS.
 pub const STORM_FIELDS: &[Field] = {
     use Field::*;
-    &[Radar, Precipitation, Snowfall, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Helicity, Smoke, SmokeOverhead, JetStream, Spin, TemperatureAloft, Moisture]
+    &[
+        Radar,
+        Precipitation,
+        Snowfall,
+        Temperature,
+        DewPoint,
+        Wind,
+        Gusts,
+        Pressure,
+        Cape,
+        Helicity,
+        Smoke,
+        SmokeOverhead,
+        JetStream,
+        Spin,
+        TemperatureAloft,
+        Moisture,
+    ]
 };
 
-/// What both should say of spin. See `spin.rs`.
-pub const AVERAGED: &str = "Averaged over 27 km";
+/// What sets some of those apart, in both.
+pub fn storm_note(field: Field) -> Option<&'static str> {
+    match field {
+        Field::Helicity => Some("The strongest in the hour before"),
+        // See `spin.rs`.
+        Field::Spin => Some("Averaged over 27 km"),
+        _ => None,
+    }
+}
 
 /// How one of the two names what the other names differently.
 pub struct Names {
@@ -80,20 +115,20 @@ pub const QUARTER_HOURS: u16 = 18;
 /// Finds one of [`STORM_FIELDS`].
 pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, names: &Names) -> Result<Found> {
     let now = Time::At(lead);
-    let (total, past_hour) = (Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, Time::Over { from: Lead::hours(lead.in_hours().saturating_sub(1)), to: lead, what: "max" });
+    let past_hour = Time::Over { from: Lead::hours(lead.in_hours().saturating_sub(1)), to: lead, what: "max" };
     let wanted = match field {
         // Simulated radar shows where rain and snow are in more detail.
         Field::Rate => return Err("this model has simulated radar instead".into()),
         Field::Radar => &radar(now),
-        Field::Precipitation => &[("APCP", GROUND, total, AS_IS)][..],
-        Field::Snowfall => &[("ASNOW", GROUND, total, MILLIMETRES)],
-        Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
-        Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
+        Field::Precipitation => &[("APCP", GROUND, Time::total(Lead::START, lead), Part::AS_IS)][..],
+        Field::Snowfall => &[("ASNOW", GROUND, Time::total(Lead::START, lead), Part::MILLIMETRES)],
+        Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)],
+        Field::DewPoint => &[("DPT", TWO_M, now, Part::CELSIUS)],
         Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-        Field::Gusts => &[("GUST", GROUND, now, AS_IS)],
-        Field::Pressure => &[(names.pressure, "mean sea level", now, HECTOPASCALS)],
-        Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
-        Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, AS_IS)],
+        Field::Gusts => &[("GUST", GROUND, now, Part::AS_IS)],
+        Field::Pressure => &[(names.pressure, SEA_LEVEL, now, Part::HECTOPASCALS)],
+        Field::Cape => &[("CAPE", GROUND, now, Part::AS_IS)],
+        Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, Part::AS_IS)],
         Field::Smoke => &[("MASSDEN", "8 m above ground", now, MICROGRAMS)],
         Field::SmokeOverhead => &[("COLMD", SKY, now, MILLIGRAMS)],
         Field::JetStream | Field::Spin | Field::TemperatureAloft | Field::Moisture => &aloft(field, now),
@@ -143,9 +178,23 @@ pub struct Line<'a> {
 pub enum Time<'a> {
     At(Lead),
     /// A total (`acc`), extreme (`max` or `min`) or average (`ave`).
-    Over { from: Lead, to: Lead, what: &'a str },
+    Over {
+        from: Lead,
+        to: Lead,
+        what: &'a str,
+    },
     /// Something this doesn't read, such as a range of outcomes.
     Other,
+}
+
+impl Time<'_> {
+    pub fn total(from: Lead, to: Lead) -> Self {
+        Time::Over { from, to, what: "acc" }
+    }
+
+    pub fn average(from: Lead, to: Lead) -> Self {
+        Time::Over { from, to, what: "ave" }
+    }
 }
 
 impl Line<'_> {
@@ -184,7 +233,8 @@ fn lines(contents: &str, run: Run) -> Result<Vec<Line<'_>>> {
         let more = parts.next().unwrap_or_default().trim_matches(':');
         lines.push(Line { from, to: None, nth, name, level, time: read_time(time), more });
     }
-    if lines.is_empty() || lines.iter().any(|line| line.to.is_some_and(|to| to - line.from > MOST_BYTES)) { Err(DAMAGED.into()) } else { Ok(lines) }
+    let is_too_long = |line: &Line<'_>| line.to.is_some_and(|to| to - line.from > MOST_BYTES);
+    if lines.is_empty() || lines.iter().any(is_too_long) { Err(DAMAGED.into()) } else { Ok(lines) }
 }
 
 /// Such as "anl", "6 hour fcst", "375 min fcst", "0-6 hour acc fcst" or "0-2 day acc fcst".
@@ -198,20 +248,28 @@ fn read_time(text: &str) -> Time<'_> {
             "day" => 24 * 60,
             _ => return None,
         };
-        let count = |n: &str| n.parse::<u16>().ok()?.checked_mul(minutes).map(Lead::minutes);
+        let lead = |count: &str| count.parse::<u16>().ok()?.checked_mul(minutes).map(Lead::minutes);
         Some(match (span.split_once('-'), words.next()?, words.next()) {
-            (None, "fcst", None) => Time::At(count(span)?),
-            (Some((from, to)), what, Some("fcst")) => Time::Over { from: count(from)?, to: count(to)?, what },
+            (None, "fcst", None) => Time::At(lead(span)?),
+            (Some((from, to)), what, Some("fcst")) => Time::Over { from: lead(from)?, to: lead(to)?, what },
             _ => return None,
         })
     };
-    if text == "anl" { Time::At(Lead::hours(0)) } else { read().unwrap_or(Time::Other) }
+    if text == "anl" { Time::At(Lead::START) } else { read().unwrap_or(Time::Other) }
+}
+
+/// Where a field's pieces start, for the models' tests.
+#[cfg(test)]
+pub fn places(found: &Found) -> Vec<u64> {
+    found.pieces.iter().map(|piece| piece.from).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::HOUR_MS;
 
+    /// 2026-12-26 15:00 UTC.
     const RUN: Run = Run::new(1_798_297_200_000);
 
     #[test]
@@ -245,7 +303,7 @@ mod tests {
     #[test]
     fn chances_and_spreads_are_not_the_forecast() {
         let list = |more: &str| format!("1:0:d=2026122615:TMP:2 m above ground:6 hour fcst:{more}\n");
-        let find = |list: &str| pieces(list, RUN, &[("TMP", TWO_M, Time::At(Lead::hours(6)), CELSIUS)]);
+        let find = |list: &str| pieces(list, RUN, &[("TMP", TWO_M, Time::At(Lead::hours(6)), Part::CELSIUS)]);
         assert!(find(&list("")).is_ok() && find(list("").trim_end().trim_end_matches(':')).is_err());
         for odds in ["ens std dev", "50% level", "prob >273:prob fcst 255/255"] {
             assert!(find(&list(odds)).is_err(), "{odds}");
@@ -256,21 +314,23 @@ mod tests {
     fn a_bad_list_is_refused() {
         let good = "1:0:d=2026122615:REFC:entire atmosphere:6 hour fcst:\n2:500:d=2026122615:CAPE:surface:6 hour fcst:\n";
         assert!(lines(good, RUN).is_ok());
-        assert!(lines(good, Run::new(RUN.ms + 1 + super::super::HOUR_MS)).is_err(), "another run");
+        assert!(lines(good, Run::new(RUN.ms + 1 + HOUR_MS)).is_err(), "another run");
         assert!(lines(&good[..good.len() - 9], RUN).is_err(), "cut off");
         assert!(lines(&good.replace(":500:", ":99999999999:"), RUN).is_err(), "too long to be a field");
         assert!(lines(&good.replace(":0:", ":501:"), RUN).is_err(), "out of order");
         assert!(lines("<html>\n", RUN).is_err() && lines("", RUN).is_err() && lines("\n", RUN).is_err());
     }
+
     /// Fetches every field of NOAA's models as the feed does, and writes it to `$OUT` for comparing with another decoder. `MODEL`
     /// and `HOURS`, such as "6,120" or "6.25" for a quarter past, and `FIELD`, such as "Radar", pick what to fetch.
     #[test]
     #[ignore = "asks NOAA"]
     fn noaa_answers() {
-        use crate::forecast::{Earlier, MODELS, grib, picture};
+        use crate::forecast::{MODELS, feed, grib, picture};
         use crate::geo::Point;
         let client = crate::net::Client::new();
-        let leads: Vec<Lead> = std::env::var("HOURS").unwrap_or("6,6.25,18".into()).split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
+        let leads: Vec<Lead> =
+            std::env::var("HOURS").unwrap_or("6,6.25,18".into()).split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let wanted = std::env::var("MODEL").unwrap_or("hrrr,rrfs,nbm,gfs".into());
         let only = std::env::var("FIELD").ok();
         for model in MODELS.iter().filter(|model| wanted.split(',').any(|id| id == model.id())) {
@@ -284,27 +344,29 @@ mod tests {
             };
             let text = |path: &str| String::from_utf8(get(path, None)).unwrap();
             let whole = |run: &Run| {
-                let mut out = std::collections::BTreeSet::new();
-                let (mut page, listing) = (model.listing(*run), model.listing(*run));
-                loop {
-                    let answer = text(&page);
-                    out.extend(crate::feed::tags(&answer, "Key").flat_map(|key| super::super::feed::leads(*model, *run, key)));
-                    let Some(next) = crate::feed::tags(&answer, "NextContinuationToken").next() else { break };
-                    page = format!("{listing}&continuation-token={}", next.replace('%', "%25").replace('+', "%2B").replace('/', "%2F").replace('=', "%3D"));
-                }
-                model.leads(*run).iter().all(|lead| out.contains(lead)) && leads.iter().all(|lead| lead.in_hours() <= model.hours(*run).last().copied().unwrap_or(0))
+                let pages = feed::pages(&model.listing(*run), |page| Ok(text(page))).unwrap();
+                let keys = pages.iter().flat_map(|page| crate::feed::tags(page, "Key"));
+                let out: std::collections::BTreeSet<Lead> = keys.flat_map(|key| feed::leads(*model, *run, key)).collect();
+                model.leads(*run).iter().all(|lead| out.contains(lead))
+                    && leads.iter().all(|lead| lead.in_hours() <= model.hours(*run).last().copied().unwrap_or(0))
             };
-            let now = jiff::Timestamp::now().as_millisecond().div_euclid(crate::forecast::HOUR_MS);
-            let runs = (0..30).map(|back| Run::new((now - back) * crate::forecast::HOUR_MS)).filter(|run| model.runs().contains(&run.hour()));
+            let now = jiff::Timestamp::now().as_millisecond().div_euclid(HOUR_MS);
+            let runs = (0..30).map(|back| Run::new((now - back) * HOUR_MS)).filter(|run| model.runs().contains(&run.hour()));
             let run = { runs }.find(whole).expect("a whole run");
-            let jobs: Vec<(Lead, Field)> = leads.iter().flat_map(|lead| model.fields().iter().map(|field| (*lead, *field))).filter(|(_, field)| only.as_ref().is_none_or(|only| *only == format!("{field:?}"))).filter(|(lead, field)| model.leads(run).contains(lead) && model.has(run, *lead, *field)).collect();
+            let jobs: Vec<(Lead, Field)> = leads
+                .iter()
+                .flat_map(|lead| model.fields().iter().map(|field| (*lead, *field)))
+                .filter(|(_, field)| only.as_ref().is_none_or(|only| *only == format!("{field:?}")))
+                .filter(|(lead, field)| model.leads(run).contains(lead) && model.has(run, *lead, *field))
+                .collect();
             let next = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
                 while let Some((lead, field)) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() {
                     let mut messages = Vec::new();
                     let mut at = Some(lead);
                     while let Some(lead) = at {
-                        let found = model.find(&text(&model.contents(run, lead, field)), run, lead, field).unwrap_or_else(|e| panic!("{} {field:?}: {e}", model.id()));
+                        let found =
+                            model.find(&text(&model.contents(run, lead, field)), run, lead, field).unwrap_or_else(|e| panic!("{} {field:?}: {e}", model.id()));
                         let path = model.file(run, lead, field);
                         messages.extend(found.pieces.iter().map(|piece| (*piece, get(&path, Some((piece.from, piece.to.expect("an end")))))));
                         at = found.earlier.map(Earlier::lead);
@@ -315,14 +377,22 @@ mod tests {
                     let picture = picture::assemble_each(field, run, lead, pieces).unwrap_or_else(|e| panic!("{} {field:?} +{lead}: {e}", model.id()));
                     let took = start.elapsed();
                     let boston = picture.at(Point::from_lat_lon(42.36, -71.06)).unwrap();
-                    println!("{} {} +{lead} {field:?}: {} kB in {}, {took:.0?}, {boston:?} in Boston", model.id(), run.stamp("%Y%m%d%H"), bytes / 1000, messages.len());
+                    println!(
+                        "{} {} +{lead} {field:?}: {} kB in {}, {took:.0?}, {boston:?} in Boston",
+                        model.id(),
+                        run.stamp("%Y%m%d%H"),
+                        bytes / 1000,
+                        messages.len()
+                    );
                     if let Ok(out) = std::env::var("OUT") {
                         let read = |(i, code): (usize, &u16)| {
-                            let (value, kind) = field.read(*code).map_or((f32::NAN, 0.0), |(value, kind)| (value, kind.map_or(0.0, |kind| kind as u8 as f32 + 1.0)));
+                            let (value, kind) =
+                                field.read(*code).map_or((f32::NAN, 0.0), |(value, kind)| (value, kind.map_or(0.0, |kind| kind as u8 as f32 + 1.0)));
                             [value, picture.bearings.get(i).map_or(kind, |bearing| *bearing as f32 / 256.0 * 360.0)]
                         };
                         let bytes: Vec<u8> = picture.codes.iter().enumerate().flat_map(read).flat_map(f32::to_le_bytes).collect();
-                        std::fs::write(format!("{out}/{}-{}-{}-{field:?}.f32", model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes).unwrap();
+                        std::fs::write(format!("{out}/{}-{}-{}-{field:?}.f32", model.id(), run.stamp("%Y%m%d%H"), lead.to_string().replace(':', "")), bytes)
+                            .unwrap();
                     }
                 }
             };

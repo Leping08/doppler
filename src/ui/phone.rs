@@ -4,11 +4,14 @@
 //! Only phones have it. `DOPPLER_PHONE=1` puts it in a picture made without a window, with the phone's own clock, camera and
 //! gesture bar drawn over it. `1.5` in place of `1` makes the words that much larger, as the phone's own setting does.
 
+mod colors;
+mod finger;
 mod panels;
 mod parts;
 mod scenes;
 mod sheets;
 mod tabs;
+mod timeline;
 mod warned;
 
 pub use scenes::SCENES;
@@ -27,10 +30,10 @@ pub const TOUCH: f32 = 48.0;
 /// Between controls and the edge of the screen.
 const EDGE: f32 = 8.0;
 
-/// What the phone itself takes of the screen, and how large its owner likes words.
 /// How tall the line is that says whose maps they are.
 const CREDIT_H: f32 = 18.0;
 
+/// What the phone itself takes of the screen, and how large its owner likes words.
 #[derive(Clone, Copy)]
 struct Glass {
     /// Top, right, bottom and left, clear of the camera and the gesture bar.
@@ -81,9 +84,14 @@ pub fn font(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size * glass_now().words, weight).features("\"tnum\"")
 }
 
+/// How much larger than usual words are in a bar.
+fn bar_words() -> f32 {
+    glass_now().words.min(1.25)
+}
+
 /// Words in a bar that has to keep its shape grow less than those in a list.
 pub fn bar_font(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size * glass_now().words.min(1.25), weight).features("\"tnum\"")
+    TextStyle::new(size * bar_words(), weight).features("\"tnum\"")
 }
 
 /// How much larger than on a computer the small print is that both share. A phone is read from further off for its size.
@@ -109,32 +117,31 @@ pub fn note_w() -> f32 {
 // ---- the whole screen
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let mut glass = glass_now();
-    let safe = cx.safe_area();
-    let drawn = if is_pictured() { scenes::Phone::like(s).pads(is_sideways(s)) } else { [0.0; 4] };
-    glass.pads = std::array::from_fn(|i| safe[i].max(drawn[i]));
-    glass.words = scenes::words().unwrap_or_else(|| cx.system_text_scale());
-    (glass.keys, glass.w) = (cx.keyboard_inset(), s.window[0]);
-    GLASS.set(glass);
-    let t = s.theme;
-    let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
-    // Coming back from the phone's Settings, say.
-    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
+    look_at_the_glass(s, cx);
+    let root = backdrop(s);
     // The first frame comes before the screen's size is known, so there's nowhere to put anything yet.
     if s.window[0] == 0.0 {
         return root;
     }
-    root = root.child(parts::credits(s)).child(parts::notes(s)).children(parts::under_the_finger(s));
-    root = root.children(tabs::controls(s));
-    if let Some(card) = forecast::credit_card(s) {
-        root = root.child(card);
-    }
-    match sheets::open(s, cx) {
-        Some(sheet) => root = root.child(sheet),
-        None => root = root.children(sun::card(s)),
-    }
-    root = root.children(panels::asks(s));
-    root.children(is_pictured().then(|| scenes::the_phones_own(s)))
+    let root = root
+        .child(parts::credits(s))
+        .child(parts::notes(s))
+        .children(finger::under_the_finger(s))
+        .children(tabs::controls(s))
+        .children(forecast::credit_card(s));
+    root.children(sheets::open(s, cx).or_else(|| sun::card(s))).children(panels::asks(s)).children(is_pictured().then(|| scenes::the_phones_own(s)))
+}
+
+/// Keeps what the phone takes of the screen now, for everything that's laid out by it.
+fn look_at_the_glass(s: &State, cx: &Cx<State>) {
+    let safe = cx.safe_area();
+    let drawn = if is_pictured() { scenes::Phone::like(s).pads(is_sideways(s)) } else { [0.0; 4] };
+    GLASS.set(Glass {
+        pads: std::array::from_fn(|i| safe[i].max(drawn[i])),
+        keys: cx.keyboard_inset(),
+        words: scenes::words().unwrap_or_else(|| cx.system_text_scale()),
+        w: s.window[0],
+    });
 }
 
 /// How far down the controls at the top reach.
@@ -185,17 +192,21 @@ pub fn show_clear(s: &mut State, middle: geo::Point) {
 /// Back puts away the last thing that was opened. What isn't a phone's own is left to Escape, and with nothing open the
 /// phone goes back to its home screen.
 pub fn go_back(s: &mut State) -> bool {
-    match () {
-        _ if s.picker.is_some() => s.picker = None,
-        _ if s.editing.is_some() => s.editing = None,
-        _ if s.open.is_some() => s.open = None,
-        _ if s.list_open && s.selected.is_some() => s.selected = None,
-        _ if s.list_open => s.list_open = false,
-        _ if parts::is_held(s) => s.pointer = None,
-        _ => {
-            s.pointer = None;
-            return false;
-        }
+    if s.picker.is_some() {
+        s.picker = None;
+    } else if s.editing.is_some() {
+        s.editing = None;
+    } else if s.open.is_some() {
+        s.open = None;
+    } else if s.list_open && s.selected.is_some() {
+        s.selected = None;
+    } else if s.list_open {
+        s.list_open = false;
+    } else if finger::is_held(s) {
+        s.pointer = None;
+    } else {
+        s.pointer = None;
+        return false;
     }
     true
 }

@@ -14,7 +14,7 @@ pub fn fire_at(s: &State, [x, y]: [f32; 2]) -> Option<&Fire> {
         let at = s.camera.project(fire.at, s.size);
         (at[0] - x).hypot(at[1] - y)
     };
-    marked(s).map(|fire| (fire, away(fire))).filter(|(_, away)| *away < super::reach(MARK)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(fire, _)| fire)
+    marked(s).map(|fire| (fire, away(fire))).filter(|(_, away)| *away < reach(MARK)).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(fire, _)| fire)
 }
 
 /// The fire that burned the ground at a point on the map.
@@ -41,9 +41,8 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     const NEAREST_COUNTRY: f64 = 14.2;
     let t = s.theme;
     let mut layer = el().key("fires").absolute(0.0, 0.0).w_full().h_full().inert();
-    let on_map = |[x, y]: [f32; 2]| card::on_map(s, [x, y]);
-    let shown: Vec<(&Fire, [f32; 2])> = marked(s).map(|fire| (fire, s.camera.project(fire.at, s.size))).filter(|(_, at)| on_map(*at)).collect();
-    taken.extend(shown.iter().map(|(_, [x, y])| [x - MARK, y - MARK, x + MARK, y + MARK]));
+    let shown: Vec<(&Fire, [f32; 2])> = marked(s).map(|fire| (fire, s.camera.project(fire.at, s.size))).filter(|(_, at)| card::on_map(s, *at)).collect();
+    taken.extend(shown.iter().map(|(_, at)| around(*at, MARK)));
     for (fire, [x, y]) in shown {
         let selected = s.fires.selected.as_ref() == Some(&fire.id);
         if !selected && s.camera.zoom < (fire.least_zoom() + CLOSER).max(NEAREST_COUNTRY) {
@@ -53,12 +52,13 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
         let sides = [x + MARK, x - MARK - w].map(|left| [left, y - 8.0, left + w, y + 8.0]);
         let Some(place) = sides.into_iter().find(|side| !taken.iter().any(|t| overlap(*side, *t))) else { continue };
         taken.push(place);
-        let name = text(fire.name.clone()).label(format!("Wildfire {}", fire.name)).key(format!("fire-{}", fire.id)).font(NAMES).color(t.fire()).text_stroke(2.0, t.name_halo());
-        let name = name.absolute((place[0] + 2.0).round(), (y - 8.0).round());
-        layer = layer.child(name.frame_motion(Anim::INSTANT).transition(Transition::none()));
+        let name = text(fire.name.clone()).label(format!("Wildfire {}", fire.name)).font(NAMES).color(t.fire()).text_stroke(2.0, t.name_halo());
+        layer = layer.child(pinned_at(name, format!("fire-{}", fire.id), [place[0] + 2.0, y - 8.0]));
     }
     layer
 }
+
+// ---- the card
 
 /// What's reported of the selected fire, clear of its mark.
 pub fn card(s: &State) -> El {
@@ -69,7 +69,7 @@ pub fn card(s: &State) -> El {
     let size = [w, card::height(lines.len())];
     let at = s.camera.project(fire.at, s.size);
     let place = if card::on_map(s, at) {
-        beside(s, at, size)
+        card_place(s, at, size)
     } else if s.fires.burned_by(fire).is_some_and(|burned| in_view(s, burned.bounds)) {
         // Close up, only some of the ground it burned may be in view.
         [(card::furthest(s, w) / 2.0).round(), card::heights(s, size[1])[0]]
@@ -86,12 +86,12 @@ fn in_view(s: &State, corners: [geo::Point; 2]) -> bool {
 }
 
 /// Below a mark if there's room, else above it or to a side.
-fn beside(s: &State, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
+fn card_place(s: &State, [x, y]: [f32; 2], [w, h]: [f32; 2]) -> [f32; 2] {
     const CLEAR: f32 = 20.0;
     let ([highest, lowest], furthest) = (card::heights(s, h), card::furthest(s, w));
     let places = [[x - w / 2.0, y + CLEAR], [x - w / 2.0, y - CLEAR - h], [x + CLEAR, y - h / 2.0], [x - CLEAR - w, y - h / 2.0]];
     let places = places.map(|[left, top]| [left.clamp(0.0, furthest).round(), top.clamp(highest, lowest).round()]);
-    let clear = |[left, top]: &[f32; 2]| !overlap([*left, *top, left + w, top + h], [x - MARK, y - MARK, x + MARK, y + MARK]);
+    let clear = |[left, top]: &[f32; 2]| !overlap([*left, *top, left + w, top + h], around([x, y], MARK));
     // On a phone there may be no room clear of the mark, which then shows best at the card's edge.
     let aside = |[left, top]: [f32; 2]| ((left + w / 2.0 - x) / w).abs().max(((top + h / 2.0 - y) / h).abs());
     places.into_iter().find(clear).or_else(|| places.into_iter().filter(|_| phone::is_on()).max_by(|a, b| aside(*a).total_cmp(&aside(*b)))).unwrap_or(places[0])
@@ -126,7 +126,6 @@ fn about(s: &State, fire: &Fire, now_ms: i64) -> Vec<(String, bool)> {
 
 /// A day, and how long ago that was: "Dec 24, 2 days ago".
 fn day(ms: i64, now_ms: i64) -> String {
-    let zoned = |ms| jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system());
     let (then, now) = (zoned(ms), zoned(now_ms));
     let date = then.strftime(if then.year() == now.year() { "%b %-d" } else { "%b %-d, %Y" }).to_string();
     match (now.date() - then.date()).get_days() {
@@ -136,17 +135,23 @@ fn day(ms: i64, now_ms: i64) -> String {
     }
 }
 
+/// A time on the user's own clock.
+fn zoned(ms: i64) -> jiff::Zoned {
+    jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system())
+}
+
+// ---- the note
+
 /// Says when there are no fires, or none are known, or some wait for the map to come closer. Whether it's a warning comes with it.
 pub fn note(s: &State, now_ms: i64) -> Option<(String, bool)> {
     if !s.layers.fires {
         return None;
     }
-    let now = jiff::Timestamp::from_millisecond(now_ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system());
-    let clock = |ms| crate::units::clock(jiff::Timestamp::from_millisecond(ms).unwrap_or_default(), &now);
+    let now = zoned(now_ms);
     match s.fires.trouble(now_ms) {
         Some(Trouble::Loading) => return Some(("Loading wildfires".to_owned(), false)),
         Some(Trouble::Unavailable) => return Some(("Wildfires unavailable. Trying again.".to_owned(), true)),
-        Some(Trouble::OldSince(ms)) => return Some((format!("Wildfires as of {}. Trying again.", clock(ms)), true)),
+        Some(Trouble::OldSince(ms)) => return Some((format!("Wildfires as of {}. Trying again.", clock_at(ms, &now)), true)),
         None => {}
     }
     if s.fires.list.is_empty() {

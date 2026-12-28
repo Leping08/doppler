@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune_gpu::{
-    AddressMode, Color, CommandEncoder, FilterMode, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, Sampler, SamplerDescriptor,
-    StoreOp,
+    AddressMode, Color, CommandEncoder, FilterMode, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, Sampler, SamplerDescriptor, StoreOp,
 };
 
 use super::*;
@@ -135,7 +134,7 @@ impl Ground {
         Self { module, views: views.clone(), layout, sampler, pipes: HashMap::new(), loaded: HashMap::new(), roads: None, shown: Default::default() }
     }
 
-    fn pipes(&mut self, device: &Device, format: TextureFormat) {
+    pub fn ready(&mut self, device: &Device, format: TextureFormat) {
         if self.pipes.contains_key(&format) {
             return;
         }
@@ -191,22 +190,26 @@ impl Ground {
                 tiles.lost().store(true, Ordering::Relaxed);
                 continue;
             };
-            let loaded = match upload {
-                Upload::Streets { points, indices, segments } => Loaded::Streets {
-                    points: buffer(device, cast_slice(&points), BufferUsages::VERTEX),
-                    indices: buffer(device, cast_slice(&indices), BufferUsages::INDEX),
-                    segments: buffer(device, cast_slice(&segments), BufferUsages::VERTEX),
-                },
-                Upload::Photo { width, height, rgba } => {
-                    let texture = self.texture(device, [width, height], TextureUsages::COPY_DST);
-                    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
-                    queue.write_texture(texture.as_image_copy(), &rgba, layout, Extent3d { width, height, depth_or_array_layers: 1 });
-                    Loaded::Photo(self.group(device, &texture.create_view(&Default::default())))
-                }
-            };
+            let loaded = self.upload(device, queue, upload);
             self.loaded.insert(tile.key, (tile.clone(), loaded));
         }
         self.shown = shown;
+    }
+
+    fn upload(&self, device: &Device, queue: &Queue, upload: Upload) -> Loaded {
+        match upload {
+            Upload::Streets { points, indices, segments } => Loaded::Streets {
+                points: buffer(device, cast_slice(&points), BufferUsages::VERTEX),
+                indices: buffer(device, cast_slice(&indices), BufferUsages::INDEX),
+                segments: buffer(device, cast_slice(&segments), BufferUsages::VERTEX),
+            },
+            Upload::Photo { width, height, rgba } => {
+                let texture = self.texture(device, [width, height], TextureUsages::COPY_DST);
+                let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: None };
+                queue.write_texture(texture.as_image_copy(), &rgba, layout, Extent3d { width, height, depth_or_array_layers: 1 });
+                Loaded::Photo(self.group(device, &texture.create_view(&Default::default())))
+            }
+        }
     }
 
     fn texture(&self, device: &Device, [width, height]: [u32; 2], usage: TextureUsages) -> rune_gpu::Texture {
@@ -244,7 +247,7 @@ impl Ground {
         if self.roads.as_ref().is_some_and(|r| r.of == of) {
             return;
         }
-        self.pipes(device, ROADS);
+        self.ready(device, ROADS);
         let (view, group) = match self.roads.take().filter(|r| r.of.size == size) {
             Some(roads) => (roads.view, roads.group),
             None => {
@@ -255,7 +258,12 @@ impl Ground {
         };
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("roads"),
-            color_attachments: &[Some(RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store } })],
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
+            })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -274,25 +282,16 @@ impl Ground {
 
     /// Every casing goes under every road, so that crossings look open.
     fn roads_of(&self, pass: &mut RenderPass<'_>, place: &Place, piece: &Piece, paint: &Streets) {
-        let (Some([x, y, w, h]), Some((_, Loaded::Streets { segments, .. }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else { return };
-        pass.set_scissor_rect(x, y, w, h);
+        let (Some(part), Some((_, Loaded::Streets { segments, .. }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else { return };
+        clip(pass, part);
         pass.set_vertex_buffer(0, segments.slice(..));
         let over = place.over(piece.tile.key.1);
         for casing in [true, false] {
-            for (line, range) in &piece.tile.streets.lines {
+            for (line, range) in piece.tile.streets.lines.iter().filter(|(line, _)| *line != Line::Stream) {
                 let Some((mut width, mut alpha)) = width(*line, place.camera.zoom) else { continue };
-                let mut color = match line {
-                    Line::Stream => continue,
-                    Line::Path | Line::Rail => paint.path,
-                    Line::Taxiway | Line::Runway => paint.airfield,
-                    Line::Service | Line::Minor => paint.minor,
-                    Line::Tertiary | Line::Secondary | Line::Primary => paint.major,
-                    Line::Ramp | Line::Motorway => paint.motorway,
-                    Line::County | Line::State => paint.border,
-                };
+                let mut color = color(*line, paint);
                 if casing {
-                    let edged = !matches!(line, Line::Path | Line::Rail | Line::Taxiway | Line::Runway | Line::County | Line::State);
-                    if !edged || width < 2.2 {
+                    if !is_edged(*line) || width < 2.2 {
                         continue;
                     }
                     (width, color) = (width + 1.6, paint.casing);
@@ -307,10 +306,6 @@ impl Ground {
         }
     }
 
-    pub fn ready(&mut self, device: &Device, format: TextureFormat) {
-        self.pipes(device, format);
-    }
-
     /// Land, water, parks and buildings, or photos. Leaves the scissor as `place` has it.
     pub fn draw_ground(&self, pass: &mut RenderPass<'_>, format: TextureFormat, place: &Place, theme: Theme) {
         let pipes = &self.pipes[&format];
@@ -320,9 +315,13 @@ impl Ground {
                 drew("streets");
                 self.shapes_of(pass, pipes, place, piece, &paint, theme.paint().land);
             }
-            let [x, y, w, h] = place.scissor;
-            pass.set_scissor_rect(x, y, w, h);
+            clip(pass, place.scissor);
         }
+        self.draw_photos(pass, pipes, place);
+        self.draw_water(pass, pipes, place, theme);
+    }
+
+    fn draw_photos(&self, pass: &mut RenderPass<'_>, pipes: &Pipes, place: &Place) {
         pass.set_pipeline(&pipes.photo);
         for piece in &self.shown.photos {
             let Some((_, Loaded::Photo(group))) = self.loaded.get(&piece.tile.key) else { continue };
@@ -331,10 +330,19 @@ impl Ground {
             let part = [(x0 - whole[0]) / side, (y0 - whole[1]) / side, (x1 - whole[0]) / side, (y1 - whole[1]) / side];
             pass.set_bind_group(1, group, &[]);
             drew("photos");
-            let view = View { within: [x0, y0, x1, y1].map(|v| v as f32), part: part.map(|v| v as f32), tone: [PHOTOS.color, PHOTOS.light, piece.opacity, 0.0], ..place.view() };
+            let view = View {
+                within: [x0, y0, x1, y1].map(|v| v as f32),
+                part: part.map(|v| v as f32),
+                tone: [PHOTOS.color, PHOTOS.light, piece.opacity, 0.0],
+                ..place.view()
+            };
             self.views.tell(pass, &view);
             pass.draw(0..4, 0..1);
         }
+    }
+
+    /// Paints the sea and lakes over photos of them.
+    fn draw_water(&self, pass: &mut RenderPass<'_>, pipes: &Pipes, place: &Place, theme: Theme) {
         let water = water(place.camera.zoom);
         if self.shown.photos.is_empty() || water == 0.0 {
             return;
@@ -342,23 +350,27 @@ impl Ground {
         pass.set_pipeline(&pipes.shape);
         let [r, g, b] = theme.streets().water;
         for piece in &self.shown.streets {
-            let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, .. }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else { continue };
-            pass.set_scissor_rect(x, y, w, h);
+            let (Some(part), Some((_, Loaded::Streets { points, indices, .. }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else {
+                continue;
+            };
+            clip(pass, part);
             pass.set_vertex_buffer(0, points.slice(..));
             pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
             self.views.tell(pass, &View { color: [r, g, b, water], ..place.over(piece.tile.key.1) });
-            for (_, range) in piece.tile.streets.fills.iter().filter(|f| f.0 == Fill::Water) {
+            for (_, range) in piece.tile.streets.fills.iter().filter(|(fill, _)| *fill == Fill::Water) {
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
-        let [x, y, w, h] = place.scissor;
-        pass.set_scissor_rect(x, y, w, h);
+        clip(pass, place.scissor);
     }
 
     fn shapes_of(&self, pass: &mut RenderPass<'_>, pipes: &Pipes, place: &Place, piece: &Piece, paint: &Streets, land: [f32; 3]) {
-        let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, segments }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else { return };
+        let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, segments }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key))
+        else {
+            return;
+        };
         let over = place.over(piece.tile.key.1);
-        pass.set_scissor_rect(x, y, w, h);
+        clip(pass, [x, y, w, h]);
         pass.set_pipeline(&pipes.flat);
         self.views.tell(pass, &View { color: opaque(land), within: [x as f32, y as f32, (x + w) as f32, (y + h) as f32], ..over });
         pass.draw(0..4, 0..1);
@@ -423,11 +435,32 @@ impl Ground {
     }
 }
 
+/// Keeps drawing within these pixels: left, top, width and height.
+fn clip(pass: &mut RenderPass<'_>, [x, y, w, h]: [u32; 4]) {
+    pass.set_scissor_rect(x, y, w, h);
+}
+
 /// How far water is painted over in photos. They're pieced together from many days and stop offshore, so
 /// from afar the sea would be a patchwork. Close up, the photo says more.
 fn water(zoom: f64) -> f32 {
-    let fade = |from: f64, to: f64| ((zoom - from) / (to - from)).clamp(0.0, 1.0) as f32;
-    0.92 * fade(STREETS_FROM, STREETS_FROM + 0.8) - 0.57 * fade(19.0, 22.0)
+    0.92 * fade(zoom, STREETS_FROM, STREETS_FROM + 0.8) - 0.57 * fade(zoom, 19.0, 22.0)
+}
+
+fn color(line: Line, paint: &Streets) -> [f32; 3] {
+    match line {
+        Line::Stream => paint.water,
+        Line::Path | Line::Rail => paint.path,
+        Line::Taxiway | Line::Runway => paint.airfield,
+        Line::Service | Line::Minor => paint.minor,
+        Line::Tertiary | Line::Secondary | Line::Primary => paint.major,
+        Line::Ramp | Line::Motorway => paint.motorway,
+        Line::County | Line::State => paint.border,
+    }
+}
+
+/// Whether a line has a casing once it's wide enough, as roads do.
+fn is_edged(line: Line) -> bool {
+    !matches!(line, Line::Path | Line::Rail | Line::Taxiway | Line::Runway | Line::County | Line::State)
 }
 
 fn borders(zoom: f64) -> f32 {
@@ -485,7 +518,14 @@ mod tests {
 
     #[test]
     fn neighbouring_tiles_share_an_edge_exactly() {
-        let place = Place { camera: Camera { center: Point::from_lat_lon(27.95, -82.46), zoom: 23.37 }, slot: [0.0, 0.0, 2560.0, 1640.0], target_size: [2560.0, 1640.0], encoded: 1.0, density: 2.0, scissor: [0, 0, 2560, 1640] };
+        let place = Place {
+            camera: Camera { center: Point::from_lat_lon(27.95, -82.46), zoom: 23.37 },
+            slot: [0.0, 0.0, 2560.0, 1640.0],
+            target_size: [2560.0, 1640.0],
+            encoded: 1.0,
+            density: 2.0,
+            scissor: [0, 0, 2560, 1640],
+        };
         let id = TileId::over(place.camera.center, 16);
         let [a, b] = [id, TileId { x: id.x + 1, ..id }].map(|id| place.clip(id).unwrap());
         assert_eq!(a[0] + a[2], b[0]);

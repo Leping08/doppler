@@ -98,7 +98,12 @@ pub fn note(t: Theme, words: impl Into<String>) -> El {
 /// A button that steps something up or down, or back or onward.
 pub fn stepper(s: &State, key: &'static str, command: Command, path: &'static str) -> El {
     let (t, can) = (s.theme, s.can(command));
-    let button = button(t, key, command.name()).size(by(phone::TOUCH, 28.0), by(phone::TOUCH, 28.0)).radius(by(12.0, 8.0)).fill(t.tint(0.08)).disabled(!can).opacity(if can { 1.0 } else { 0.4 });
+    let button = button(t, key, command.name())
+        .size(by(phone::TOUCH, 28.0), by(phone::TOUCH, 28.0))
+        .radius(by(12.0, 8.0))
+        .fill(t.tint(0.08))
+        .disabled(!can)
+        .opacity(if can { 1.0 } else { 0.4 });
     button.on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx)).child(icon(path, t.ink()))
 }
 

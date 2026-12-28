@@ -37,9 +37,12 @@ impl Volume {
     }
 }
 
+/// Fetches what's at a URL.
+pub type Get<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync);
+
 /// One radar's part of the bucket.
 pub struct Bucket<'a> {
-    pub get: &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync),
+    pub get: Get<'a>,
     pub site: &'static Site,
 }
 
@@ -195,7 +198,8 @@ mod tests {
 
     #[test]
     fn listings_give_keys_volume_starts_and_chunk_numbers() {
-        let xml = "<Prefix>KTLX/</Prefix><Contents><Key>KTLX/9/20261223-192333-001-S</Key></Contents><Contents><Key>KTLX/9/20261223-192333-002-I</Key></Contents>";
+        let xml =
+            "<Prefix>KTLX/</Prefix><Contents><Key>KTLX/9/20261223-192333-001-S</Key></Contents><Contents><Key>KTLX/9/20261223-192333-002-I</Key></Contents>";
         let keys: Vec<_> = tags(xml, "Key").collect();
         assert_eq!(keys, ["KTLX/9/20261223-192333-001-S", "KTLX/9/20261223-192333-002-I"]);
         assert_eq!(start_of(keys[1]), Some("20261223-192333"));

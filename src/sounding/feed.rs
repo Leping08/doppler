@@ -4,13 +4,14 @@
 //! <https://nomads.ncep.noaa.gov/info.php?page=gribfilter>. A person who clicks around a map can ask as fast as a script.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use super::block::Block;
-use super::source::Ask;
+use super::source::Want;
 use crate::net::Result;
 use crate::recovery::{Connection, Woke};
+use crate::threads;
 
 /// From the start of one request to the next.
 const APART: Duration = Duration::from_secs(10);
@@ -20,9 +21,9 @@ const SHUT_OUT: Duration = Duration::from_secs(5 * 60);
 const MOST_BYTES: u64 = 2 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Tell {
+pub enum Ask {
     /// What to fetch. `None` ends whatever is under way.
-    Want(Option<Ask>),
+    Show(Option<Want>),
     /// The network is back.
     Again,
 }
@@ -37,18 +38,16 @@ pub enum Gone {
 
 #[derive(Debug)]
 pub enum Update {
-    Here(Ask, Arc<Block>),
-    Gone(Ask, Gone),
+    Here(Want, Arc<Block>),
+    Gone(Want, Gone),
     /// NOAA can't be reached, and will be tried again.
     Offline,
     /// It answers, but isn't taking requests from here for a while.
     ShutOut,
 }
 
-pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Tell> {
-    let (tx, tells) = channel();
-    std::thread::Builder::new().name("soundings".into()).spawn(move || run(&tells, publish)).expect("spawn the soundings thread");
-    tx
+pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Ask> {
+    threads::listen("soundings", move |asks| Feed::new().run(&asks, &publish))
 }
 
 /// What a reply comes to.
@@ -59,11 +58,11 @@ enum Reply {
 }
 
 /// Makes sense of a status and what came with it.
-fn hear(ask: &Ask, status: u16, body: &[u8]) -> Result<Reply> {
+fn read_reply(want: &Want, status: u16, body: &[u8]) -> Result<Reply> {
     // NOMADS turns down a file that's yet to come with the same status as someone it has shut out. Only the page says which.
     let says = |words: &str| String::from_utf8_lossy(body).contains(words);
     Ok(match status {
-        200 => match ask.read(body) {
+        200 => match want.read(body) {
             Ok(block) => Reply::Here(block),
             Err(error) => {
                 eprintln!("soundings: {error}");
@@ -77,60 +76,94 @@ fn hear(ask: &Ask, status: u16, body: &[u8]) -> Result<Reply> {
     })
 }
 
-fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
-    let mut connection = Connection::unnamed();
-    let mut wanted: Option<Ask> = None;
-    let mut last: Option<Instant> = None;
-    // A failure puts off the next try, whatever is asked for by then.
-    let (mut put_off, mut shut_out) = (Instant::now(), Instant::now());
-    loop {
-        let next = last.map_or(put_off, |at| put_off.max(at + APART)).max(shut_out);
-        let left = next.saturating_duration_since(Instant::now());
-        let mut heard = Vec::new();
-        if let Some(ask) = wanted.filter(|_| left.is_zero()) {
-            last = Some(Instant::now());
-            // One that's no longer the latest wanted still comes in, since most of the wait is over and it may be wanted again.
-            // Closing the panel ends it.
-            let reply = connection.client.reply_while(&ask.url(), MOST_BYTES, || {
-                heard.extend(tells.try_iter());
-                !heard.contains(&Tell::Want(None))
-            });
-            match reply.and_then(|reply| reply.map(|(status, body)| hear(&ask, status, &body)).transpose()) {
-                Ok(Some(Reply::ShutOut)) => {
-                    eprintln!("soundings: NOMADS turned a request away");
-                    shut_out = Instant::now() + SHUT_OUT;
-                    publish(Update::ShutOut);
-                }
-                Ok(reply) => {
-                    connection.worked();
-                    wanted = None;
-                    match reply {
-                        Some(Reply::Here(block)) => publish(Update::Here(ask, Arc::new(block))),
-                        Some(Reply::Gone(why)) => publish(Update::Gone(ask, why)),
-                        _ => {}
-                    }
-                }
-                Err(error) => {
-                    eprintln!("soundings: {error}");
-                    put_off = Instant::now() + connection.failed();
-                    publish(Update::Offline);
-                }
-            }
-        } else {
-            match connection.wait(tells, wanted.map(|_| left)) {
-                Woke::Asked(tells) => heard = tells,
-                Woke::Slept => heard = vec![Tell::Again],
-                Woke::Due => {}
-                Woke::Quit => return,
+// ---- the feed
+
+struct Feed {
+    connection: Connection,
+    wanted: Option<Want>,
+    /// When the last request started.
+    last: Option<Instant>,
+    /// A failure puts off the next try until then, whatever is asked for by then.
+    put_off: Instant,
+    /// Until when to leave the server alone.
+    shut_out: Instant,
+}
+
+impl Feed {
+    fn new() -> Self {
+        Self { connection: Connection::unnamed(), wanted: None, last: None, put_off: Instant::now(), shut_out: Instant::now() }
+    }
+
+    fn run(mut self, asks: &Receiver<Ask>, publish: &impl Fn(Update)) {
+        while let Some(asked) = self.step(asks, publish) {
+            asked.into_iter().for_each(|ask| self.hear(ask));
+        }
+    }
+
+    /// Fetches what's wanted if it's time to, or else waits. Gives what was asked meanwhile, or `None` once no one is left to ask.
+    fn step(&mut self, asks: &Receiver<Ask>, publish: &impl Fn(Update)) -> Option<Vec<Ask>> {
+        let left = self.left();
+        if let Some(want) = self.wanted.filter(|_| left.is_zero()) {
+            return Some(self.fetch(want, asks, publish));
+        }
+        match self.connection.wait(asks, self.wanted.map(|_| left)) {
+            Woke::Asked(asked) => Some(asked),
+            Woke::Slept => Some(vec![Ask::Again]),
+            Woke::Due => Some(Vec::new()),
+            Woke::Quit => None,
+        }
+    }
+
+    /// How long until the next request may start.
+    fn left(&self) -> Duration {
+        let next = self.last.map_or(self.put_off, |at| self.put_off.max(at + APART)).max(self.shut_out);
+        next.saturating_duration_since(Instant::now())
+    }
+
+    fn fetch(&mut self, want: Want, asks: &Receiver<Ask>, publish: &impl Fn(Update)) -> Vec<Ask> {
+        self.last = Some(Instant::now());
+        let mut asked = Vec::new();
+        // One that's no longer the latest wanted still comes in, since most of the wait is over and it may be wanted again.
+        // Closing the panel ends it.
+        let reply = self.connection.client.reply_while(&want.url(), MOST_BYTES, || {
+            asked.extend(asks.try_iter());
+            !asked.contains(&Ask::Show(None))
+        });
+        match reply.and_then(|reply| reply.map(|(status, body)| read_reply(&want, status, &body)).transpose()) {
+            Ok(Some(Reply::ShutOut)) => self.rest(publish),
+            Ok(reply) => self.settle(want, reply, publish),
+            Err(error) => {
+                eprintln!("soundings: {error}");
+                self.put_off = Instant::now() + self.connection.failed();
+                publish(Update::Offline);
             }
         }
-        for tell in heard {
-            match tell {
-                Tell::Want(ask) => wanted = ask,
-                Tell::Again => {
-                    connection.reconnect();
-                    put_off = Instant::now();
-                }
+        asked
+    }
+
+    fn rest(&mut self, publish: &impl Fn(Update)) {
+        eprintln!("soundings: NOMADS turned a request away");
+        self.shut_out = Instant::now() + SHUT_OUT;
+        publish(Update::ShutOut);
+    }
+
+    /// Nothing more is wanted once there's a reply, or once it was ended before it had all come.
+    fn settle(&mut self, want: Want, reply: Option<Reply>, publish: &impl Fn(Update)) {
+        self.connection.worked();
+        self.wanted = None;
+        match reply {
+            Some(Reply::Here(block)) => publish(Update::Here(want, Arc::new(block))),
+            Some(Reply::Gone(why)) => publish(Update::Gone(want, why)),
+            Some(Reply::ShutOut) | None => {}
+        }
+    }
+
+    fn hear(&mut self, ask: Ask) {
+        match ask {
+            Ask::Show(wanted) => self.wanted = wanted,
+            Ask::Again => {
+                self.connection.reconnect();
+                self.put_off = Instant::now();
             }
         }
     }
@@ -144,8 +177,8 @@ mod tests {
 
     #[test]
     fn a_file_still_to_come_is_told_from_being_shut_out() {
-        let ask = Ask { maker: Maker::Rap, run: Run::new(0), hour: 3, corner: [34, -98] };
-        let heard = |status, body: &str| match hear(&ask, status, body.as_bytes()) {
+        let want = Want { maker: Maker::Rap, run: Run::new(0), hour: 3, corner: [34, -98] };
+        let heard = |status, body: &str| match read_reply(&want, status, body.as_bytes()) {
             Ok(Reply::Here(_)) => "here",
             Ok(Reply::Gone(Gone::Missing)) => "missing",
             Ok(Reply::Gone(Gone::Damaged)) => "damaged",

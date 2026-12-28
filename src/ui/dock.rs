@@ -24,16 +24,21 @@ pub fn view(s: &State) -> El {
     if s.is_split() {
         return docked(s, bar(s, "Radar", shown_time(s), row().w(START_W).child(compare::focus_button(s)).child(menus::shows(s)), compare::readout(s)));
     }
-    let value = match s.national {
-        true => national_probe(s).and_then(|p| p.0),
-        false => probe(s, s.product).and_then(|p| p.value),
-    };
-    docked(s, bar(s, "Radar", shown_time(s), menus::shows(s), row().gap(26.0).items_center().child(legend(s, s.shown_product(), value)).child(readout(s))))
+    let meaning = row().gap(26.0).items_center().child(legend(s, s.shown_product(), shown_value(s))).child(readout(s));
+    docked(s, bar(s, "Radar", shown_time(s), menus::shows(s), meaning))
 }
 
 /// The past hour, and under it what's on show and what that means.
 pub fn bar(s: &State, name: &'static str, time: Option<El>, shows: El, meaning: El) -> El {
-    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(row().w(TIME_W).gap(4.0).items_center().children(time).children(to_now(s))).child(scrubber(s, REST_W));
+    let hour = row()
+        .key("timeline")
+        .w_full()
+        .h(28.0)
+        .gap(GAP)
+        .items_center()
+        .child(playing::buttons(s))
+        .child(row().w(TIME_W).gap(4.0).items_center().children(time).children(to_now(s)))
+        .child(scrubber(s, REST_W));
     let below = row().w_full().h(34.0).gap(GAP).items_center().child(row().w(START_W).child(shows)).child(meaning.w(REST_W));
     col().key("dock").role("group").label(name).w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(hour).child(below)
 }
@@ -46,6 +51,11 @@ fn docked(s: &State, bar: El) -> El {
         .w_full()
         .justify_center()
         .child(solid(glass(s.theme, bar).radius(14.0)).key("dock-surface").on_wheel(|_: &mut State, _, _| true))
+}
+
+/// What the echoes on show amount to under the pointer.
+pub fn shown_value(s: &State) -> Option<f32> {
+    if s.national { national_probe(s)?.0 } else { probe(s, s.product)?.value }
 }
 
 /// A control that's on or off, and says which.
@@ -69,8 +79,8 @@ pub fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static s
 
 /// The past hour, with a mark for each frame. It fills in from the right as they load.
 pub fn scrubber(s: &State, width: f32) -> El {
-    let t = s.theme;
     const INSET: f32 = 7.0;
+    let t = s.theme;
     let span = width - 2.0 * INSET;
     let place = |along: f32| INSET + along.clamp(0.0, 1.0) * span;
     let times = s.times();
@@ -118,7 +128,7 @@ fn shown_time(s: &State) -> Option<El> {
     let t = s.theme;
     let ms = s.shown_ms()?;
     let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
-    let (color, note) = match (s.at_newest(), s.is_live()) {
+    let (color, note) = match (s.is_at_newest(), s.is_live()) {
         (true, true) => (t.live(), s.age().map_or_else(|| "Live".to_owned(), |age| format!("Live \u{b7} {}", ago(age)))),
         (true, false) => (t.amber(), s.age().map_or_else(|| "Latest".to_owned(), ago)),
         (false, _) => (t.amber(), ago((jiff::Timestamp::now().as_second() - time.as_second()).max(0))),
@@ -130,7 +140,7 @@ fn shown_time(s: &State) -> Option<El> {
 fn to_now(s: &State) -> Option<El> {
     let t = s.theme;
     let button = rows::button(t, "to-now", "Back to now").h(28.0).px(8.0).radius(8.0).fill(t.tint(0.08)).on_press(State::show_newest);
-    (!s.at_newest()).then(|| button.help("Back to now").child(text("Now").font(CONTROL).color(t.ink())))
+    (!s.is_at_newest()).then(|| button.help("Back to now").child(text("Now").font(CONTROL).color(t.ink())))
 }
 
 /// The time on show and a word on it, which opens how time goes by.
@@ -143,8 +153,8 @@ pub fn time_button(s: &State, ms: i64, note: String, color: Color) -> El {
 
 /// A product's scale, with a mark at the value under the pointer.
 pub fn legend(s: &State, product: Product, value: Option<f32>) -> El {
-    let t = s.theme;
     const STEPS: usize = 84;
+    let t = s.theme;
     let (lo, hi) = product.range();
     let place = |value: f32| ((value - lo) / (hi - lo)).clamp(0.0, 1.0) * LEGEND_W;
     let mut bar = row().key("bar").absolute(0.0, 9.0).w(LEGEND_W).h(8.0).clip_rounded(4.0);
@@ -154,14 +164,8 @@ pub fn legend(s: &State, product: Product, value: Option<f32>) -> El {
     }
     let mut scale = el().key("legend").inert().w(LEGEND_W).h(34.0).child(bar);
     for (at, tick) in product.ticks(s.units) {
-        scale = scale.child(
-            row()
-                .key(format!("tick-{tick}"))
-                .absolute(place(at) - 15.0, 20.0)
-                .w(30.0)
-                .justify_center()
-                .child(text(tick).font(TICK).color(t.soft())),
-        );
+        scale = scale
+            .child(row().key(format!("tick-{tick}")).absolute(place(at) - 15.0, 20.0).w(30.0).justify_center().child(text(tick).font(TICK).color(t.soft())));
     }
     if let Some(value) = value {
         let marker = el().w(3.0).h(16.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());
@@ -193,7 +197,7 @@ pub fn probe(s: &State, product: Product) -> Option<Probe> {
 pub fn beam_m(s: &State, at: geo::Point) -> Option<f64> {
     let metres = geo::distance_bearing(s.site.at, at).0;
     // Either half's will do: they're scanned at the same tilt.
-    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && !s.radar_hidden() && metres < RANGE_M)?;
+    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && !s.is_radar_hidden() && metres < RANGE_M)?;
     Some(sweep.beam_height_m(metres) + s.site.elevation_m as f64)
 }
 
@@ -209,21 +213,11 @@ pub fn nearest_city(at: geo::Point) -> &'static geo::Place {
     PLACES.iter().take_while(|p| p.population >= CITY).min_by(|a, b| away(a).total_cmp(&away(b))).expect("some are embedded")
 }
 
+/// The value under the pointer and where that is, or what to know about the product.
 fn readout(s: &State) -> El {
-    let unsure = s.product == Product::StormRelative && motion_unknown(s);
     let t = s.theme;
-    let echo = |v: Option<f32>| v.map_or_else(|| "No echo".to_owned(), |v| s.shown_product().format(v, s.units));
-    let (value, detail) = match (probe(s, s.product), s.sweep()) {
-        _ if s.national => match (national_probe(s), s.mosaic()) {
-            (Some((value, city)), _) => (echo(value), format!("Near {city}")),
-            (None, Some(_)) => ("dBZ".to_owned(), "All radars".to_owned()),
-            (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
-        },
-        (Some(p), _) if unsure => (echo(p.value), about(s, s.product)),
-        (Some(p), _) => (echo(p.value), whereabouts(s, &p)),
-        (None, Some(_)) => (s.product.unit(s.units).to_owned(), about(s, s.product)),
-        (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
-    };
+    let unsure = s.product == Product::StormRelative && is_motion_unknown(s);
+    let (value, detail) = if s.national { national_words(s) } else { probe_words(s, unsure) };
     col()
         .key("readout")
         .grow(1.0)
@@ -234,8 +228,35 @@ fn readout(s: &State) -> El {
         .child(text(detail).font(SMALL).color(if unsure { t.amber() } else { t.soft() }).w_full().truncate())
 }
 
+fn national_words(s: &State) -> (String, String) {
+    match (national_probe(s), s.mosaic()) {
+        (Some((value, city)), _) => (echo_words(s, value), format!("Near {city}")),
+        (None, Some(_)) => ("dBZ".to_owned(), "All radars".to_owned()),
+        (None, None) => waiting(),
+    }
+}
+
+/// `unsure` says the motion to take off isn't known, which matters more than where the pointer is.
+fn probe_words(s: &State, unsure: bool) -> (String, String) {
+    match (probe(s, s.product), s.sweep()) {
+        (Some(probe), _) if unsure => (echo_words(s, probe.value), about(s, s.product)),
+        (Some(probe), _) => (echo_words(s, probe.value), whereabouts(s, &probe)),
+        (None, Some(_)) => (s.product.unit(s.units).to_owned(), about(s, s.product)),
+        (None, None) => waiting(),
+    }
+}
+
+fn waiting() -> (String, String) {
+    ("\u{2013}".to_owned(), "Waiting for radar".to_owned())
+}
+
+/// A value of the product on show, or that nothing came back.
+pub fn echo_words(s: &State, value: Option<f32>) -> String {
+    value.map_or_else(|| "No echo".to_owned(), |value| s.shown_product().format(value, s.units))
+}
+
 /// A product on show takes off the storm's motion, and there's none to take: it's plain velocity.
-pub fn motion_unknown(s: &State) -> bool {
+pub fn is_motion_unknown(s: &State) -> bool {
     !s.national && s.products().contains(&Product::StormRelative) && s.storm_motion().is_none()
 }
 

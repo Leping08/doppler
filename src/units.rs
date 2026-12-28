@@ -215,12 +215,21 @@ impl Units {
 
     /// An estimated depth of rain, such as "0.25 in", "2.4 in" or "12 in". Kilometres bring millimetres.
     pub fn rain(self, mm: f64) -> String {
-        rain(mm, self.distance == Distance::Kilometres)
+        let (depth, unit, least) = if self.is_metric() { (mm, "mm", 0.2) } else { (mm / 25.4, "in", 0.01) };
+        // No finer than an estimate deserves, and never "0" for the least of rain.
+        let places = match depth {
+            // Not quite `least`, which the arithmetic can fall just short of.
+            _ if depth < least * 0.99 => return format!("Less than {least} {unit}"),
+            ..0.995 if !self.is_metric() => 2,
+            ..9.95 => 1,
+            _ => 0,
+        };
+        format!("{depth:.places$} {unit}")
     }
 
     /// How fast rain falls, or the water in snow, such as "0.05 in/h". Too little to matter is no number at all.
     pub fn rate(self, mm: f64) -> String {
-        let (rate, unit) = if self.distance == Distance::Kilometres { (mm, "mm/h") } else { (mm / 25.4, "in/h") };
+        let (rate, unit) = if self.is_metric() { (mm, "mm/h") } else { (mm / 25.4, "in/h") };
         match (mm, unit) {
             (..0.0999, _) => "Little or none".into(),
             (_, "in/h") if rate < 0.0095 => "Less than 0.01 in/h".into(),
@@ -231,26 +240,13 @@ impl Units {
 
     /// A forecast depth of snow, such as "0.4 in" or "14 in". Kilometres bring centimetres.
     pub fn snow(self, mm: f64) -> String {
-        let (depth, unit) = if self.distance == Distance::Kilometres { (mm / 10.0, "cm") } else { (mm / 25.4, "in") };
+        let (depth, unit) = if self.is_metric() { (mm / 10.0, "cm") } else { (mm / 25.4, "in") };
         match depth {
             ..0.095 => format!("Less than 0.1 {unit}"),
             ..9.95 => format!("{depth:.1} {unit}"),
             _ => format!("{depth:.0} {unit}"),
         }
     }
-}
-
-/// No finer than an estimate deserves, and never "0" for the least of rain.
-fn rain(mm: f64, metric: bool) -> String {
-    let (depth, unit, least) = if metric { (mm, "mm", 0.2) } else { (mm / 25.4, "in", 0.01) };
-    let places = match depth {
-        // Not quite `least`, which the arithmetic can fall just short of.
-        _ if depth < least * 0.99 => return format!("Less than {least} {unit}"),
-        ..0.995 if !metric => 2,
-        ..9.95 => 1,
-        _ => 0,
-    };
-    format!("{depth:.places$} {unit}")
 }
 
 /// How long something lasts, from when it starts if that's still ahead, such as "Until 9:15 PM".
@@ -311,7 +307,10 @@ mod tests {
 
     #[test]
     fn land_is_in_acres_or_hectares() {
-        assert_eq!([0.04, 0.5, 1.0, 9.96, 48_210.0, 1_058_482.0].map(|acres| Units::default().area(acres)), ["Less than 0.1 acres", "0.5 acres", "1 acre", "10 acres", "48,210 acres", "1,058,482 acres"]);
+        assert_eq!(
+            [0.04, 0.5, 1.0, 9.96, 48_210.0, 1_058_482.0].map(|acres| Units::default().area(acres)),
+            ["Less than 0.1 acres", "0.5 acres", "1 acre", "10 acres", "48,210 acres", "1,058,482 acres"]
+        );
         assert_eq!([0.1, 2.471_054, 10.0, 48_210.0].map(|acres| METRIC.area(acres)), ["Less than 0.1 hectares", "1 hectare", "4 hectares", "19,510 hectares"]);
     }
 
@@ -327,8 +326,7 @@ mod tests {
         assert_eq!([0.5, 10.16, 254.0].map(|mm| METRIC.snow(mm)), ["Less than 0.1 cm", "1.0 cm", "25 cm"]);
     }
 
-    const METRIC: Units =
-        Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
+    const METRIC: Units = Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
     const WINDS: [Wind; 4] = [Wind::Knots, Wind::MilesPerHour, Wind::KilometresPerHour, Wind::MetresPerSecond];
 
     #[test]

@@ -166,7 +166,7 @@ impl State {
     }
 
     /// The newest scan is on show, and will keep being.
-    pub fn at_newest(&self) -> bool {
+    pub fn is_at_newest(&self) -> bool {
         self.playback.at.is_none()
     }
 
@@ -182,7 +182,7 @@ impl State {
                 self.show_frame(nearest.unwrap_or(0));
             }
             self.playback.next_frame = None;
-        } else if self.clouds_wanted() && self.holds_cloud_hour() {
+        } else if self.wants_clouds() && self.holds_cloud_hour() {
             self.open = Some(Open::Hour);
         } else {
             self.start_playing();
@@ -195,7 +195,7 @@ impl State {
         self.set_off_clouds();
         self.playback.next_frame = Some(self.now);
         self.look_back();
-        if self.playback.pace.ending == Ending::Stop && self.at_newest() && !self.awaits_clouds() {
+        if self.playback.pace.ending == Ending::Stop && self.is_at_newest() && !self.awaits_clouds() {
             self.show_frame(0);
             self.playback.next_frame = Some(self.now + self.stay(&self.times(), 0, 1));
         }
@@ -296,7 +296,7 @@ impl State {
         let (index, count) = (self.frame_index(), times.len());
         let ending = self.playback.pace.ending;
         // It was waiting for the clouds, and begins now that they're in.
-        if ending == Ending::Stop && self.at_newest() && count > 1 {
+        if ending == Ending::Stop && self.is_at_newest() && count > 1 {
             self.show_frame(0);
             self.playback.next_frame = Some(self.now + self.stay(&times, 0, 1));
             return true;
@@ -309,9 +309,8 @@ impl State {
         self.show_frame(next);
         // From when it was due, or a screen's own beat would slow the loop down.
         let since = if self.now - due < LATE_SECONDS { due } else { self.now };
-        self.playback.next_frame = ending.after(next, count, way).map(|(after, _)| {
-            since + if next + 1 >= count { LOOP_REST_SECONDS } else { self.stay(&times, next, after) }
-        });
+        self.playback.next_frame =
+            ending.after(next, count, way).map(|(after, _)| since + if next + 1 >= count { LOOP_REST_SECONDS } else { self.stay(&times, next, after) });
         true
     }
 
@@ -321,7 +320,7 @@ impl State {
     }
 
     /// The frame a paused loop rests on is being kept past its hour.
-    pub fn holding(&self) -> bool {
+    pub fn is_holding(&self) -> bool {
         let Playback { at, held, .. } = self.playback;
         held.is_some() && (held == at || held == self.aside.paused_at())
     }
@@ -365,11 +364,13 @@ mod tests {
     }
 
     fn turns(s: &mut State, count: usize) -> Vec<usize> {
-        (0..count).map(|_| {
-            s.now += LOOP_REST_SECONDS;
-            s.play_loop();
-            s.frame_index()
-        }).collect()
+        (0..count)
+            .map(|_| {
+                s.now += LOOP_REST_SECONDS;
+                s.play_loop();
+                s.frame_index()
+            })
+            .collect()
     }
 
     #[test]
@@ -384,7 +385,7 @@ mod tests {
         s.toggle_play(&mut Tx::default());
         assert_eq!(s.frame_index(), 0, "from the newest there's only the start to go to");
         assert_eq!(turns(&mut s, 4), [1, 2, 3, 3]);
-        assert!(s.at_newest() && !s.is_playing(), "it's live again");
+        assert!(s.is_at_newest() && !s.is_playing(), "it's live again");
     }
 
     #[test]

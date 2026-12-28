@@ -36,7 +36,9 @@ private const val MINUTE_MS = 60 * 1000L
 enum class Feed(val everyMs: Long, val withinMs: Long, val job: Int, val jobNow: Int) {
     FORECAST(HOUR_MS, 20 * MINUTE_MS, 4201, 4203),
     /** Android allows nothing more often than every fifteen minutes. */
-    RADAR(15 * MINUTE_MS, 5 * MINUTE_MS, 4202, 4204),
+    RADAR(15 * MINUTE_MS, 5 * MINUTE_MS, 4202, 4204);
+
+    val kinds get() = Kind.entries.filter { it.feed == this }
 }
 
 /** The widgets there are. Rust knows each by its name. The size is for a home screen that doesn't say how large it made one. */
@@ -68,11 +70,7 @@ abstract class WidgetProvider(private val kind: Kind) : AppWidgetProvider() {
     }
 
     /** After the phone has started or Doppler was updated, when the home screen has nothing to show. */
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = soon {
-        Widgets.draw(context, kind, isBlank = true)
-        Widgets.schedule(context)
-        Widgets.renewNow(context, kind.feed)
-    }
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = soon { Widgets.begin(context, kind) }
 
     /** It has another size. */
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: Bundle) = soon { Widgets.draw(context, kind) }
@@ -101,16 +99,11 @@ class Renewer : JobService() {
     override fun onStartJob(job: JobParameters): Boolean {
         val feed = Feed.entries.find { job.jobId == it.job || job.jobId == it.jobNow } ?: return false
         thread(name = "renew") {
-            var isDone = false
-            try {
-                isDone = Widgets.renew(this, feed)
-            } catch (error: Throwable) {
-                Log.e(Widgets.TAG, "couldn't renew", error)
-            }
+            val isDone = renew(feed)
             Widgets.later {
                 try {
                     // Without anything new they may still have grown old.
-                    Kind.entries.filter { it.feed == feed }.forEach { Widgets.draw(this, it, mayRenew = false) }
+                    feed.kinds.forEach { Widgets.draw(this, it, mayRenew = false) }
                 } finally {
                     jobFinished(job, !isDone)
                 }
@@ -121,6 +114,13 @@ class Renewer : JobService() {
 
     /** The network went away, or there was no more time. Android tries again. */
     override fun onStopJob(job: JobParameters) = true
+
+    private fun renew(feed: Feed) = try {
+        Widgets.renew(this, feed)
+    } catch (error: Throwable) {
+        Log.e(Widgets.TAG, "couldn't renew", error)
+        false
+    }
 }
 
 /**
@@ -136,6 +136,7 @@ object Widgets {
     /** Android refuses a widget whose pictures take more than one and a half screens. This is each one's share of a screen. */
     private const val SHARE = 0.225f
     private const val ALARM_WINDOW_MS = 10 * MINUTE_MS
+    private const val REPLACE = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
     private val worker = Executors.newSingleThreadExecutor()
     private val rust by lazy { System.loadLibrary("doppler") }
@@ -189,9 +190,16 @@ object Widgets {
 
     // ---- fetching
 
+    /** For widgets the home screen has nothing of yet. */
+    fun begin(context: Context, kind: Kind) {
+        draw(context, kind, isBlank = true)
+        schedule(context)
+        renewNow(context, kind.feed)
+    }
+
     /** It says whether all of it went well. */
     fun renew(context: Context, feed: Feed): Boolean {
-        val all = Kind.entries.filter { it.feed == feed }.flatMap { kind -> ids(context, kind).toList().mapNotNull { place(context, it) }.map { question(kind, it) } }
+        val all = feed.kinds.flatMap { kind -> ids(context, kind).toList().mapNotNull { place(context, it) }.map { question(kind, it) } }
         if (all.isEmpty()) return true
         return ask(context, JSONObject().put("do", "renew").put("widgets", JSONArray(all))).firstOrNull()?.toInt() == 1
     }
@@ -200,8 +208,7 @@ object Widgets {
     fun schedule(context: Context) {
         val jobs = context.getSystemService(JobScheduler::class.java)
         for (feed in Feed.entries) {
-            val isWanted = Kind.entries.any { it.feed == feed && ids(context, it).isNotEmpty() }
-            if (!isWanted) {
+            if (!isWanted(context, feed)) {
                 jobs.cancel(feed.job)
                 jobs.cancel(feed.jobNow)
             } else if (jobs.getPendingJob(feed.job)?.intervalMillis != feed.everyMs) {
@@ -213,17 +220,20 @@ object Widgets {
 
     /** As soon as there's a network. What's still new isn't fetched again. */
     fun renewNow(context: Context, feed: Feed) {
-        if (Kind.entries.any { it.feed == feed && ids(context, it).isNotEmpty() }) {
-            context.getSystemService(JobScheduler::class.java).schedule(job(context, feed.jobNow).build())
-        }
+        if (!isWanted(context, feed)) return
+        context.getSystemService(JobScheduler::class.java).schedule(job(context, feed.jobNow).build())
     }
+
+    private fun isWanted(context: Context, feed: Feed) = feed.kinds.any { isPlaced(context, it) }
+
+    private fun isPlaced(context: Context, kind: Kind) = ids(context, kind).isNotEmpty()
 
     private fun job(context: Context, id: Int) = JobInfo.Builder(id, ComponentName(context, Renewer::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
 
     /** The app has left the screen. It runs in the app's own process, where nothing else here may. */
     fun appLeft(context: Context) {
         for (kind in Kind.entries) {
-            if (ids(context, kind).isNotEmpty()) context.sendBroadcast(Intent(RENEW).setClass(context, kind.provider))
+            if (isPlaced(context, kind)) context.sendBroadcast(Intent(RENEW).setClass(context, kind.provider))
         }
     }
 
@@ -253,15 +263,11 @@ object Widgets {
             manager.updateAppWidget(id, unplaced(context, id))
             return null
         }
-        val options = manager.getAppWidgetOptions(id)
-        fun side(name: String, usual: Int) = options.getInt(name).takeIf { it > 0 } ?: usual
-        val upright = side(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, kind.wide) to side(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, kind.tall)
-        val sideways = side(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, kind.wide) to side(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, kind.tall)
         val tap = tap(context, kind, id, place)
-        val drawn = listOf(upright, sideways).distinct().map { size ->
+        val drawn = sizes(manager.getAppWidgetOptions(id), kind).map { size ->
             val (dark, spoken, again) = picture(context, kind, place, size, isDark = true, isBlank) ?: return missing(context, kind, place, size, mayRenew)
             val (light) = picture(context, kind, place, size, isDark = false, isBlank) ?: return null
-            val views = RemoteViews(context.packageName, res(context, "layout", "widget"))
+            val views = views(context)
             views.setImageViewBitmap(res(context, "id", "dark"), dark)
             views.setImageViewBitmap(res(context, "id", "light"), light)
             views.setViewVisibility(res(context, "id", "words"), View.GONE)
@@ -272,6 +278,14 @@ object Widgets {
         // Android takes the one held sideways first.
         manager.updateAppWidget(id, if (drawn.size == 2) RemoteViews(drawn[1].first, drawn[0].first) else drawn[0].first)
         return drawn[0].second
+    }
+
+    /** With the phone upright and then held sideways, or just the one if they're the same. */
+    private fun sizes(options: Bundle, kind: Kind): List<Pair<Int, Int>> {
+        fun side(name: String, usual: Int) = options.getInt(name).takeIf { it > 0 } ?: usual
+        val upright = side(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, kind.wide) to side(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, kind.tall)
+        val sideways = side(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, kind.wide) to side(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, kind.tall)
+        return listOf(upright, sideways).distinct()
     }
 
     /** What the radar was drawn from is gone, and the picture on the home screen stays until there's more. */
@@ -312,9 +326,9 @@ object Widgets {
     /** One that no place was picked for. */
     private fun unplaced(context: Context, id: Int): RemoteViews {
         val pick = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).setClass(context, PickPlace::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-        val views = RemoteViews(context.packageName, res(context, "layout", "widget"))
+        val views = views(context)
         views.setTextViewText(res(context, "id", "words"), context.getString(res(context, "string", "widget_pick")))
-        views.setOnClickPendingIntent(android.R.id.background, PendingIntent.getActivity(context, id, pick, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        views.setOnClickPendingIntent(android.R.id.background, PendingIntent.getActivity(context, id, pick, REPLACE))
         return views
     }
 
@@ -323,17 +337,19 @@ object Widgets {
         val what = if (kind == Kind.RADAR) "radar" else "week"
         val link = Uri.parse("doppler:$what?${place.getDouble("lat")},${place.getDouble("lon")}")
         val open = Intent(Intent.ACTION_VIEW, link).setClass(context, DopplerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return PendingIntent.getActivity(context, id, open, REPLACE)
     }
 
     /** Has them drawn again at some time, for when nothing new comes: they grow old. It doesn't wake a sleeping phone. */
     private fun wake(context: Context, kind: Kind, at: Long?) {
         val alarms = context.getSystemService(AlarmManager::class.java)
-        val draw = PendingIntent.getBroadcast(context, 0, Intent(DRAW).setClass(context, kind.provider), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val draw = PendingIntent.getBroadcast(context, 0, Intent(DRAW).setClass(context, kind.provider), REPLACE)
         if (at == null) return alarms.cancel(draw)
         val now = System.currentTimeMillis()
         alarms.setWindow(AlarmManager.RTC, at.coerceIn(now + MINUTE_MS, now + DAY_MS), ALARM_WINDOW_MS, draw)
     }
+
+    private fun views(context: Context) = RemoteViews(context.packageName, res(context, "layout", "widget"))
 
     /** What's built has no list of its resources' numbers, so they're found by name. */
     private fun res(context: Context, type: String, name: String) = context.resources.getIdentifier(name, type, context.packageName)

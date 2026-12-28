@@ -40,6 +40,10 @@ pub enum Source {
     Others,
 }
 
+impl Source {
+    pub const ALL: [Source; 2] = [Source::Storms, Source::Others];
+}
+
 /// Every warning that <https://api.weather.gov/alerts/types> named on 27 December 2026, and the two watches, in the
 /// order they're listed: the most pressing first.
 const EVENTS: &[(&str, Kind)] = {
@@ -171,7 +175,7 @@ mod tests {
     /// What the service called its alerts on 27 December 2026.
     const TYPES: &str = include_str!("../assets/example-alert-types.json");
 
-    pub fn names(json: &str) -> Vec<String> {
+    fn names(json: &str) -> Vec<String> {
         serde_json::from_value(serde_json::from_str::<serde_json::Value>(json).unwrap()["eventTypes"].clone()).unwrap()
     }
 
@@ -210,10 +214,32 @@ mod tests {
     #[test]
     fn what_needs_acting_on_within_minutes_makes_a_sound() {
         let quiet = |event| Kind::of(event, "").unwrap().is_quiet();
-        for event in ["Tornado Warning", "Extreme Wind Warning", "Snow Squall Warning", "Dust Storm Warning", "Tsunami Warning", "Special Marine Warning", "Storm Surge Warning", "Hurricane Warning", "Evacuation Immediate", "Shelter In Place Warning"] {
+        for event in [
+            "Tornado Warning",
+            "Extreme Wind Warning",
+            "Snow Squall Warning",
+            "Dust Storm Warning",
+            "Tsunami Warning",
+            "Special Marine Warning",
+            "Storm Surge Warning",
+            "Hurricane Warning",
+            "Evacuation Immediate",
+            "Shelter In Place Warning",
+        ] {
             assert!(!quiet(event), "{event}");
         }
-        for event in ["Tornado Watch", "Blizzard Warning", "Winter Storm Warning", "High Wind Warning", "Flood Warning", "Extreme Cold Warning", "Extreme Heat Warning", "Freeze Warning", "Red Flag Warning", "Gale Warning"] {
+        for event in [
+            "Tornado Watch",
+            "Blizzard Warning",
+            "Winter Storm Warning",
+            "High Wind Warning",
+            "Flood Warning",
+            "Extreme Cold Warning",
+            "Extreme Heat Warning",
+            "Freeze Warning",
+            "Red Flag Warning",
+            "Gale Warning",
+        ] {
             assert!(quiet(event), "{event}");
         }
     }

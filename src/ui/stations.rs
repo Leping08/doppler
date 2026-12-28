@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::recovery::now_ms;
-use crate::stations::{Age, KNOT, Reading, Wind};
+use crate::stations::{Age, KNOT, Reading, Trouble, Wind};
 
 const NUMBER: TextStyle = TextStyle::new(11.5, 650.0).features("\"tnum\"");
 const GUST: TextStyle = TextStyle::new(10.0, 600.0).features("\"tnum\"");
@@ -77,7 +77,7 @@ struct Plot<'a> {
 
 /// The time the map shows.
 fn shown_at(s: &State, now_ms: i64) -> i64 {
-    s.shown_ms().filter(|_| !s.at_newest()).unwrap_or(now_ms)
+    s.shown_ms().filter(|_| !s.is_at_newest()).unwrap_or(now_ms)
 }
 
 /// The stations with room at this zoom that are no further than `margin` out of view.
@@ -137,19 +137,17 @@ pub fn plots(s: &State, taken: &mut Vec<[f32; 4]>) -> (El, Option<El>) {
 
 /// The pointer, unless it's busy with something else on the map.
 fn pointer(s: &State) -> Option<[f32; 2]> {
-    let busy = s.measuring_cursor().is_some() || s.is_picking() || s.is_picking_week() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
+    let busy =
+        s.measuring_cursor().is_some() || s.is_picking() || s.is_picking_week() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
     s.pointer.filter(|&at| !busy && place_at(s, at).is_none())
 }
 
 fn draw(s: &State, plot: &Plot, layer: El) -> El {
     let (t, r) = (s.theme, plot.reading);
     let strength = if plot.age == Age::Old { 0.5 } else { 1.0 };
-    let still = |e: El, key: &str, x: f32, y: f32| {
-        e.key(format!("{key}-{}", r.id)).absolute(x.round(), y.round()).frame_motion(Anim::INSTANT).transition(Transition::none())
-    };
     let [x, y] = plot.at;
     let sign = canvas(sign(t, r.wind, t.ink().alpha(strength))).size(2.0 * REACH, 2.0 * REACH);
-    let mut layer = layer.child(still(sign, "wind", x - REACH, y - REACH));
+    let mut layer = layer.child(pinned_at(sign, format!("wind-{}", r.id), [x - REACH, y - REACH]));
 
     let third = third_line(r).map(|(speed, gust)| format!("{}{}", if gust { "G " } else { "" }, s.units.wind(speed)));
     let lines = [
@@ -164,7 +162,7 @@ fn draw(s: &State, plot: &Plot, layer: El) -> El {
         let wide = line.trim_end_matches('\u{b0}').chars().count() as f32 * each + if line.ends_with('\u{b0}') { 4.0 } else { 0.0 };
         let left = if right { x + ASIDE } else { x - ASIDE - wide };
         let line = text(line).font(font).color(color.alpha(strength)).text_stroke(2.0, t.name_halo());
-        layer = layer.child(still(line, key, left, y + top + i as f32 * LINE_H - 0.5));
+        layer = layer.child(pinned_at(line, format!("{key}-{}", r.id), [left, y + top + i as f32 * LINE_H - 0.5]));
     }
     layer
 }
@@ -190,13 +188,15 @@ fn sign(t: Theme, wind: Option<Wind>, ink: Color) -> Shape {
     }
 }
 
+// ---- the card
+
 /// Everything a reading says, beside its plot.
 fn card(s: &State, plot: &Plot, now_ms: i64) -> El {
     const W: f32 = 236.0;
     const ROW_H: f32 = 17.0;
     const CLEAR: f32 = 8.0;
     let (t, r) = (s.theme, plot.reading);
-    let lines = words(s, r, now_ms);
+    let lines = about(s, r, now_ms);
     let h = card::height(lines.len());
     let head = row().h(20.0).gap(7.0).items_center().child(text(r.id.clone()).font(VALUE).color(t.ink()));
     let head = head.children(r.near.map(|town| text(format!("Near {town}")).font(SMALL).color(t.soft()).truncate()));
@@ -210,7 +210,7 @@ fn card(s: &State, plot: &Plot, now_ms: i64) -> El {
 }
 
 /// The card's lines under the station's name.
-fn words(s: &State, r: &Reading, now_ms: i64) -> Vec<(String, Color)> {
+fn about(s: &State, r: &Reading, now_ms: i64) -> Vec<(String, Color)> {
     let (t, u) = (s.theme, s.units);
     let taken = format!("{} \u{b7} {}", clock(r.ms), ago((now_ms - r.ms).max(0) / 1000));
     let mut lines = vec![if r.age(now_ms) == Age::Fresh { (taken, t.soft()) } else { (format!("{taken}, may have changed"), t.amber()) }];
@@ -239,10 +239,18 @@ fn words(s: &State, r: &Reading, now_ms: i64) -> Vec<(String, Color)> {
     lines
 }
 
+// ---- the note
+
 /// Why the layer is on but shows little or nothing, and whether that's trouble.
 pub fn note(s: &State, now_ms: i64) -> Option<(&'static str, bool)> {
     if !s.layers.stations || s.forecast.on {
         return None;
+    }
+    match s.stations.trouble(now_ms) {
+        Some(Trouble::Loading) => return Some(("Loading weather stations", false)),
+        Some(Trouble::Unavailable) => return Some(("Weather stations unavailable. Trying again.", true)),
+        Some(Trouble::Old) => return Some(("Weather station readings aren\u{2019}t updating", true)),
+        None => {}
     }
     // A playing loop is judged by its first frame throughout, so that this doesn't come and go.
     let at = if s.is_playing() { s.times().first().copied().unwrap_or(now_ms) } else { shown_at(s, now_ms) };
@@ -251,10 +259,10 @@ pub fn note(s: &State, now_ms: i64) -> Option<(&'static str, bool)> {
         any |= matches!(plot.age, Age::Fresh | Age::Old);
         later |= plot.age == Age::Later;
     }
-    s.stations
-        .trouble(now_ms)
-        .or(later.then_some(("Station readings taken after this time are hidden", false)))
-        .or((!any).then_some(("No weather station readings here", false)))
+    if later {
+        return Some(("Station readings taken after this time are hidden", false));
+    }
+    (!any).then_some(("No weather station readings here", false))
 }
 
 // ---- states for headless snapshots
@@ -280,7 +288,9 @@ pub fn scene(s: &mut State) {
     ];
     s.size = [1280.0, 820.0];
     s.camera = geo::Camera::around(s.site.at, 105_000.0, s.size);
-    let mut csv = "observation_time,latitude,longitude,station_id,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt,wind_gust_kt,visibility_statute_mi,wx_string,auto\n".to_owned();
+    let mut csv =
+        "observation_time,latitude,longitude,station_id,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt,wind_gust_kt,visibility_statute_mi,wx_string,auto\n"
+            .to_owned();
     for (east, north, minutes, rest) in MADE_UP {
         let at = geo::destination(s.site.at, east.hypot(north) * 1000.0, east.atan2(north).to_degrees());
         let time = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes);
@@ -314,7 +324,9 @@ mod tests {
 
     #[test]
     fn a_barb_points_to_where_the_wind_comes_from_with_its_strokes_clockwise() {
-        for (bearing, end, side) in [(360.0, [0.0, -26.0], [1.0, 0.0]), (90.0, [26.0, 0.0], [0.0, 1.0]), (180.0, [0.0, 26.0], [-1.0, 0.0]), (270.0, [-26.0, 0.0], [0.0, -1.0])] {
+        for (bearing, end, side) in
+            [(360.0, [0.0, -26.0], [1.0, 0.0]), (90.0, [26.0, 0.0], [0.0, 1.0]), (180.0, [0.0, 26.0], [-1.0, 0.0]), (270.0, [-26.0, 0.0], [0.0, -1.0])]
+        {
             let b = barb(bearing, 10.0);
             assert!(close(b.lines[0][0], [0.0; 2]) && close(b.lines[0][1], end), "{bearing}: {:?}", b.lines[0]);
             let [from, to] = b.lines[1];
@@ -384,6 +396,16 @@ mod tests {
         assert_eq!((drawn(&s), note(&s, now_ms())), (14, None));
         s.playback.next_frame = Some(0.0);
         assert!(note(&s, now_ms()).is_some(), "it holds through a playing loop's newest frame");
+    }
+
+    #[test]
+    fn readings_that_stop_or_never_come_say_so() {
+        let mut s = State::new();
+        scene(&mut s);
+        let later = now_ms() + 16 * 60_000;
+        assert_eq!(note(&s, later), Some(("Weather station readings aren\u{2019}t updating", true)));
+        s.stations.stage_lost();
+        assert_eq!(note(&s, now_ms()), Some(("Weather stations unavailable. Trying again.", true)));
     }
 
     #[test]

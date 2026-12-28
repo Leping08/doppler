@@ -253,12 +253,8 @@ impl Kind {
     pub fn table(self, theme: Theme) -> Vec<[u8; 4]> {
         let share = |i: usize| i as f32 / (COLORS - 1) as f32;
         let row = |of: &dyn Fn(f32) -> [u8; 4]| (0..COLORS).map(|i| of(share(i))).collect::<Vec<_>>();
-        [
-            row(&|s| self.color(theme, self.scale().at(s))),
-            row(&|s| Kind::Infrared.color(theme, Scale::Tops.at(s))),
-            row(&|s| blend(TINTS, Scale::Tops.at(s))),
-        ]
-        .concat()
+        [row(&|s| self.color(theme, self.scale().at(s))), row(&|s| Kind::Infrared.color(theme, Scale::Tops.at(s))), row(&|s| blend(TINTS, Scale::Tops.at(s)))]
+            .concat()
     }
 
     /// The colour at a measurement on the key.
@@ -337,11 +333,9 @@ mod tests {
 
     #[test]
     fn codes_keep_measurements_and_never_pass_for_missing_ones() {
-        for (scale, step, values) in [
-            (Scale::Tops, 0.04, [5.0, -20.0, -55.0, -85.0]),
-            (Scale::Vapor, 0.04, [5.0, -20.0, -55.0, -85.0]),
-            (Scale::Light, 0.009, [0.001, 0.05, 0.3, 0.9]),
-        ] {
+        for (scale, step, values) in
+            [(Scale::Tops, 0.04, [5.0, -20.0, -55.0, -85.0]), (Scale::Vapor, 0.04, [5.0, -20.0, -55.0, -85.0]), (Scale::Light, 0.009, [0.001, 0.05, 0.3, 0.9])]
+        {
             for value in values {
                 let back = scale.value(scale.code(value));
                 assert!((back - value).abs() < step, "{scale:?} {value} came back as {back}");
@@ -382,12 +376,14 @@ mod tests {
     /// Wherever clouds are, three degrees make a difference an eye can see.
     #[test]
     fn a_few_degrees_always_show() {
-        let light = |[r, g, b, a]: [u8; 4], under: f32| (0.3 * r as f32 + 0.59 * g as f32 + 0.11 * b as f32) * a as f32 / 255.0 + under * (1.0 - a as f32 / 255.0);
+        let light =
+            |[r, g, b, a]: [u8; 4], under: f32| (0.3 * r as f32 + 0.59 * g as f32 + 0.11 * b as f32) * a as f32 / 255.0 + under * (1.0 - a as f32 / 255.0);
         for theme in [Theme::Dark, Theme::Light] {
             let under = if theme == Theme::Light { 245.0 } else { 26.0 };
             for (kind, from, to) in [(Kind::Infrared, 10, -88), (Kind::WaterVapor, 0, -76)] {
                 // Where the brightness turns, a step may straddle the turn.
-                let flat = (to..from).filter(|&c| (light(kind.color(theme, c as f32), under) - light(kind.color(theme, c as f32 + 3.0), under)).abs() < 6.0).count();
+                let flat =
+                    (to..from).filter(|&c| (light(kind.color(theme, c as f32), under) - light(kind.color(theme, c as f32 + 3.0), under)).abs() < 6.0).count();
                 assert!(flat <= 14, "{kind:?} {theme:?}: {flat} degrees look the same as their neighbours");
             }
         }

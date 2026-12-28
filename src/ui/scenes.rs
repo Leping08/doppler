@@ -348,7 +348,6 @@ const ON_A_MAC: &[Scene] = &[
         forecast::scene_beside_average(s, Field::Temperature);
         s.open = Some(Open::Models);
     }),
-    // These wait for the feed's own.
     ("sounding", |s| sounding::scene(s, Example::Stormy)),
     ("sounding-capped", |s| sounding::scene(s, Example::Capped)),
     ("sounding-winter", |s| sounding::scene(s, Example::Icy)),
@@ -358,6 +357,7 @@ const ON_A_MAC: &[Scene] = &[
         forecast::scene(s, Field::Radar);
         s.toggle_sounding();
     }),
+    // These two wait for the feed's own.
     ("sounding-live", |s| sounding::scene_live(s, "hrrr", 7)),
     ("sounding-live-gfs", |s| sounding::scene_live(s, "gfs", 60)),
     ("forecast-runs", forecast::scene_list),
@@ -465,13 +465,13 @@ fn streets(s: &mut State) {
     s.list_open = false;
 }
 
-/// A made-up storm southwest of the radar, with the rotation meter on its couplet.
 /// Made-up clouds in their own view.
 fn satellite_view(s: &mut State, kind: Clouds) {
     crate::satellite::example_of(s, kind, false);
     (s.layers.radar, s.layers.satellite) = (false, false);
 }
 
+/// A made-up storm southwest of the radar, with the rotation meter on its couplet.
 pub fn example_rotation(s: &mut State) {
     let spot = rotation::Spot { ground_m: 62_000.0, bearing: 228.0 };
     let at = geo::destination(s.site.at, spot.ground_m, spot.bearing);

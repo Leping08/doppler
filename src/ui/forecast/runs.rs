@@ -17,7 +17,7 @@ pub fn is_listing(s: &State) -> bool {
 
 /// The time on show.
 fn moment(s: &State) -> Option<i64> {
-    s.forecast.step(now_ms()).map(|step| step.ms)
+    s.forecast.time_on_show(now_ms())
 }
 
 // ---- in the model's card
@@ -29,7 +29,13 @@ pub fn part(s: &State, now: &Zoned) -> El {
     if s.forecast.is_split() {
         return part.children(beside(s, now));
     }
-    let part = part.child(row().w_full().gap(4.0).items_center().child(stepper(s, "run-older", Command::OlderRun, BACK)).child(on_show(s, now)).child(stepper(s, "run-newer", Command::NewerRun, ONWARD)));
+    let part =
+        part.child(row().w_full().gap(4.0).items_center().child(stepper(s, "run-older", Command::OlderRun, BACK)).child(on_show(s, now)).child(stepper(
+            s,
+            "run-newer",
+            Command::NewerRun,
+            ONWARD,
+        )));
     if !is_listing(s) {
         return part;
     }
@@ -72,9 +78,21 @@ fn on_show(s: &State, now: &Zoned) -> El {
         }
         None => ("No run yet".to_owned(), if s.forecast.link_in(Side::Left) == Link::Offline { trouble(s) } else { "Finding the newest" }.to_owned(), false),
     };
-    let words = col().grow(1.0).shrink().min_w(0.0).child(text(run.clone()).font(rows::font(16.0, 13.0, 560.0)).color(t.ink())).child(text(detail.clone()).font(rows::font(13.5, 11.5, 450.0)).color(if old { t.amber() } else { t.soft() }));
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(text(run.clone()).font(rows::font(16.0, 13.0, 560.0)).color(t.ink()))
+        .child(text(detail.clone()).font(rows::font(13.5, 11.5, 450.0)).color(if old { t.amber() } else { t.soft() }));
     let spoken = format!("{run}. {detail}. {} the runs", if open { "Close the list of" } else { "List" });
-    let button = rows::button(t, "run-on-show", spoken).help("Choose an older run of this model").grow(1.0).shrink().min_w(0.0).min_h(by(58.0, 42.0)).px(by(14.0, 11.0)).radius(by(14.0, 9.0));
+    let button = rows::button(t, "run-on-show", spoken)
+        .help("Choose an older run of this model")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .min_h(by(58.0, 42.0))
+        .px(by(14.0, 11.0))
+        .radius(by(14.0, 9.0));
     button.fill(t.tint(if open { 0.1 } else { 0.05 })).child(words).child(rows::icon(if open { UP } else { DOWN }, t.soft())).on_press(|s: &mut State| {
         s.forecast.older.listing = !s.forecast.older.listing;
         s.steer_forecast();
@@ -91,7 +109,8 @@ enum Standing {
 fn standing(s: &State, now: &Zoned) -> Standing {
     let now_ms = now.timestamp().as_millisecond();
     let step = s.forecast.step(now_ms);
-    let is_filling = step.is_some_and(|step| step.source(Side::Left).zip(s.forecast.run_in(Side::Left, &step)).is_some_and(|(from, run)| from.run.ms != run.ms));
+    let is_filling =
+        step.is_some_and(|step| step.source(Side::Left).zip(s.forecast.run_in(Side::Left, &step)).is_some_and(|(from, run)| from.run.ms != run.ms));
     match s.forecast.older_run(now_ms) {
         Some(_) => Standing::Older,
         None if is_filling => Standing::Filling,
@@ -108,8 +127,17 @@ fn play_button(s: &State) -> El {
         Shape::new().fill(vec![[2.0, 0.8], [10.0, 5.5], [2.0, 10.2]], color)
     };
     let name = if playing { "Pause the runs" } else { "Play the runs" };
-    let button = rows::button(t, "run-play", name).help("How the forecast for this time changed from run to run").disabled(!ready).w_full().gap(7.0).radius(by(14.0, 8.0));
-    button.fill(t.tint(if ready { 0.09 } else { 0.04 })).on_press(|s: &mut State, tx: &mut Tx| s.run(Command::PlayRuns, tx)).child(canvas(icon).size(11.0, 11.0)).child(text(name).font(rows::font(16.0, 12.5, 560.0)).color(color))
+    let button = rows::button(t, "run-play", name)
+        .help("How the forecast for this time changed from run to run")
+        .disabled(!ready)
+        .w_full()
+        .gap(7.0)
+        .radius(by(14.0, 8.0));
+    button
+        .fill(t.tint(if ready { 0.09 } else { 0.04 }))
+        .on_press(|s: &mut State, tx: &mut Tx| s.run(Command::PlayRuns, tx))
+        .child(canvas(icon).size(11.0, 11.0))
+        .child(text(name).font(rows::font(16.0, 12.5, 560.0)).color(color))
 }
 
 /// What playing the runs does, how far it has come, or what it's waiting for.
@@ -150,7 +178,7 @@ fn list(s: &State, now: &Zoned) -> El {
     let Some(at) = moment(s) else { return rows.child(text("There\u{2019}s no time to show yet").font(SMALL).color(t.soft())) };
     let stands = s.forecast.stands(at, now_ms());
     let newest = s.forecast.newest_at(at).map(|newest| newest.run.ms);
-    let on_show = s.forecast.chosen_run().or(newest);
+    let on_show = s.forecast.run_on_show(at);
     for stand in stands {
         rows = rows.child(run_row(s, &stand, Some(stand.ms) == newest, Some(stand.ms) == on_show, at, now));
     }
@@ -167,10 +195,12 @@ fn run_row(s: &State, stand: &Stand, is_newest: bool, on: bool, at: i64, now: &Z
         None if s.forecast.link_in(Side::Left) == Link::Offline => ("Can\u{2019}t connect".to_owned(), trouble(s).to_owned(), false),
         None => ("Looking".to_owned(), format!("Finding out whether it has {}", when(at, now)), false),
     };
-    let (ink, soft) = match () {
-        _ if on => (t.ink(), t.prose()),
-        _ if ready => (t.ink(), t.soft()),
-        _ => (t.soft().alpha(0.7), t.soft().alpha(0.7)),
+    let (ink, soft) = if on {
+        (t.ink(), t.prose())
+    } else if ready {
+        (t.ink(), t.soft())
+    } else {
+        (t.soft().alpha(0.7), t.soft().alpha(0.7))
     };
     rows::button(t, format!("run-{ms}"), format!("{name}, {detail}"))
         .role("radio")
@@ -214,9 +244,11 @@ fn reason(why: Why, run: i64, at: i64, now: &Zoned) -> String {
 
 /// What the strip says of the runs beside the time: which of them this is, or that it's an older one.
 pub fn in_strip(s: &State, now_ms: i64) -> Option<(String, bool)> {
-    let (cut_off, waiting) = (waiting(s).filter(|(_, bad)| *bad), waiting(s));
-    // That it's an older run is only left out for worse news, which the map's header doesn't have.
-    cut_off.or_else(|| s.forecast.older_run(now_ms).map(|_| ("Older run".to_owned(), true))).or(waiting)
+    match waiting(s) {
+        // That it's an older run is only left out for worse news, which the map's header doesn't have.
+        Some((words, true)) => Some((words, true)),
+        waiting => s.forecast.older_run(now_ms).map(|_| ("Older run".to_owned(), true)).or(waiting),
+    }
 }
 
 /// Instead of how far ahead the time is, while the runs for it go by.

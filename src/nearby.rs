@@ -1,10 +1,10 @@
 //! The same ground from another radar: which ones see the middle of the view, and stepping
 //! between them.
 
+use crate::State;
 use crate::geo::{self, Point, SITES, Site};
 use crate::radar::LOWEST_TILT;
 use crate::sweep::{BEAM_EARTH_M, Scan, same_tilt};
-use crate::State;
 
 /// Farther out than this, even the lowest beam is over the top of most storms.
 const REACH_M: f64 = 300_000.0;
@@ -36,6 +36,15 @@ pub struct Nearby {
 impl Nearby {
     fn new(ground: Point) -> Self {
         Self { ground, radars: around(ground), until: 0.0, left: Vec::new() }
+    }
+
+    fn keep(&mut self, site: &'static Site, scan: Scan) {
+        self.left.retain(|(left, _)| !std::ptr::eq(*left, site));
+        self.left.push((site, scan));
+    }
+
+    fn kept(&self, site: &Site) -> Option<&Scan> {
+        self.left.iter().find(|(left, _)| std::ptr::eq(*left, site)).map(|(_, scan)| scan)
     }
 }
 
@@ -91,17 +100,16 @@ impl State {
     pub fn show_from(&mut self, site: &'static Site) {
         let Some(mut nearby) = self.nearby.take() else { return };
         if !std::ptr::eq(site, self.site) {
-            let (was, time) = (self.site, (self.playback.at, self.playback.next_frame));
+            let time = (self.playback.at, self.playback.next_frame);
             if let Some(scan) = self.radar.scans.iter().rfind(|s| same_tilt(s.tilt, LOWEST_TILT)) {
-                nearby.left.retain(|l| !std::ptr::eq(l.0, was));
-                nearby.left.push((was, scan.clone()));
+                nearby.keep(self.site, scan.clone());
             }
             let tools = (self.rotation.take(), self.section.take());
             self.follow(site);
             (self.playback.at, self.playback.next_frame) = time;
             // They're pointed at the ground, which is still in view.
             (self.rotation, self.section) = tools;
-            if let Some((_, scan)) = nearby.left.iter().find(|l| std::ptr::eq(l.0, site)) {
+            if let Some(scan) = nearby.kept(site) {
                 self.add_scans(vec![scan.clone()]);
             }
         }
@@ -207,7 +215,8 @@ mod tests {
 
     #[test]
     fn the_beams_height_agrees_with_a_sweeps() {
-        let mut sweep = Sweep::new(Moment::Reflectivity, Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 });
+        let mut sweep =
+            Sweep::new(Moment::Reflectivity, Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 });
         sweep.elevation_deg = LOWEST_TILT;
         for metres in [0.0, 80_000.0, 290_000.0] {
             assert!((beam_height_m(metres) - sweep.beam_height_m(metres)).abs() < 1.0);
@@ -280,7 +289,7 @@ mod tests {
         assert_eq!(s.shown_ms(), Some(103 * 60_000), "its own time until the past is in");
         s.hear_radar(s.site, feed::Update::Past(vec![scan(82), scan(92)]));
         assert_eq!(s.shown_ms(), Some(92 * 60_000));
-        assert!(!s.at_newest() && s.product == Product::Reflectivity);
+        assert!(!s.is_at_newest() && s.product == Product::Reflectivity);
     }
 
     #[test]

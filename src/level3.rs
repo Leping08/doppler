@@ -5,6 +5,7 @@
 
 pub mod radials;
 
+use crate::feed::{Get, tags};
 use crate::geo::{Point, Site, distance_bearing};
 use crate::net::Result;
 
@@ -24,19 +25,23 @@ pub fn stamp(ms: i64) -> Result<String> {
     Ok(jiff::Timestamp::from_millisecond(ms)?.strftime(TIME).to_string())
 }
 
+/// A file's name, or without a time, how the names of all of a product's files begin.
+pub fn key(site: &Site, product: &str, time: &str) -> String {
+    format!("{}_{product}_{time}", &site.id[1..])
+}
+
+/// The times in the names of a product's files, those after `after`.
+pub fn times<T: FromIterator<String>>(get: Get<'_>, site: &Site, product: &str, after: &str) -> Result<T> {
+    let prefix = key(site, product, "");
+    let listing = String::from_utf8(get(&format!("{BUCKET}/?list-type=2&prefix={prefix}&start-after={prefix}{after}"))?)?;
+    Ok(tags(&listing, "Key").filter_map(|k| k.strip_prefix(&prefix)).filter(|t| starts(t).is_some()).map(str::to_owned).collect())
+}
+
 pub struct Message<'a> {
     /// All of it, header first.
     pub body: &'a [u8],
     /// When its volume or scan began, in Unix milliseconds.
     pub ms: i64,
-}
-
-pub fn i16_at(bytes: &[u8], at: usize) -> Option<i16> {
-    Some(i16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
-}
-
-pub fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
-    Some(i32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
 impl<'a> Message<'a> {
@@ -71,4 +76,12 @@ impl<'a> Message<'a> {
         let whole = i16_at(block, 0) == Some(-1) && i16_at(block, 2) == Some(id);
         Ok(Some(block.get(8..length).filter(|_| whole).ok_or("a damaged block")?))
     }
+}
+
+pub fn i16_at(bytes: &[u8], at: usize) -> Option<i16> {
+    Some(i16::from_be_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+pub fn i32_at(bytes: &[u8], at: usize) -> Option<i32> {
+    Some(i32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }

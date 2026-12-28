@@ -11,6 +11,7 @@ use crate::playback::{Ending, Speed};
 use crate::rainfall::Period;
 use crate::recovery::now_ms;
 use crate::satellite::kind::Kind;
+use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -305,10 +306,13 @@ impl State {
     /// Runs a command from its key. One that the satellite's view has no use for says so instead: a menu shows it's dim, but
     /// a key shows nothing.
     pub fn run_or_explain(&mut self, command: Command, tx: &mut Tx) {
-        let reads_radar = matches!(command, Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells));
+        if !self.is_satellite_view() {
+            return self.run(command, tx);
+        }
         match command {
-            _ if !self.is_satellite_view() => self.run(command, tx),
-            _ if reads_radar => self.say("That needs the radar. Choose Radar first"),
+            Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells) => {
+                self.say("That needs the radar. Choose Radar first")
+            }
             Command::Layer(Layer::Satellite) => self.say("This view is the clouds. Choose Radar to leave it"),
             _ => self.run(command, tx),
         }
@@ -317,7 +321,7 @@ impl State {
     /// Whether a command that turns something on has. `None` for one that only does something.
     pub fn is_on(&self, command: Command) -> Option<bool> {
         Some(match command {
-            Command::Show(product) => !self.radar_hidden() && self.shown_product() == product,
+            Command::Show(product) => !self.is_radar_hidden() && self.shown_product() == product,
             Command::Rainfall(period) => self.rainfall.shown == Some(period),
             Command::Forecast => self.forecast.on,
             Command::Play => self.is_playing() || self.forecast.is_playing(),
@@ -338,7 +342,7 @@ impl State {
             Command::Places => self.is_open(Open::Places),
             Command::Warnings => self.list_open,
             Command::Layers => self.is_open(Open::Layers),
-            Command::Theme => self.theme == crate::Theme::Light,
+            Command::Theme => self.theme == Theme::Light,
             _ => return None,
         })
     }
@@ -357,7 +361,7 @@ impl State {
             Command::NewestRun => self.forecast.chosen_run().is_some(),
             // The radar and its loop are out of sight.
             Command::Play | Command::StepBack | Command::StepForward | Command::NextRadar | Command::PreviousRadar if self.is_replaced() => false,
-            Command::HigherTilt | Command::LowerTilt if self.radar_hidden() => false,
+            Command::HigherTilt | Command::LowerTilt if self.is_radar_hidden() => false,
             Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.radar.tilts.len()),
             Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
             Command::Play if self.is_playing() => true,

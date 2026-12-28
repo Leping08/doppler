@@ -4,7 +4,7 @@
 //! Drawn more quietly than a warning's path: a forecast is a straight line from past movement.
 
 use super::*;
-use crate::cells::Cell;
+use crate::cells::{Cell, Rotation};
 
 pub struct Tracks {
     lines: Buffer,
@@ -23,56 +23,30 @@ struct Mark {
 impl Tracks {
     /// `scale` is in points per Mercator unit.
     pub fn new(device: &Device, cells: &[Cell], selected: Option<&str>, scale: f64) -> Option<Self> {
-        const RING: f64 = 11.0;
-        const OUTER: f64 = 15.0;
-        const STEPS: u32 = 40;
         let mut lines: Vec<[f32; 4]> = Vec::new();
         let mut add = |new: Vec<[Point; 2]>| {
             let from = lines.len() as u32;
-            lines.extend(new.iter().map(|[a, b]| [a.local()[0], a.local()[1], b.local()[0], b.local()[1]]));
+            lines.extend(new.iter().map(|[a, b]| join(a.local(), b.local())));
             from..lines.len() as u32
-        };
-        let ring = |at: Point, radius: f64| {
-            let rim = move |i: u32| {
-                let (sin, cos) = (i as f64 * std::f64::consts::TAU / STEPS as f64).sin_cos();
-                Point { x: at.x + sin * radius / scale, y: at.y + cos * radius / scale }
-            };
-            (0..STEPS).map(move |i| [rim(i), rim(i + 1)])
         };
         let mut marks: Vec<Mark> = cells
             .iter()
-            .map(|cell| {
-                let rings = cell.rotations.iter().flat_map(|r| {
-                    // A second ring for a tornado signature.
-                    let radii: &[f64] = if r.tornado { &[RING, OUTER] } else { &[RING] };
-                    let outer = radii[radii.len() - 1];
-                    // A line says whose it is.
-                    let (dx, dy) = (cell.at.x - r.at.x, cell.at.y - r.at.y);
-                    let apart = dx.hypot(dy) * scale;
-                    let rim = Point { x: r.at.x + dx / apart * outer, y: r.at.y + dy / apart * outer };
-                    radii.iter().flat_map(|&radius| ring(r.at, radius)).chain((apart > outer).then_some([rim, cell.at]))
-                });
-                Mark {
-                    at: cell.at.local(),
-                    selected: Some(cell.id.as_str()) == selected,
-                    past: add(legs(cell.at, &cell.past).collect()),
-                    ahead: add(legs(cell.at, &cell.ahead).flat_map(|leg| dashes(leg, scale)).collect()),
-                    rings: add(rings.collect()),
-                }
+            .map(|cell| Mark {
+                at: cell.at.local(),
+                selected: Some(cell.id.as_str()) == selected,
+                past: add(legs(cell.at, &cell.past).collect()),
+                ahead: add(legs(cell.at, &cell.ahead).flat_map(|leg| dashes(leg, scale)).collect()),
+                rings: add(cell.rotations.iter().flat_map(|rotation| rings(cell, rotation, scale)).collect()),
             })
             .collect();
         marks.sort_by_key(|m| m.selected);
         (!marks.is_empty()).then(|| Self { lines: buffer(device, cast_slice(&lines), BufferUsages::VERTEX), marks })
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, paint: &crate::theme::Paint, sites: &Buffer) {
+    pub fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, paint: &Paint, sites: &Buffer) {
         let (ink, halo) = (paint.ink, paint.halo);
         let mut stroke = |range: &Range<u32>, width: f32, [r, g, b]: [f32; 3], alpha: f32| {
-            if !range.is_empty() {
-                pen.pick(pass, &Stroke { width, color: [r, g, b, alpha], round: true });
-                pass.set_vertex_buffer(0, self.lines.slice(..));
-                pass.draw(0..4, range.clone());
-            }
+            pen.trace(pass, &self.lines, range, &Stroke { width, color: [r, g, b, alpha], round: true });
         };
         for m in &self.marks {
             let (width, strength) = if m.selected { (2.2, 1.0) } else { (1.4, 0.7) };
@@ -96,6 +70,28 @@ impl Tracks {
             }
         }
     }
+}
+
+/// The ring around where a cell turns, a second for a tornado signature, and a line that says whose they are.
+fn rings(cell: &Cell, rotation: &Rotation, scale: f64) -> Vec<[Point; 2]> {
+    const RING: f64 = 11.0;
+    const OUTER: f64 = 15.0;
+    let at = rotation.at;
+    let radii: &[f64] = if rotation.tornado { &[RING, OUTER] } else { &[RING] };
+    let outer = radii[radii.len() - 1];
+    let (dx, dy) = (cell.at.x - at.x, cell.at.y - at.y);
+    let apart = dx.hypot(dy) * scale;
+    let rim = Point { x: at.x + dx / apart * outer, y: at.y + dy / apart * outer };
+    radii.iter().flat_map(|&radius| ring(at, radius / scale)).chain((apart > outer).then_some([rim, cell.at])).collect()
+}
+
+fn ring(at: Point, radius: f64) -> impl Iterator<Item = [Point; 2]> {
+    const STEPS: u32 = 40;
+    let rim = move |i: u32| {
+        let (sin, cos) = (i as f64 * std::f64::consts::TAU / STEPS as f64).sin_cos();
+        Point { x: at.x + sin * radius, y: at.y + cos * radius }
+    };
+    (0..STEPS).map(move |i| [rim(i), rim(i + 1)])
 }
 
 fn legs(from: Point, points: &[Point]) -> impl Iterator<Item = [Point; 2]> {

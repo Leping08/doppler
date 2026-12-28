@@ -6,15 +6,23 @@
 
 use super::ensemble::Spread;
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, HECTOPASCALS, TEN_M, TWO_M, Time};
-use super::{Earlier, Found, Lead, Model, Part, Run};
+use super::noaa::{self, GROUND, SEA_LEVEL, SKY, TEN_M, TWO_M, Time};
+use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Gefs;
 
+/// How often its totals start again.
+const TOTAL_HOURS: u16 = 6;
+
 impl Gefs {
-    fn folder(run: Run, kind: &str) -> String {
+    fn prefix(run: Run, kind: &str) -> String {
         run.stamp(&format!("gefs.%Y%m%d/%H/atmos/pgrb2sp25/{kind}.t%Hz.pgrb2s.0p25.f"))
+    }
+
+    /// Averages and spreads are in files of their own.
+    fn kind(field: Field) -> &'static str {
+        if matches!(field, Field::Spread(_)) { "gespr" } else { "geavg" }
     }
 }
 
@@ -46,8 +54,20 @@ impl Model for Gefs {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         &[
-            Precipitation, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Moisture,
-            Spread(self::Spread::Temperature), Spread(self::Spread::DewPoint), Spread(self::Spread::Gusts), Spread(self::Spread::Pressure), Spread(self::Spread::Cape), Spread(self::Spread::Moisture),
+            Precipitation,
+            Temperature,
+            DewPoint,
+            Wind,
+            Gusts,
+            Pressure,
+            Cape,
+            Moisture,
+            Spread(self::Spread::Temperature),
+            Spread(self::Spread::DewPoint),
+            Spread(self::Spread::Gusts),
+            Spread(self::Spread::Pressure),
+            Spread(self::Spread::Cape),
+            Spread(self::Spread::Moisture),
         ]
     }
 
@@ -74,42 +94,39 @@ impl Model for Gefs {
     }
 
     fn listing(&self, run: Run) -> String {
-        format!("?list-type=2&prefix={}", Self::folder(run, "gespr"))
+        format!("?list-type=2&prefix={}", Self::prefix(run, "gespr"))
     }
 
     /// An hour's average and spread come out within seconds of each other.
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run, "gespr"))?.strip_suffix(".idx")?.parse().ok()
+        key.strip_prefix(&Self::prefix(run, "gespr"))?.strip_suffix(".idx")?.parse().ok()
     }
 
     fn file(&self, run: Run, lead: Lead, field: Field) -> String {
-        let kind = if matches!(field, Field::Spread(_)) { "gespr" } else { "geavg" };
-        format!("{}{:03}", Self::folder(run, kind), lead.in_hours())
+        format!("{}{:03}", Self::prefix(run, Self::kind(field)), lead.in_hours())
     }
 
     fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
         self.file(run, lead, field) + ".idx"
     }
 
-    /// Rain is since the last six-hour mark before each hour.
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
-        let now = Time::At(lead);
-        let since = Lead::hours(lead.in_hours().saturating_sub(1) / 6 * 6);
+        let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted = match field {
-            Field::Precipitation => &[("APCP", GROUND, Time::Over { from: since, to: lead, what: "acc" }, AS_IS)][..],
-            Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
-            Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
+            Field::Precipitation => &[("APCP", GROUND, Time::total(since, lead), Part::AS_IS)][..],
+            Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)],
+            Field::DewPoint => &[("DPT", TWO_M, now, Part::CELSIUS)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-            Field::Gusts | Field::Spread(Spread::Gusts) => &[("GUST", GROUND, now, AS_IS)],
-            Field::Pressure | Field::Spread(Spread::Pressure) => &[("MSLET", "mean sea level", now, HECTOPASCALS)],
-            Field::Cape | Field::Spread(Spread::Cape) => &[("CAPE", GROUND, now, AS_IS)],
-            Field::Moisture | Field::Spread(Spread::Moisture) => &[("PWAT", noaa::SKY, now, AS_IS)],
-            Field::Spread(Spread::Temperature) => &[("TMP", TWO_M, now, AS_IS)],
-            Field::Spread(Spread::DewPoint) => &[("DPT", TWO_M, now, AS_IS)],
+            Field::Gusts | Field::Spread(Spread::Gusts) => &[("GUST", GROUND, now, Part::AS_IS)],
+            Field::Pressure | Field::Spread(Spread::Pressure) => &[("MSLET", SEA_LEVEL, now, Part::HECTOPASCALS)],
+            Field::Cape | Field::Spread(Spread::Cape) => &[("CAPE", GROUND, now, Part::AS_IS)],
+            Field::Moisture | Field::Spread(Spread::Moisture) => &[("PWAT", SKY, now, Part::AS_IS)],
+            Field::Spread(Spread::Temperature) => &[("TMP", TWO_M, now, Part::AS_IS)],
+            Field::Spread(Spread::DewPoint) => &[("DPT", TWO_M, now, Part::AS_IS)],
             _ => return Err(format!("GEFS has no {}", field.name()).into()),
         };
         let ends = if matches!(field, Field::Spread(_)) { "ens std dev" } else { "ens mean" };
-        let earlier = (field.is_total() && since > Lead::hours(0)).then_some(Earlier::Rest(since));
+        let earlier = if field.is_total() { noaa::rest(since) } else { None };
         Ok(Found { pieces: noaa::pieces_where(contents, run, wanted, |more| more == ends)?, earlier })
     }
 }
@@ -117,6 +134,7 @@ impl Model for Gefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::Earlier;
 
     /// 2026-12-26 18:00 UTC.
     const RUN: Run = Run::new(1_798_308_000_000);

@@ -106,7 +106,7 @@ impl State {
     /// to be on its way. Under rainfall or a forecast, which may have halves of its own, they wait for
     /// the echoes.
     pub fn is_split(&self) -> bool {
-        self.forecast.is_split() || self.compare.is_some() && !self.radar_hidden() && !(self.national && self.mosaics.wanted)
+        self.forecast.is_split() || self.compare.is_some() && !self.is_radar_hidden() && !(self.national && self.mosaics.wanted)
     }
 
     /// The product in each half, left first. They're the same without a split.
@@ -194,7 +194,15 @@ impl State {
     pub fn show_velocity(&mut self) {
         let is_velocity = |p: Product| p.moment() == Moment::Velocity;
         let [left, right] = self.products();
-        let beside = |p: Product| if left == p { Some(Side::Right) } else if right == p { Some(Side::Left) } else { None };
+        let beside = |p: Product| {
+            if left == p {
+                Some(Side::Right)
+            } else if right == p {
+                Some(Side::Left)
+            } else {
+                None
+            }
+        };
         let side = match self.focus() {
             focus if is_velocity(self.product) => focus,
             focus if is_velocity(focus.pick(right, left)) => focus.across(),
@@ -286,10 +294,10 @@ mod tests {
     use rune::Phase;
 
     use super::*;
-    use crate::menus::Open;
     use crate::command::Command;
     use crate::geo::{self, Flight, Point};
     use crate::measuring::Measure;
+    use crate::menus::Open;
 
     fn split() -> State {
         let mut s = State::new();
@@ -355,7 +363,8 @@ mod tests {
         // As far as the nearest edge, in metres.
         let reach = |s: &State| s.size[0].min(s.size[1]) as f64 / 2.0 / s.camera.scale() / s.camera.center.per_metre();
         let (before, whole) = (s.camera, reach(&s));
-        let changes: [fn(&mut State); 5] = [State::toggle_compare, |s| s.list_open = true, |s| s.open = Some(Open::Places), |s| s.list_open = false, |s| s.open = None];
+        let changes: [fn(&mut State); 5] =
+            [State::toggle_compare, |s| s.list_open = true, |s| s.open = Some(Open::Places), |s| s.list_open = false, |s| s.open = None];
         for change in changes {
             change(&mut s);
             assert!(s.fit() && !s.fit(), "it settles at once");

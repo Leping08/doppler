@@ -257,7 +257,8 @@ impl Profile {
             return None;
         }
         let first = (from.hpa / STEP).ceil() as usize - 1;
-        let mut stops: Vec<f64> = std::iter::once(from.hpa).chain((1..=first).rev().map(|n| n as f64 * STEP).filter(|hpa| *hpa > top)).chain([top, cloud]).collect();
+        let mut stops: Vec<f64> =
+            std::iter::once(from.hpa).chain((1..=first).rev().map(|n| n as f64 * STEP).filter(|hpa| *hpa > top)).chain([top, cloud]).collect();
         stops.sort_by(|a, b| b.total_cmp(a));
         stops.dedup();
         // Each stop's pressure, and how hard the air is pushed up there, in J/kg for each unit of the pressure's logarithm.

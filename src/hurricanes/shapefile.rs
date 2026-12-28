@@ -14,27 +14,10 @@ const MOST_FILES: usize = 200;
 const MOST_ROWS: usize = 5000;
 const CUT_OFF: &str = "a file that was cut off";
 
-fn part(bytes: &[u8], from: usize, len: usize) -> Result<&[u8]> {
-    Ok(from.checked_add(len).and_then(|to| bytes.get(from..to)).ok_or(CUT_OFF)?)
-}
-
-fn array<const N: usize>(bytes: &[u8], from: usize) -> Result<[u8; N]> {
-    Ok(part(bytes, from, N)?.try_into()?)
-}
-
-fn short(bytes: &[u8], from: usize) -> Result<usize> {
-    Ok(u16::from_le_bytes(array(bytes, from)?) as usize)
-}
-
-fn long(bytes: &[u8], from: usize) -> Result<usize> {
-    Ok(u32::from_le_bytes(array(bytes, from)?) as usize)
-}
-
 /// The first file in a zip whose name ends this way, or `None` if there isn't one.
 pub fn unzip(zip: &[u8], ending: &str) -> Result<Option<Vec<u8>>> {
     const END: &[u8] = b"PK\x05\x06";
     const LISTED: &[u8] = b"PK\x01\x02";
-    const FILE: &[u8] = b"PK\x03\x04";
     let end = zip.windows(END.len()).rposition(|w| w == END).ok_or("not a zip file")?;
     let mut at = long(zip, end + 16)?;
     for _ in 0..short(zip, end + 10)?.min(MOST_FILES) {
@@ -43,22 +26,31 @@ pub fn unzip(zip: &[u8], ending: &str) -> Result<Option<Vec<u8>>> {
         }
         let (name, extra, comment) = (short(zip, at + 28)?, short(zip, at + 30)?, short(zip, at + 32)?);
         if part(zip, at + 46, name)?.ends_with(ending.as_bytes()) {
-            let (method, packed, from) = (short(zip, at + 10)?, long(zip, at + 20)?, long(zip, at + 42)?);
-            if part(zip, from, FILE.len())? != FILE {
-                return Err("a zip file with a damaged part".into());
-            }
-            let body = part(zip, from + 30 + short(zip, from + 26)? + short(zip, from + 28)?, packed)?;
-            let mut out = Vec::new();
-            match method {
-                0 => out.extend_from_slice(body),
-                8 => _ = flate2::read::DeflateDecoder::new(body).take(MOST_BYTES + 1).read_to_end(&mut out)?,
-                _ => return Err("a zip file packed in another way".into()),
-            }
-            return if out.len() as u64 > MOST_BYTES { Err("a file too large to be right".into()) } else { Ok(Some(out)) };
+            return unpack(zip, at).map(Some);
         }
         at += 46 + name + extra + comment;
     }
     Ok(None)
+}
+
+/// Unpacks the file whose place in a zip's list is here.
+fn unpack(zip: &[u8], listed: usize) -> Result<Vec<u8>> {
+    const FILE: &[u8] = b"PK\x03\x04";
+    let (method, packed, from) = (short(zip, listed + 10)?, long(zip, listed + 20)?, long(zip, listed + 42)?);
+    if part(zip, from, FILE.len())? != FILE {
+        return Err("a zip file with a damaged part".into());
+    }
+    let body = part(zip, from + 30 + short(zip, from + 26)? + short(zip, from + 28)?, packed)?;
+    let mut file = Vec::new();
+    match method {
+        0 => file.extend_from_slice(body),
+        8 => _ = flate2::read::DeflateDecoder::new(body).take(MOST_BYTES + 1).read_to_end(&mut file)?,
+        _ => return Err("a zip file packed in another way".into()),
+    }
+    if file.len() as u64 > MOST_BYTES {
+        return Err("a file too large to be right".into());
+    }
+    Ok(file)
 }
 
 /// A row of a shapefile's table, by column.
@@ -105,25 +97,44 @@ pub fn shapes(bytes: &[u8]) -> Result<Vec<Vec<Vec<[f64; 2]>>>> {
     const LINE: usize = 3;
     const AREA: usize = 5;
     const POINT: usize = 16;
-    let (mut out, mut at) = (Vec::new(), HEADER);
-    while at < bytes.len() && out.len() < MOST_ROWS {
+    let (mut shapes, mut at) = (Vec::new(), HEADER);
+    while at < bytes.len() && shapes.len() < MOST_ROWS {
         // This one length is in the other byte order, and counts pairs of bytes.
         let len = u32::from_be_bytes(array(bytes, at + 4)?) as usize * 2;
         let shape = part(bytes, at + 8, len)?;
         at += 8 + len;
         if !matches!(long(shape, 0)?, LINE | AREA) {
-            out.push(Vec::new());
+            shapes.push(Vec::new());
             continue;
         }
         let (parts, count) = (long(shape, 36)?, long(shape, 40)?);
         let starts = part(shape, 44, parts.checked_mul(4).ok_or(CUT_OFF)?)?;
         let points = part(shape, 44 + starts.len(), count.checked_mul(POINT).ok_or(CUT_OFF)?)?;
-        let points: Vec<[f64; 2]> = points.as_chunks::<POINT>().0.iter().map(|p| [0, 8].map(|i| f64::from_le_bytes(std::array::from_fn(|b| p[i + b])))).collect();
+        let points: Vec<[f64; 2]> =
+            points.as_chunks::<POINT>().0.iter().map(|p| [0, 8].map(|i| f64::from_le_bytes(std::array::from_fn(|b| p[i + b])))).collect();
         let mut starts: Vec<usize> = starts.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b) as usize).collect();
         starts.push(count);
-        out.push(starts.windows(2).map(|w| points.get(w[0]..w[1]).map(<[_]>::to_vec).ok_or(CUT_OFF.into())).collect::<Result<_>>()?);
+        shapes.push(starts.windows(2).map(|w| points.get(w[0]..w[1]).map(<[_]>::to_vec).ok_or(CUT_OFF.into())).collect::<Result<_>>()?);
     }
-    Ok(out)
+    Ok(shapes)
+}
+
+// ---- numbers and pieces of a file
+
+fn part(bytes: &[u8], from: usize, len: usize) -> Result<&[u8]> {
+    Ok(from.checked_add(len).and_then(|to| bytes.get(from..to)).ok_or(CUT_OFF)?)
+}
+
+fn array<const N: usize>(bytes: &[u8], from: usize) -> Result<[u8; N]> {
+    Ok(part(bytes, from, N)?.try_into()?)
+}
+
+fn short(bytes: &[u8], from: usize) -> Result<usize> {
+    Ok(u16::from_le_bytes(array(bytes, from)?) as usize)
+}
+
+fn long(bytes: &[u8], from: usize) -> Result<usize> {
+    Ok(u32::from_le_bytes(array(bytes, from)?) as usize)
 }
 
 #[cfg(test)]

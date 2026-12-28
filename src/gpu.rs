@@ -6,10 +6,14 @@ mod fires;
 mod forecast;
 mod ground;
 mod hurricanes;
+mod measures;
 mod others;
+mod pen;
 pub mod shaders;
 mod sun;
+mod uploads;
 mod views;
+mod warnings;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -18,29 +22,32 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable, cast_slice};
 use rune::compose::{Compositor, DeviceKey, Frame};
+use rune::render::EffectSite;
 use rune_gpu::util::DeviceExt;
 use rune_gpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingResource, BlendState, Buffer, BufferUsages,
     ColorTargetState, ColorWrites, Device, Extent3d, FragmentState, IndexFormat, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages, TextureView, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 
-use crate::{State, platform};
 use crate::alerts::{Kind, Warning};
 use crate::basemap::{self, Cell, Layer};
 use crate::compare::Side;
-use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
+use crate::geo::{Camera, ORIGIN, Point, RANGE_M, SITES, Site};
 use crate::mosaic::{self, Grid, Mosaic, SHEET_TILES, TILE};
 use crate::palette::{Moment, Product};
 use crate::rainfall;
-use crate::rotation::REACH_M;
 use crate::satellite::Shown;
 use crate::section::STEEPEST;
 use crate::sweep::Sweep;
-use crate::theme::Theme;
-use crate::track::{Track, middle};
+use crate::theme::{Paint, Theme};
+use crate::{State, platform};
+use measures::{Couplet, Ruler};
+use pen::{Pen, Stroke, line, opaque};
+use uploads::{Uploads, texture};
 use views::Views;
+use warnings::{Path, Shapes};
 
 /// The effect slot the map paints, or its left half, and the one for its right half.
 pub const MAP: u32 = 1;
@@ -66,19 +73,16 @@ struct View {
     ink: [f32; 4],
 }
 
-/// How one kind of line is drawn. Widths are in points.
-struct Stroke {
-    width: f32,
-    color: [f32; 4],
-    round: bool,
+impl View {
+    /// The least and the most of what's in the slot.
+    fn bounds(&self) -> [[f32; 2]; 2] {
+        let half = [self.slot[2] / self.scale / 2.0, self.slot[3] / self.scale / 2.0];
+        [[self.center[0] - half[0], self.center[1] - half[1]], [self.center[0] + half[0], self.center[1] + half[1]]]
+    }
 }
 
-fn line(width: f32, [r, g, b]: [f32; 3], alpha: f32) -> Stroke {
-    Stroke { width, color: [r, g, b, alpha], round: false }
-}
-
-fn opaque([r, g, b]: [f32; 3]) -> [f32; 4] {
-    [r, g, b, 1.0]
+fn overlap([a_least, a_most]: [[f32; 2]; 2], [b_least, b_most]: [[f32; 2]; 2]) -> bool {
+    (0..2).all(|i| a_most[i] >= b_least[i] && a_least[i] <= b_most[i])
 }
 
 struct Pipelines {
@@ -88,24 +92,6 @@ struct Pipelines {
     national: RenderPipeline,
     rainfall: RenderPipeline,
     sun: RenderPipeline,
-}
-
-struct SweepTexture {
-    sweep: Arc<Sweep>,
-    group: BindGroup,
-}
-
-struct GridTexture {
-    grid: Arc<Grid>,
-    group: BindGroup,
-}
-
-struct Shapes {
-    of: Arc<Vec<Warning>>,
-    vertices: Buffer,
-    segments: Buffer,
-    /// Each warning's fill vertices and outline segments.
-    ranges: Vec<(Range<u32>, Range<u32>)>,
 }
 
 struct Engine {
@@ -120,12 +106,12 @@ struct Engine {
     cells: Vec<Cell>,
     sites: Buffer,
     /// Sweeps already uploaded, so a loop uploads each of its frames once.
-    sweeps: Vec<SweepTexture>,
-    grids: Vec<GridTexture>,
+    sweeps: Uploads<Sweep>,
+    grids: Uploads<Grid>,
     clouds: clouds::Clouds,
     forecasts: forecast::Forecasts,
     /// The rainfall on show, and the one before it.
-    totals: Vec<GridTexture>,
+    totals: Uploads<Grid>,
     shapes: Option<Shapes>,
     ruler: Option<Ruler>,
     tracks: Option<cells::Tracks>,
@@ -170,11 +156,11 @@ impl Engine {
             segments: buffer(device, map.segments, BufferUsages::VERTEX),
             cells: map.cells,
             sites: buffer(device, cast_slice(&sites), BufferUsages::VERTEX),
-            sweeps: Vec::new(),
-            grids: Vec::new(),
+            sweeps: Uploads::default(),
+            grids: Uploads::default(),
             clouds: clouds::Clouds::new(device, &views),
             forecasts: forecast::Forecasts::new(device, &views),
-            totals: Vec::new(),
+            totals: Uploads::default(),
             shapes: None,
             ruler: None,
             tracks: None,
@@ -188,78 +174,87 @@ impl Engine {
         }
     }
 
-    fn prepare(&mut self, device: &Device, queue: &Queue, sweeps: [Option<&Arc<Sweep>>; 2], grid: Option<&Arc<Grid>>, rain: Option<&Arc<Grid>>, warnings: &Arc<Vec<Warning>>) {
-        // One nothing else holds has been replaced, or has left the loop.
-        self.sweeps.retain(|s| Arc::strong_count(&s.sweep) > 1);
+    /// Uploads what's newly on show, and makes again whatever is drawn from what has changed.
+    fn prepare(&mut self, device: &Device, queue: &Queue, state: &State, grid: Option<&Arc<Grid>>) {
+        let scale = state.camera.scale();
+        self.clouds.prepare(device, queue, state.shown_clouds(), state.theme);
+        self.forecasts.prepare(device, queue, Side::BOTH.map(|side| state.forecast_picture(side)));
+        self.prepare_sweeps(device, queue, Side::BOTH.map(|side| shown_sweep(state, side)));
+        self.prepare_grids(device, queue, grid, state.rainfall.total().map(|total| &total.grid));
+        self.shapes = Some(Shapes::prepare(self.shapes.take(), device, &state.warnings.list));
+        self.ruler = state.measured().map(|(from, to)| Ruler::new(device, from, to, scale));
+        self.tracks = cells::Tracks::new(device, state.shown_cells(), state.cells.selected.as_deref(), scale);
+        self.fires = fires::Fires::prepare(self.fires.take(), device, state.layers.fires.then_some(&state.fires));
+        let hurricanes = (!state.shown_hurricanes().is_empty()).then_some(&state.hurricanes.list);
+        self.hurricanes = hurricanes::Hurricanes::prepare(self.hurricanes.take(), device, hurricanes);
+        self.others = others::Others::prepare(self.others.take(), device, &state.warnings.drawn, state.chosen_other().map(|w| &w.area));
+        // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
+        let selected = state.selected_warning().filter(|_| !state.forecast.on);
+        self.path = selected.and_then(|w| Some(Path::new(device, w.track.as_ref()?, w.expires, scale)));
+        self.couplet = state.rotation_report().map(|(at, _)| Couplet::new(device, at, state.couplet()));
+        self.ground.load(device, queue, &state.tiles, state.detailed_ground());
+    }
+
+    fn prepare_sweeps(&mut self, device: &Device, queue: &Queue, sweeps: [Option<&Arc<Sweep>>; 2]) {
+        self.sweeps.drop_unheld();
         for sweep in sweeps.into_iter().flatten() {
             // Both velocities come from one sweep.
-            if self.sweeps.iter().any(|s| Arc::ptr_eq(&s.sweep, sweep)) {
+            if self.sweeps.has(sweep) {
                 continue;
             }
-            let f = sweep.format;
-            let folds = if sweep.folds.is_empty() { (1, [0].as_slice()) } else { (f.gates, sweep.folds.as_slice()) };
-            let group = self.upload(device, queue, &Product::table_of(sweep.moment), (f.gates, &sweep.codes), (folds.0, TextureFormat::R8Sint, cast_slice(folds.1)));
-            self.sweeps.push(SweepTexture { sweep: sweep.clone(), group });
-        }
-        self.grids.retain(|g| Arc::strong_count(&g.grid) > 1);
-        if let Some(grid) = grid.filter(|grid| self.grids.iter().all(|g| !Arc::ptr_eq(&g.grid, grid))) {
-            let group = self.upload_grid(device, queue, &Product::table_of(Moment::Reflectivity), grid);
-            self.grids.push(GridTexture { grid: grid.clone(), group });
-        }
-        self.totals.retain(|g| Arc::strong_count(&g.grid) > 1);
-        if let Some(grid) = rain.filter(|grid| self.totals.iter().all(|g| !Arc::ptr_eq(&g.grid, grid))) {
-            let group = self.upload_grid(device, queue, &rainfall::table(), grid);
-            self.totals.push(GridTexture { grid: grid.clone(), group });
-        }
-        if self.shapes.as_ref().is_none_or(|s| !Arc::ptr_eq(&s.of, warnings)) {
-            self.shapes = Some(Shapes::new(device, warnings));
+            let gates = sweep.format.gates;
+            let codes = texture(device, queue, "codes", TextureFormat::R8Uint, [gates, sweep.codes.len() / gates], &[&sweep.codes]);
+            let folds: (usize, &[i8]) = if sweep.folds.is_empty() { (1, &[0]) } else { (gates, &sweep.folds) };
+            let folds = texture(device, queue, "folds", TextureFormat::R8Sint, [folds.0, folds.1.len() / folds.0], &[cast_slice(folds.1)]);
+            let group = self.radar_group(device, queue, &Product::table_of(sweep.moment), &codes, &folds);
+            self.sweeps.add(sweep, group);
         }
     }
 
-    fn upload_grid(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], grid: &Grid) -> BindGroup {
-        self.upload(device, queue, colors, (SHEET_TILES * TILE, &grid.sheet), (grid.cols.div_ceil(TILE), TextureFormat::R16Sint, cast_slice(&grid.index)))
+    fn prepare_grids(&mut self, device: &Device, queue: &Queue, national: Option<&Arc<Grid>>, rain: Option<&Arc<Grid>>) {
+        self.grids.drop_unheld();
+        if let Some(grid) = national.filter(|grid| !self.grids.has(grid)) {
+            let group = self.grid_group(device, queue, &Product::table_of(Moment::Reflectivity), grid);
+            self.grids.add(grid, group);
+        }
+        self.totals.drop_unheld();
+        if let Some(grid) = rain.filter(|grid| !self.totals.has(grid)) {
+            let group = self.grid_group(device, queue, &rainfall::table(), grid);
+            self.totals.add(grid, group);
+        }
     }
 
-    /// Bins and what the shader needs to colour them: codes, and their folds or a grid's index, each with its width.
-    fn upload(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], codes: (usize, &[u8]), folds: (usize, TextureFormat, &[u8])) -> BindGroup {
-        let texture = |label, format: TextureFormat, width: usize, bytes: &[u8]| -> TextureView {
-            let row = width * match format {
-                TextureFormat::Rgba8Unorm => 4,
-                TextureFormat::R16Sint => 2,
-                _ => 1,
-            };
-            let height = bytes.len() / row;
-            let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
-            let descriptor = TextureDescriptor {
-                label: Some(label),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-                view_formats: &[],
-            };
-            let texture = device.create_texture(&descriptor);
-            let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row as u32), rows_per_image: None };
-            queue.write_texture(texture.as_image_copy(), bytes, layout, size);
-            texture.create_view(&Default::default())
-        };
-        let codes = texture("codes", TextureFormat::R8Uint, codes.0, codes.1);
-        let colors = texture("colors", TextureFormat::Rgba8Unorm, 256, cast_slice(colors));
-        let folds = texture("folds", folds.1, folds.0, folds.2);
+    fn grid_group(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], grid: &Grid) -> BindGroup {
+        const SHEET: usize = SHEET_TILES * TILE;
+        let across = grid.cols.div_ceil(TILE);
+        let codes = texture(device, queue, "codes", TextureFormat::R8Uint, [SHEET, grid.sheet.len() / SHEET], &[&grid.sheet]);
+        let index = texture(device, queue, "folds", TextureFormat::R16Sint, [across, grid.index.len() / across], &[cast_slice(&grid.index)]);
+        self.radar_group(device, queue, colors, &codes, &index)
+    }
+
+    /// Bins and what the shader needs to colour them: codes, and their folds or a grid's index.
+    fn radar_group(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], codes: &TextureView, folds: &TextureView) -> BindGroup {
+        let colors = texture(device, queue, "colors", TextureFormat::Rgba8Unorm, [256, 1], &[cast_slice(colors)]);
         device.create_bind_group(&BindGroupDescriptor {
             label: Some("radar"),
             layout: &self.radar_layout,
             entries: &[
-                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&codes) },
+                BindGroupEntry { binding: 0, resource: BindingResource::TextureView(codes) },
                 BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&colors) },
-                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&folds) },
+                BindGroupEntry { binding: 2, resource: BindingResource::TextureView(folds) },
             ],
         })
     }
 
-    fn pipelines(&mut self, device: &Device, format: TextureFormat) {
+    /// Makes whatever pipelines this kind of target needs and doesn't have yet.
+    fn ready(&mut self, device: &Device, format: TextureFormat, clouds: Option<Shown<'_>>) {
+        self.ready_map(device, format);
+        self.clouds.ready(device, format, clouds);
+        self.forecasts.ready(device, format);
+        self.ground.ready(device, format);
+    }
+
+    fn ready_map(&mut self, device: &Device, format: TextureFormat) {
         if self.pipelines.contains_key(&format) {
             return;
         }
@@ -303,59 +298,81 @@ impl Engine {
         self.pipelines.insert(format, pipelines);
     }
 
-    fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>, base: View) {
-        let pipelines = &self.pipelines[&format];
-        let pen = Pen { pipelines, views: &self.views, base, density: scene.density };
-        let zoom = scene.camera.zoom;
+    /// Everything on the map, from the ground up.
+    fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>) {
+        let pen = Pen { pipelines: &self.pipelines[&format], views: &self.views, base: scene.base, density: scene.density };
         let paint = scene.theme.paint();
-        let (ink, halo) = (paint.ink, paint.halo);
+        self.draw_ground(pass, format, &pen, scene, &paint);
+        self.draw_under_echoes(pass, format, &pen, scene, &paint);
+        self.draw_echoes(pass, format, &pen, scene);
+        self.draw_lines(pass, format, &pen, scene, &paint);
+        self.draw_weather(pass, &pen, scene, &paint);
+        self.draw_sites(pass, &pen, scene, &paint);
+        if let Some(here) = scene.here {
+            draw_here(pass, &pen, here);
+        }
+        if let Some(ruler) = &self.ruler {
+            ruler.draw(pass, &pen, paint.measure, paint.halo, &self.sites);
+        }
+        if let Some(couplet) = &self.couplet {
+            couplet.draw(pass, &pen, paint.rotation, paint.halo, &self.sites);
+        }
+    }
 
-        pass.set_pipeline(&pipelines.fill);
-        self.views.tell(pass, &View { b: opaque(paint.land), ..base });
+    fn draw_ground(&self, pass: &mut RenderPass<'_>, format: TextureFormat, pen: &Pen<'_>, scene: &Scene<'_>, paint: &Paint) {
+        pen.fill(pass, opaque(paint.land));
         pass.set_vertex_buffer(0, self.land.slice(..));
         pass.set_index_buffer(self.land_indices.slice(..), IndexFormat::Uint32);
         pass.draw_indexed(0..self.land_count, 0, 0..1);
+        self.ground.draw_ground(pass, format, &scene.place, scene.theme);
+        self.ground.lay_roads(pass, format, &scene.place, scene.theme.streets().under * self.roads_opacity(scene));
+    }
 
-        let (place, lines) = (&scene.place, scene.theme.streets());
-        let (streets, borders) = (self.ground.streets_opacity(zoom), self.ground.borders_opacity(zoom));
-        self.ground.draw_ground(pass, format, place, scene.theme);
+    fn roads_opacity(&self, scene: &Scene<'_>) -> f32 {
+        let (zoom, streets) = (scene.camera.zoom, self.ground.streets_opacity(scene.camera.zoom));
         // Close up, a photo shows the road itself.
-        let laid = if scene.theme.has_photos() { streets * (1.0 - 0.5 * ((zoom - 22.5) / 2.0).clamp(0.0, 1.0) as f32) } else { streets };
-        self.ground.lay_roads(pass, format, place, lines.under * laid);
+        if scene.theme.has_photos() { streets * (1.0 - 0.5 * fade(zoom, 22.5, 24.5)) } else { streets }
+    }
 
-        self.clouds.draw(pass, format, scene, &base);
-        // Under every echo, so that none changes colour.
+    /// Clouds, night and tinted ground: under every echo, so that none changes colour.
+    fn draw_under_echoes(&self, pass: &mut RenderPass<'_>, format: TextureFormat, pen: &Pen<'_>, scene: &Scene<'_>, paint: &Paint) {
+        self.clouds.draw(pass, format, scene);
         if let Some(sun) = scene.sun {
-            sun::draw(pass, &pipelines.sun, &self.views, sun, scene, base);
+            sun::draw(pass, &pen.pipelines.sun, &self.views, sun, scene);
         }
         // Only an outline over a forecast, which may cover some of it.
         if let Some(hurricanes) = self.hurricanes.as_ref().filter(|_| !scene.ahead) {
-            hurricanes.draw_cones(pass, &pen, ink);
+            hurricanes.draw_cones(pass, pen, paint.ink);
         }
         if let Some(fires) = &self.fires {
-            fires.draw_ground(pass, &pen, &paint);
+            fires.draw_ground(pass, pen, paint);
         }
         if let Some(others) = self.others.as_ref().filter(|_| !scene.ahead) {
-            others.draw_ground(pass, &pen, scene);
+            others.draw_ground(pass, pen, scene);
         }
-        if let Some(texture) = scene.grid.and_then(|grid| self.grids.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
-            self.national(pass, texture, pipelines, scene, base);
-        }
-        if let Some(texture) = scene.sweep.filter(|_| scene.opacity > 0.0).and_then(|sweep| self.sweeps.iter().find(|s| Arc::ptr_eq(&s.sweep, sweep))) {
-            self.radar(pass, texture, pipelines, scene, base);
-        }
-        if let Some(texture) = scene.rain.and_then(|grid| self.totals.iter().find(|g| Arc::ptr_eq(&g.grid, grid))) {
-            self.rainfall(pass, texture, pipelines, scene, base);
-        }
-        self.forecasts.draw(pass, format, scene, &base);
-        self.ground.lay_roads(pass, format, place, lines.over * laid);
+    }
 
-        let half = [base.slot[2] / base.scale / 2.0, base.slot[3] / base.scale / 2.0];
-        let visible: Vec<&Cell> = self
-            .cells
-            .iter()
-            .filter(|c| (0..2).all(|i| c.max[i] >= base.center[i] - half[i] && c.min[i] <= base.center[i] + half[i]))
-            .collect();
+    /// The radar, or the rainfall or forecast in its place.
+    fn draw_echoes(&self, pass: &mut RenderPass<'_>, format: TextureFormat, pen: &Pen<'_>, scene: &Scene<'_>) {
+        if let Some((grid, group)) = scene.grid.and_then(|grid| Some((grid, self.grids.find(grid)?))) {
+            self.draw_national(pass, grid, group, pen, scene);
+        }
+        if let Some((sweep, group)) = scene.sweep.filter(|_| scene.opacity > 0.0).and_then(|sweep| Some((sweep, self.sweeps.find(sweep)?))) {
+            self.draw_radar(pass, sweep, group, pen, scene);
+        }
+        if let Some((grid, group)) = scene.rain.and_then(|grid| Some((grid, self.totals.find(grid)?))) {
+            self.draw_rainfall(pass, grid, group, pen, scene);
+        }
+        self.forecasts.draw(pass, format, scene);
+    }
+
+    /// Roads, shores and borders, which have to hold up over echoes.
+    fn draw_lines(&self, pass: &mut RenderPass<'_>, format: TextureFormat, pen: &Pen<'_>, scene: &Scene<'_>, paint: &Paint) {
+        self.ground.lay_roads(pass, format, &scene.place, scene.theme.streets().over * self.roads_opacity(scene));
+        let (zoom, ink, halo) = (scene.camera.zoom, paint.ink, paint.halo);
+        let (streets, borders) = (self.ground.streets_opacity(zoom), self.ground.borders_opacity(zoom));
+        let bounds = pen.base.bounds();
+        let visible: Vec<&Cell> = self.cells.iter().filter(|cell| overlap([cell.min, cell.max], bounds)).collect();
         let mut layer = |layer: Layer, mut stroke: Stroke| {
             // Streets come with finer roads and shores of their own, and borders once they're close.
             stroke.color[3] *= 1.0 - if matches!(layer, Layer::Road | Layer::Coast) { streets } else { borders };
@@ -368,11 +385,10 @@ impl Engine {
                 pass.draw(0..4, cell.start..cell.start + cell.count);
             }
         };
-        let fade = |from: f64, to: f64| ((zoom - from) / (to - from)).clamp(0.0, 1.0) as f32;
-        let (counties, roads) = (fade(14.2, 15.4), fade(13.4, 14.8));
+        let (counties, roads) = (fade(zoom, 14.2, 15.4), fade(zoom, 13.4, 14.8));
         if counties > 0.0 {
             // Up close, echoes often cover the whole view: the lines need to hold up over them.
-            let close = fade(16.0, 17.5);
+            let close = fade(zoom, 16.0, 17.5);
             layer(Layer::County, line(2.4, halo, 0.3 * close));
             layer(Layer::County, line(1.0, ink, (0.11 + 0.2 * close) * counties));
         }
@@ -386,31 +402,38 @@ impl Engine {
         layer(Layer::Coast, line(1.0, ink, coast[1]));
         layer(Layer::State, line(3.0, halo, border[0]));
         layer(Layer::State, line(1.1, ink, border[1]));
+    }
 
+    /// Warnings, hurricanes, fires and storms, the most urgent on top.
+    fn draw_weather(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, scene: &Scene<'_>, paint: &Paint) {
         if let Some(others) = &self.others {
-            others.draw_edges(pass, &pen, scene, halo);
+            others.draw_edges(pass, pen, scene, paint.halo);
         }
         // The urgent warnings go over them: those are for the next minutes, not days.
         if let Some(hurricanes) = &self.hurricanes {
-            hurricanes.draw(pass, &pen, &paint, scene.hurricane);
+            hurricanes.draw(pass, pen, paint, scene.hurricane);
         }
         if let Some(fires) = &self.fires {
-            fires.draw_marks(pass, &pen, &paint, scene.fires, scene.fire);
+            fires.draw_marks(pass, pen, paint, scene.fires, scene.fire);
         }
         if let Some(shapes) = &self.shapes {
-            shapes.draw(pass, &pen, scene);
+            shapes.draw(pass, pen, scene);
         }
         // Over the warnings' shapes and under the selected storm's path.
         if let Some(tracks) = &self.tracks {
-            tracks.draw(pass, &pen, &paint, &self.sites);
+            tracks.draw(pass, pen, paint, &self.sites);
         }
         if let Some(path) = &self.path {
-            path.draw(pass, &pen, ink, halo, &self.sites);
+            path.draw(pass, pen, paint.ink, paint.halo, &self.sites);
         }
+    }
 
+    /// A dot for each radar. Leaves their buffer bound.
+    fn draw_sites(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, scene: &Scene<'_>, paint: &Paint) {
         pass.set_vertex_buffer(0, self.sites.slice(..));
-        let current = SITES.iter().position(|s| std::ptr::eq(s, scene.site)).unwrap_or(0) as u32;
-        let hovered = scene.hovered_site.and_then(|h| SITES.iter().position(|s| std::ptr::eq(s, h))).map(|i| i as u32);
+        let index_of = |site: &Site| SITES.iter().position(|s| std::ptr::eq(s, site)).map(|i| i as u32);
+        let current = index_of(scene.site).unwrap_or(0);
+        let (halo, dot) = (line(0.0, paint.halo, 0.8).color, line(0.0, paint.site, 0.9).color);
         let mut dots = |width, color, range: Range<u32>| {
             pen.pick(pass, &Stroke { width, color, round: true });
             pass.draw(0..4, range);
@@ -418,74 +441,54 @@ impl Engine {
         // The airports' come last. They'd crowd the whole country. A forecast isn't any radar's, and in the satellite's
         // view there's none to choose between.
         let dotted = scene.radar && !scene.ahead;
-        let count = if !dotted { 0 } else { SITES.partition_point(|s| !s.is_airport()) as u32 };
+        let count = if dotted { SITES.partition_point(|s| !s.is_airport()) as u32 } else { 0 };
         if !scene.national && dotted {
             let airports = count..SITES.len() as u32;
-            dots(5.5, line(0.0, halo, 0.8).color, airports.clone());
-            dots(3.0, line(0.0, paint.site, 0.9).color, airports);
+            dots(5.5, halo, airports.clone());
+            dots(3.0, dot, airports);
         }
-        dots(6.5, line(0.0, halo, 0.8).color, 0..count);
-        dots(4.0, line(0.0, paint.site, 0.9).color, 0..count);
-        if let Some(i) = hovered {
+        dots(6.5, halo, 0..count);
+        dots(4.0, dot, 0..count);
+        if let Some(i) = scene.hovered_site.and_then(index_of) {
             dots(9.0, opaque(paint.current_site), i..i + 1);
         }
         if !scene.national && dotted {
-            dots(12.0, line(0.0, halo, 0.85).color, current..current + 1);
+            dots(12.0, line(0.0, paint.halo, 0.85).color, current..current + 1);
             dots(8.0, opaque(paint.current_site), current..current + 1);
-        }
-        if let Some([x, y]) = scene.here.map(Point::local) {
-            let anchor = SITES[0].at.local();
-            pen.dot(pass, [x, y], anchor, 19.0, [0.25, 0.56, 1.0, 0.25]);
-            pen.dot(pass, [x, y], anchor, 13.0, [1.0, 1.0, 1.0, 1.0]);
-            pen.dot(pass, [x, y], anchor, 9.0, [0.16, 0.5, 1.0, 1.0]);
-        }
-        if let Some(ruler) = &self.ruler {
-            ruler.draw(pass, &pen, paint.measure, halo, &self.sites);
-        }
-        if let Some(couplet) = &self.couplet {
-            couplet.draw(pass, &pen, paint.rotation, halo, &self.sites);
         }
     }
 
-    fn national(&self, pass: &mut RenderPass<'_>, texture: &GridTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
-        let grid = &texture.grid;
+    // ---- echoes
+
+    fn draw_national(&self, pass: &mut RenderPass<'_>, grid: &Grid, group: &BindGroup, pen: &Pen<'_>, scene: &Scene<'_>) {
         let (lo, hi) = Product::Reflectivity.table_range();
         let steps = 255.0 / (hi - lo);
         let per_code = steps / mosaic::SCALE;
         let view = View {
             a: [scene.grid_opacity, if scene.smooth { ANY_STEP } else { 0.0 }],
             e: [per_code, -mosaic::OFFSET * per_code - lo * steps, 0.0, 0.0],
-            ..over_grid(grid, base)
+            ..over_grid(grid, pen.base)
         };
-        pass.set_pipeline(&pipelines.national);
         drew("the country's rain");
-        pass.set_bind_group(1, &texture.group, &[]);
-        self.views.tell(pass, &view);
-        pass.draw(0..4, 0..1);
+        self.lay(pass, &pen.pipelines.national, group, &view);
     }
 
-    fn rainfall(&self, pass: &mut RenderPass<'_>, texture: &GridTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
-        const STRIPES: f64 = 9.0;
-        let view = over_grid(&texture.grid, base);
-        let (apart, center) = (STRIPES * scene.density as f64, scene.camera.center);
-        // The stripes stay with the ground as the map moves.
-        let along = ((center.x + center.y) * base.scale as f64).rem_euclid(apart);
+    fn draw_rainfall(&self, pass: &mut RenderPass<'_>, grid: &Grid, group: &BindGroup, pen: &Pen<'_>, scene: &Scene<'_>) {
+        let over = over_grid(grid, pen.base);
+        let [apart, along] = scene.stripes();
         let view = View {
             a: [1.0, if scene.smooth { ANY_STEP } else { 0.0 }],
-            d: [view.d[0], apart as f32, along as f32, 0.0],
+            d: [over.d[0], apart, along, 0.0],
             e: [1.0, 0.0, 0.0, 0.0],
             ink: opaque(scene.theme.paint().ink),
-            ..view
+            ..over
         };
-        pass.set_pipeline(&pipelines.rainfall);
         drew("rainfall");
-        pass.set_bind_group(1, &texture.group, &[]);
-        self.views.tell(pass, &view);
-        pass.draw(0..4, 0..1);
+        self.lay(pass, &pen.pipelines.rainfall, group, &view);
     }
 
-    fn radar(&self, pass: &mut RenderPass<'_>, texture: &SweepTexture, pipelines: &Pipelines, scene: &Scene<'_>, base: View) {
-        let (sweep, site, camera) = (&texture.sweep, scene.site, scene.camera);
+    fn draw_radar(&self, pass: &mut RenderPass<'_>, sweep: &Sweep, group: &BindGroup, pen: &Pen<'_>, scene: &Scene<'_>) {
+        let (site, camera) = (scene.site, scene.camera);
         let lat = site.at.lat().to_radians();
         let f = sweep.format;
         let (lo, hi) = scene.product.table_range();
@@ -498,17 +501,35 @@ impl Engine {
             a: [scene.opacity, if scene.smooth { widest_step(sweep) } else { 0.0 }],
             b: [lat.sin() as f32, lat.cos() as f32, lat.tan().asinh().exp() as f32, sweep.elevation_deg.to_radians()],
             c: [f.rows as f32, f.gates as f32, f.first_gate_m, f.gate_m],
-            d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold || !sweep.wraps() { f.interval } else { 0.0 }, sweep.moment.range_folds() as u32 as f32],
+            d: [
+                (1.0 / (pen.base.scale as f64 * camera.center.per_metre())) as f32,
+                RANGE_M as f32,
+                if scene.unfold || !sweep.wraps() { f.interval } else { 0.0 },
+                sweep.moment.range_folds() as u32 as f32,
+            ],
             e: [per_code, -f.offset * per_code - lo * 255.0 / (hi - lo), east, north],
             ink: opaque(scene.theme.paint().ink),
-            ..base
+            ..pen.base
         };
-        pass.set_pipeline(&pipelines.radar);
         drew("radar");
-        pass.set_bind_group(1, &texture.group, &[]);
-        self.views.tell(pass, &view);
+        self.lay(pass, &pen.pipelines.radar, group, &view);
+    }
+
+    /// Lays a picture over the whole map.
+    fn lay(&self, pass: &mut RenderPass<'_>, pipeline: &RenderPipeline, group: &BindGroup, view: &View) {
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, group, &[]);
+        self.views.tell(pass, view);
         pass.draw(0..4, 0..1);
     }
+}
+
+/// Where the user is. The sites' buffer is already bound.
+fn draw_here(pass: &mut RenderPass<'_>, pen: &Pen<'_>, here: Point) {
+    let (at, anchor) = (here.local(), SITES[0].at.local());
+    pen.dot(pass, at, anchor, 19.0, [0.25, 0.56, 1.0, 0.25]);
+    pen.dot(pass, at, anchor, 13.0, [1.0, 1.0, 1.0, 1.0]);
+    pen.dot(pass, at, anchor, 9.0, [0.16, 0.5, 1.0, 1.0]);
 }
 
 /// More codes than there are.
@@ -546,261 +567,32 @@ fn detail(mosaic: &Mosaic, scale: f32) -> &Arc<Grid> {
     if pixels_per_cell(scale, &mosaic.half) < 1.0 { &mosaic.half } else { &mosaic.full }
 }
 
-/// Sets up strokes for the line pipeline.
-struct Pen<'a> {
-    pipelines: &'a Pipelines,
-    views: &'a Views,
-    base: View,
-    density: f32,
-}
-
-impl Pen<'_> {
-    fn pick(&self, pass: &mut RenderPass<'_>, stroke: &Stroke) {
-        pass.set_pipeline(&self.pipelines.line);
-        let view = View { a: [stroke.width * self.density, stroke.round as u32 as f32], b: stroke.color, ..self.base };
-        self.views.tell(pass, &view);
-    }
-
-    /// Sets up a flame this wide and tall for each instance, whose ends are in one place.
-    fn flame(&self, pass: &mut RenderPass<'_>, width: f32, color: [f32; 4]) {
-        pass.set_pipeline(&self.pipelines.line);
-        self.views.tell(pass, &View { a: [width * self.density, 2.0], b: color, ..self.base });
-    }
-
-    /// A dot at `at`, drawn by shifting the camera so that `anchor`, the first instance in the
-    /// bound buffer, lands there.
-    fn dot(&self, pass: &mut RenderPass<'_>, at: [f32; 2], anchor: [f32; 2], width: f32, color: [f32; 4]) {
-        // What the shift comes to goes in the small part of the centre, which keeps it exact close up.
-        let [x, y, z, w] = self.base.e;
-        let small = [self.base.center[0] - at[0] + x, self.base.center[1] - at[1] + y, z, w];
-        Pen { pipelines: self.pipelines, views: self.views, base: View { center: anchor, e: small, ..self.base }, density: self.density }.pick(pass, &Stroke { width, color, round: true });
-        pass.draw(0..4, 0..1);
-    }
-
-    fn fill(&self, pass: &mut RenderPass<'_>, color: [f32; 4]) {
-        pass.set_pipeline(&self.pipelines.fill);
-        self.views.tell(pass, &View { b: color, ..self.base });
-    }
-}
-
-impl Shapes {
-    fn new(device: &Device, warnings: &Arc<Vec<Warning>>) -> Self {
-        let (mut vertices, mut segments, mut ranges) = (Vec::<[f32; 2]>::new(), Vec::<[f32; 4]>::new(), Vec::new());
-        for warning in warnings.iter() {
-            let (v, s) = (vertices.len() as u32, segments.len() as u32);
-            // The others are drawn on their own, so nothing is drawn for them here.
-            for ring in warning.rings.iter().filter(|_| !warning.kind.is_other()) {
-                let points: Vec<[f32; 2]> = ring.iter().map(|p| p.local()).collect();
-                let flat: Vec<f64> = ring.iter().flat_map(|p| [p.x - ORIGIN.x, p.y - ORIGIN.y]).collect();
-                vertices.extend(earcutr::earcut(&flat, &[], 2).unwrap_or_default().into_iter().map(|i| points[i]));
-                segments.extend(points.iter().zip(points.iter().cycle().skip(1)).map(|(a, b)| [a[0], a[1], b[0], b[1]]));
-            }
-            ranges.push((v..vertices.len() as u32, s..segments.len() as u32));
-        }
-        Self {
-            of: warnings.clone(),
-            vertices: buffer(device, cast_slice(&vertices), BufferUsages::VERTEX),
-            segments: buffer(device, cast_slice(&segments), BufferUsages::VERTEX),
-            ranges,
-        }
-    }
-
-    /// Least urgent first, so a tornado warning is never under a thunderstorm's; the selected one on top. Over a forecast
-    /// they're only outlines, since they say what's in effect now rather than then.
-    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, scene: &Scene<'_>) {
-        if self.ranges.iter().any(|(_, outline)| !outline.is_empty()) {
-            drew("warnings");
-        }
-        let (selected, ahead) = (scene.selected, scene.ahead);
-        let (rest, top): (Vec<_>, Vec<_>) = self.of.iter().zip(&self.ranges).rev().partition(|(w, _)| Some(w.key.as_str()) != selected);
-        for (chosen, (warning, (fill, outline))) in rest.into_iter().map(|w| (false, w)).chain(top.into_iter().map(|w| (true, w))) {
-            if outline.is_empty() {
-                continue;
-            }
-            let [r, g, b] = scene.theme.warning(warning.kind).map(|c| c as f32 / 255.0);
-            if !ahead {
-                pen.fill(pass, [r, g, b, if chosen { 0.16 } else { 0.05 }]);
-                pass.set_vertex_buffer(0, self.vertices.slice(..));
-                pass.draw(fill.clone(), 0..1);
-            }
-            pass.set_vertex_buffer(0, self.segments.slice(..));
-            let (width, solid) = (if chosen { 3.0 } else { 1.8 }, if ahead && !chosen { 0.75 } else { 1.0 });
-            pen.pick(pass, &Stroke { width: width + 2.4, color: [0.02, 0.03, 0.05, solid], round: true });
-            pass.draw(0..4, outline.clone());
-            pen.pick(pass, &Stroke { width, color: [r, g, b, solid], round: true });
-            pass.draw(0..4, outline.clone());
-        }
-    }
-}
-
-/// The measurement: a dashed line between its points, and everywhere as far from the first.
-struct Ruler {
-    ends: [[f32; 2]; 2],
-    disc: Buffer,
-    lines: Buffer,
-    /// Segments in the circle, then in the line.
-    circle: u32,
-    dashes: u32,
-}
-
-impl Ruler {
-    /// `scale` is in points per Mercator unit.
-    fn new(device: &Device, from: Point, to: Point, scale: f64) -> Self {
-        const STEPS: usize = 720;
-        const PERIOD: f64 = 9.0;
-        const DASH: f64 = 0.55;
-        const MOST_DASHES: f64 = 2000.0;
-        let (metres, bearing) = distance_bearing(from, to);
-        let center = from.local();
-        // One that comes near the pole would stretch without end on this projection.
-        let fits = metres / EARTH_M < 0.8 * (90.0 - from.lat().abs()).to_radians();
-        let turns = (0..=STEPS).filter(|_| fits && metres > 0.0).map(|i| bearing + i as f64 * 360.0 / STEPS as f64);
-        let rim: Vec<[f32; 2]> = turns.map(|turn| destination(from, metres, turn).local()).collect();
-        let disc: Vec<[[f32; 2]; 3]> = rim.windows(2).map(|w| [center, w[0], w[1]]).collect();
-        let join = |a: [f32; 2], b: [f32; 2]| [a[0], a[1], b[0], b[1]];
-        let mut lines: Vec<[f32; 4]> = rim.windows(2).map(|w| join(w[0], w[1])).collect();
-        let circle = lines.len() as u32;
-        let dashes = ((to.x - from.x).hypot(to.y - from.y) * scale / PERIOD).clamp(1.0, MOST_DASHES);
-        let along = |dash: f64| destination(from, metres * (dash / dashes).min(1.0), bearing).local();
-        lines.extend((0..dashes.ceil() as usize).map(|i| join(along(i as f64), along(i as f64 + DASH))));
-        Self {
-            ends: [center, to.local()],
-            disc: buffer(device, cast_slice(&disc), BufferUsages::VERTEX),
-            dashes: lines.len() as u32 - circle,
-            lines: buffer(device, cast_slice(&lines), BufferUsages::VERTEX),
-            circle,
-        }
-    }
-
-    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, color: [f32; 3], halo: [f32; 3], sites: &Buffer) {
-        let [r, g, b] = color;
-        pen.fill(pass, [r, g, b, 0.08]);
-        pass.set_vertex_buffer(0, self.disc.slice(..));
-        pass.draw(0..self.circle * 3, 0..1);
-        pass.set_vertex_buffer(0, self.lines.slice(..));
-        for range in [0..self.circle, self.circle..self.circle + self.dashes] {
-            for (width, color) in [(4.0, halo), (1.8, color)] {
-                pen.pick(pass, &Stroke { width, color: opaque(color), round: true });
-                pass.draw(0..4, range.clone());
-            }
-        }
-        pass.set_vertex_buffer(0, sites.slice(..));
-        let anchor = SITES[0].at.local();
-        for end in self.ends {
-            pen.dot(pass, end, anchor, 15.0, opaque(halo));
-            pen.dot(pass, end, anchor, 11.0, opaque(color));
-        }
-    }
-}
-
-/// The selected warning's storm: where it was seen, and a solid line to where it will be when the
-/// warning ends, crossed every quarter of an hour. A line of storms is crossed by its own shape.
-struct Path {
-    /// Where a single storm was seen; a line's shape shows that by itself.
-    seen: Option<[f32; 2]>,
-    lines: Buffer,
-    /// Segments in the crossings, then in the line as seen and the path.
-    marks: u32,
-    path: u32,
-}
-
-impl Path {
-    /// `scale` is in points per Mercator unit.
-    fn new(device: &Device, track: &Track, expires: jiff::Timestamp, scale: f64) -> Self {
-        const TICK: f64 = 7.0;
-        const HEAD: f64 = 10.0;
-        let [dx, dy] = track.direction();
-        // So many points ahead of `p`, and to the right of its way.
-        let beside = |p: Point, ahead: f64, right: f64| Point { x: p.x + (dx * ahead - dy * right) / scale, y: p.y + (dy * ahead + dx * right) / scale };
-        let join = |a: Point, b: Point| [a.local()[0], a.local()[1], b.local()[0], b.local()[1]];
-        let shape = |points: &[Point]| points.windows(2).map(|w| join(w[0], w[1])).collect::<Vec<_>>();
-        let single = track.points.len() == 1;
-        let mut lines: Vec<[f32; 4]> = Vec::new();
-        for time in track.marks(expires, scale) {
-            let points = track.at(time);
-            lines.extend(if single { vec![join(beside(points[0], 0.0, -TICK), beside(points[0], 0.0, TICK))] } else { shape(&points) });
-        }
-        let marks = lines.len() as u32;
-        lines.extend(shape(&track.points));
-        let (from, to) = (middle(&track.points), middle(&track.at(expires)));
-        if !track.is_still(expires) {
-            lines.extend([join(from, to), join(beside(to, -HEAD, -TICK), to), join(beside(to, -HEAD, TICK), to)]);
-        }
-        Self { seen: single.then(|| from.local()), marks, path: lines.len() as u32 - marks, lines: buffer(device, cast_slice(&lines), BufferUsages::VERTEX) }
-    }
-
-    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, color: [f32; 3], halo: [f32; 3], sites: &Buffer) {
-        pass.set_vertex_buffer(0, self.lines.slice(..));
-        let (marks, path) = (0..self.marks, self.marks..self.marks + self.path);
-        // Every halo goes under every line, so none cuts across another.
-        for (range, width, color) in [(marks.clone(), 4.2, halo), (path.clone(), 6.0, halo), (marks, 1.8, color), (path, 3.0, color)] {
-            pen.pick(pass, &Stroke { width, color: opaque(color), round: true });
-            pass.draw(0..4, range);
-        }
-        if let Some(seen) = self.seen {
-            pass.set_vertex_buffer(0, sites.slice(..));
-            let anchor = SITES[0].at.local();
-            for (width, color) in [(18.0, halo), (15.0, color), (9.0, halo)] {
-                pen.dot(pass, seen, anchor, width, opaque(color));
-            }
-        }
-    }
-}
-
-/// What the rotation meter found: a solid line between two ringed gates, in a circle around the
-/// ground it looked at.
-struct Couplet {
-    /// Inbound, then outbound.
-    peaks: Option<[[f32; 2]; 2]>,
-    /// The circle's segments, then the line's.
-    lines: Buffer,
-    circle: u32,
-}
-
-impl Couplet {
-    fn new(device: &Device, at: Point, peaks: Option<[Point; 2]>) -> Self {
-        const STEPS: u32 = 96;
-        let rim = |i: u32| destination(at, REACH_M, i as f64 * 360.0 / STEPS as f64).local();
-        let peaks = peaks.map(|p| p.map(Point::local));
-        let ends = (0..STEPS).map(|i| [rim(i), rim(i + 1)]).chain(peaks);
-        let lines: Vec<[f32; 4]> = ends.map(|[a, b]| [a[0], a[1], b[0], b[1]]).collect();
-        Self { peaks, lines: buffer(device, cast_slice(&lines), BufferUsages::VERTEX), circle: STEPS }
-    }
-
-    fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, color: [f32; 3], halo: [f32; 3], sites: &Buffer) {
-        pass.set_vertex_buffer(0, self.lines.slice(..));
-        for (width, color) in [(3.0, halo), (1.2, color)] {
-            pen.pick(pass, &line(width, color, 0.75));
-            pass.draw(0..4, 0..self.circle);
-        }
-        let Some(peaks) = self.peaks else { return };
-        for (width, color) in [(5.5, halo), (2.6, color)] {
-            pen.pick(pass, &Stroke { width, color: opaque(color), round: true });
-            pass.draw(0..4, self.circle..self.circle + 1);
-        }
-        pass.set_vertex_buffer(0, sites.slice(..));
-        let anchor = SITES[0].at.local();
-        // Each centre has the colour the scale gives its direction.
-        for (peak, knots) in peaks.into_iter().zip([-50.0, 50.0]) {
-            let [r, g, b, _] = Product::Velocity.color(knots).map(|c| c as f32 / 255.0);
-            for (width, color) in [(13.0, halo), (10.5, color), (6.5, halo), (4.5, [r, g, b])] {
-                pen.dot(pass, peak, anchor, width, opaque(color));
-            }
-        }
-    }
-}
-
 /// A buffer holding `bytes`; an empty one still gets some room, since the GPU needs it.
 fn buffer(device: &Device, bytes: &[u8], usage: BufferUsages) -> Buffer {
     let contents = if bytes.is_empty() { &[0; SEGMENT as usize] } else { bytes };
     device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor { label: None, contents, usage })
 }
 
+/// A line from one point to another, as the line pipeline takes it.
+fn join([ax, ay]: [f32; 2], [bx, by]: [f32; 2]) -> [f32; 4] {
+    [ax, ay, bx, by]
+}
+
+/// A colour of 0..=255 as the shaders take it.
+fn unit<const N: usize>(color: [u8; N]) -> [f32; N] {
+    color.map(|c| c as f32 / 255.0)
+}
+
+/// How far something has come in between two zooms.
+fn fade(zoom: f64, from: f64, to: f64) -> f32 {
+    ((zoom - from) / (to - from)).clamp(0.0, 1.0) as f32
+}
+
 /// What the map shows this frame.
 struct Scene<'a> {
     camera: Camera,
-    site: &'static crate::geo::Site,
-    hovered_site: Option<&'static crate::geo::Site>,
+    site: &'static Site,
+    hovered_site: Option<&'static Site>,
     selected: Option<&'a str>,
     /// Which of the other warnings are on the map, by their place among those drawn, and the one whose details are open.
     others: &'a [bool],
@@ -836,6 +628,97 @@ struct Scene<'a> {
     /// Pixels per point.
     density: f32,
     place: ground::Place,
+    /// What every drawing is told of where the map is.
+    base: View,
+}
+
+impl<'a> Scene<'a> {
+    /// `grid` is the national picture on show, and `others` says which of the other warnings are on the map.
+    fn new(state: &'a State, side: Side, site: &EffectSite<'_>, grid: Option<&'a Arc<Grid>>, others: &'a [bool]) -> Self {
+        let [left, right] = state.products();
+        let product = side.pick(left, right);
+        let national_opacity = state.national_opacity();
+        let place = place(state.camera, site);
+        Self {
+            camera: state.camera,
+            site: state.site,
+            hovered_site: state.hovered_site,
+            selected: state.selected.as_deref(),
+            others,
+            other: state.chosen_other().map(|w| w.kind),
+            fires: state.fires.marked(state.camera).len(),
+            fire: state.fires.selected.as_deref(),
+            hurricane: state.hurricanes.selected.as_deref(),
+            clouds: state.shown_clouds(),
+            cloud_opacity: state.layers.cloud_opacity(),
+            sweep: shown_sweep(state, side),
+            grid,
+            grid_opacity: national_opacity,
+            rain: state.rainfall.total().map(|total| &total.grid),
+            forecast: state.forecast_picture(side),
+            ahead: state.forecast.on,
+            sun: state.sun(),
+            national: state.national,
+            radar: state.layers.radar,
+            product,
+            unfold: state.unfold,
+            motion: state.motion_removed(product),
+            here: state.location.at,
+            opacity: state.radar_opacity() * (1.0 - national_opacity),
+            smooth: state.smooth,
+            theme: state.theme,
+            density: site.scale,
+            base: base(&place),
+            place,
+        }
+    }
+
+    /// How far apart the stripes are where there's no data, and how far along them the slot's centre is, both in pixels. They
+    /// stay with the ground as the map moves.
+    fn stripes(&self) -> [f32; 2] {
+        const APART: f64 = 9.0;
+        let (apart, center) = (APART * self.density as f64, self.camera.center);
+        [apart as f32, ((center.x + center.y) * self.base.scale as f64).rem_euclid(apart) as f32]
+    }
+}
+
+fn place(camera: Camera, site: &EffectSite<'_>) -> ground::Place {
+    let [x, y, w, h] = site.instance.rect;
+    ground::Place {
+        camera,
+        slot: [x - site.origin[0], y - site.origin[1], w, h],
+        target_size: site.size.map(|s| s as f32),
+        encoded: site.srgb_blend as u32 as f32,
+        density: site.scale,
+        scissor: site.scissor,
+    }
+}
+
+fn base(place: &ground::Place) -> View {
+    // The centre in two parts, since close up a pixel is less than one can tell apart.
+    let at = place.camera.center;
+    let center = at.local();
+    let rest = [at.x - ORIGIN.x - center[0] as f64, at.y - ORIGIN.y - center[1] as f64].map(|v| v as f32);
+    View {
+        center,
+        e: [rest[0], rest[1], 0.0, 0.0],
+        scale: (place.camera.scale() * place.density as f64) as f32,
+        encoded: place.encoded,
+        slot: place.slot,
+        target_size: place.target_size,
+        ..View::default()
+    }
+}
+
+/// The sweep in a half of the map, unless something hides the radar.
+fn shown_sweep(state: &State, side: Side) -> Option<&Arc<Sweep>> {
+    state.sweep_in(side).filter(|_| !state.is_radar_hidden())
+}
+
+/// The national picture on show, in the detail its scale needs.
+fn shown_grid(state: &State) -> Option<Arc<Grid>> {
+    let mosaic = state.mosaic().filter(|_| state.national_opacity() > 0.0 && !state.is_radar_hidden())?;
+    Some(detail(mosaic, (state.camera.scale() * DENSITY) as f32).clone())
 }
 
 #[derive(Default)]
@@ -843,33 +726,22 @@ pub struct Map {
     engine: Option<(DeviceKey, Engine)>,
 }
 
-impl Compositor<State> for Map {
-    fn render(&mut self, f: &mut Frame<'_, State>) {
+impl Map {
+    /// The engine for this graphics card, made again if it's another one.
+    fn engine_for(&mut self, f: &Frame<'_, State>) -> &mut Engine {
         let key = f.device_key();
-        if self.engine.as_ref().is_none_or(|(k, _)| *k != key) {
+        if self.engine.as_ref().is_none_or(|(made_for, _)| *made_for != key) {
             self.engine = Some((key, Engine::new(f.device)));
         }
-        let (_, engine) = self.engine.as_mut().expect("made above");
-        let state = &f.rt.state;
-        let fade = state.national_opacity();
-        let hidden = state.radar_hidden();
-        let rain = state.rainfall.total().map(|t| &t.grid);
-        let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| detail(m, (state.camera.scale() * DENSITY) as f32).clone());
-        engine.clouds.prepare(f.device, f.queue, state.shown_clouds(), state.theme);
-        engine.forecasts.prepare(f.device, f.queue, Side::BOTH.map(|side| state.forecast_picture(side)));
-        engine.prepare(f.device, f.queue, Side::BOTH.map(|side| state.sweep_in(side).filter(|_| !hidden)), grid.as_ref(), rain, &state.warnings.list);
-        engine.ruler = state.measured().map(|(from, to)| Ruler::new(f.device, from, to, state.camera.scale()));
-        engine.tracks = cells::Tracks::new(f.device, state.shown_cells(), state.cells.selected.as_deref(), state.camera.scale());
-        engine.fires = fires::Fires::prepare(engine.fires.take(), f.device, state.layers.fires.then_some(&state.fires));
-        let hurricanes = (!state.shown_hurricanes().is_empty()).then_some(&state.hurricanes.list);
-        if !hurricanes.is_some_and(|list| engine.hurricanes.as_ref().is_some_and(|h| h.is_of(list))) {
-            engine.hurricanes = hurricanes.map(|list| hurricanes::Hurricanes::new(f.device, list));
-        }
-        engine.others = others::Others::prepare(engine.others.take(), f.device, &state.warnings.drawn, state.chosen_other().map(|w| &w.area));
-        // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
-        engine.path = state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
-        engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
-        engine.ground.load(f.device, f.queue, &state.tiles, state.detailed_ground());
+        &mut self.engine.as_mut().expect("made above").1
+    }
+}
+
+impl Compositor<State> for Map {
+    fn render(&mut self, f: &mut Frame<'_, State>) {
+        let engine = self.engine_for(f);
+        let grid = shown_grid(&f.rt.state);
+        engine.prepare(f.device, f.queue, &f.rt.state, grid.as_ref());
         f.prepare_ui();
         let slot = f.effect_slot(MAP).map(|slot| ([slot.rect[2], slot.rect[3]].map(|v| v.round() as u32), slot.scale));
         if let Some((size, density)) = slot {
@@ -884,60 +756,8 @@ impl Compositor<State> for Map {
                 MAP_RIGHT => Side::Right,
                 _ => return,
             };
-            let [left, right] = state.products();
-            let product = side.pick(left, right);
-            engine.pipelines(device, site.format);
-            engine.clouds.pipeline(device, site.format, state.shown_clouds());
-            engine.forecasts.pipeline(device, site.format);
-            engine.ground.ready(device, site.format);
-            let [x, y, w, h] = site.instance.rect;
-            let slot = [x - site.origin[0], y - site.origin[1], w, h];
-            let encoded = site.srgb_blend as u32 as f32;
-            let target_size = site.size.map(|s| s as f32);
-            let scene = Scene {
-                camera: state.camera,
-                site: state.site,
-                hovered_site: state.hovered_site,
-                selected: state.selected.as_deref(),
-                others: &others,
-                other: state.chosen_other().map(|w| w.kind),
-                fires: state.fires.marked(state.camera).len(),
-                fire: state.fires.selected.as_deref(),
-                hurricane: state.hurricanes.selected.as_deref(),
-                clouds: state.shown_clouds(),
-                cloud_opacity: state.layers.cloud_opacity(),
-                sweep: state.sweep_in(side).filter(|_| !hidden),
-                grid: grid.as_ref(),
-                grid_opacity: fade,
-                rain: state.rainfall.total().map(|t| &t.grid),
-                forecast: state.forecast_picture(side),
-                ahead: state.forecast.on,
-                sun: state.sun(),
-                national: state.national,
-                radar: state.layers.radar,
-                product,
-                unfold: state.unfold,
-                motion: state.motion_removed(product),
-                here: state.location.at,
-                opacity: state.radar_opacity() * (1.0 - fade),
-                smooth: state.smooth,
-                theme: state.theme,
-                density: site.scale,
-                place: ground::Place { camera: state.camera, slot, target_size, encoded, density: site.scale, scissor: site.scissor },
-            };
-            // The centre in two parts, since close up a pixel is less than one can tell apart.
-            let center = state.camera.center.local();
-            let rest = [state.camera.center.x - ORIGIN.x - center[0] as f64, state.camera.center.y - ORIGIN.y - center[1] as f64].map(|v| v as f32);
-            let base = View {
-                center,
-                e: [rest[0], rest[1], 0.0, 0.0],
-                scale: (state.camera.scale() * site.scale as f64) as f32,
-                encoded,
-                slot,
-                target_size,
-                ..View::default()
-            };
-            engine.draw(pass, site.format, &scene, base);
+            engine.ready(device, site.format, state.shown_clouds());
+            engine.draw(pass, site.format, &Scene::new(state, side, site, grid.as_ref(), &others));
         });
         engine.views.send(queue);
     }

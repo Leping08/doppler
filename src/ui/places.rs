@@ -1,5 +1,7 @@
 //! The user's saved places: their pins on the map, and the panel that keeps them.
 
+use rune::{Key, TextEdit};
+
 use super::*;
 use crate::notify::{self, Remedy};
 use crate::panel;
@@ -21,33 +23,37 @@ struct Pin<'a> {
 
 /// Every pin in view, each named only where its name clears the other pins and the top bar.
 fn layout(s: &State) -> Vec<Pin<'_>> {
+    let mut pins = pins_in_view(s);
+    let edge = panels_from(s).unwrap_or(f32::MAX);
+    for i in 0..pins.len() {
+        let Pin { name, body: [left, top, right, _], .. } = pins[i];
+        if name.is_empty() {
+            continue;
+        }
+        let w = 8.0 + width(name);
+        let others: Vec<_> = pins.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, p)| [Some(p.body), p.label]).flatten().chain(covered(s)).collect();
+        let is_clear = |label: &[f32; 4]| is_free(*label, &others);
+        let [after, before] = [right, left - w].map(|x| [x, top, x + w, top + 19.0]);
+        // A name goes before its pin when after it there's another pin, a panel or the edge of the map.
+        let whole = [after, before].into_iter().find(|label| is_clear(label) && label[0] >= 0.0 && label[2] <= s.size[0].min(edge));
+        pins[i].label = whole.or(Some(after).filter(is_clear));
+    }
+    pins
+}
+
+/// The saved places' pins and that of the one being named, without their names.
+fn pins_in_view(s: &State) -> Vec<Pin<'_>> {
     let new = match &s.editing {
         Some(Editing::Naming { at, .. }) => Some((None, "", *at)),
         _ => None,
     };
-    let saved = s.places.iter().enumerate().map(|(i, p)| (Some(i), p.name.as_str(), p.at()));
-    let mut pins: Vec<Pin> = saved
-        .chain(new)
-        .filter_map(|(index, name, at)| {
-            let [x, y] = s.camera.project(at, s.size);
-            let body = [x - PIN_W / 2.0, y - PIN_H, x + PIN_W / 2.0, y + 2.0];
-            overlap(body, [0.0, 0.0, s.size[0], s.size[1]]).then_some(Pin { index, name, body, label: None })
-        })
-        .collect();
-    let edge = panels_from(s).unwrap_or(f32::MAX);
-    for i in 0..pins.len() {
-        let Pin { name, body: [left, top, right, _], .. } = pins[i];
-        let w = 8.0 + width(name);
-        let others: Vec<_> = pins.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, p)| [Some(p.body), p.label]).flatten().chain(covered(s)).collect();
-        let is_clear = |label: &[f32; 4]| !others.iter().any(|t| overlap(*label, *t));
-        let [after, before] = [right, left - w].map(|x| [x, top, x + w, top + 19.0]);
-        // A name goes before its pin when after it there's another pin, a panel or the edge of the map.
-        let whole = [after, before].into_iter().find(|label| is_clear(label) && label[0] >= 0.0 && label[2] <= s.size[0].min(edge));
-        if !name.is_empty() {
-            pins[i].label = whole.or(Some(after).filter(is_clear));
-        }
-    }
-    pins
+    let saved = s.places.iter().enumerate().map(|(i, place)| (Some(i), place.name.as_str(), place.at()));
+    let pin = |(index, name, at)| {
+        let [x, y] = s.camera.project(at, s.size);
+        let body = [x - PIN_W / 2.0, y - PIN_H, x + PIN_W / 2.0, y + 2.0];
+        overlap(body, [0.0, 0.0, s.size[0], s.size[1]]).then_some(Pin { index, name, body, label: None })
+    };
+    saved.chain(new).filter_map(pin).collect()
 }
 
 /// Roughly how wide a name is drawn. Characters of East Asian scripts, and emoji, take a full square.
@@ -66,33 +72,40 @@ pub fn place_at(s: &State, [x, y]: [f32; 2]) -> Option<usize> {
 /// Draws the pins, and marks where they are as `taken`.
 pub fn pins(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let t = s.theme;
-    let mut layer = el().key("pins").absolute(0.0, 0.0).w_full().h_full().inert();
-    let pins = layout(s);
-    for (i, pin) in pins.iter().enumerate() {
+    let mut layer = over_map("pins");
+    for (i, pin) in layout(s).iter().enumerate() {
         let color = pin.index.map_or(t.accent(), |i| color(t, &s.status(&s.places[i])));
         let [left, top, ..] = pin.body;
-        // The tip is where the place is.
-        let shape = "M9 22.4C9 22.4 16 15 16 9A7 7 0 1 0 2 9C2 15 9 22.4 9 22.4Z";
-        let icon = Shape::new()
-            .stroke_svg(shape, 3.0, LineCap::Round, t.surface())
-            .fill_svg(shape, color)
-            .fill_svg("M9 6.4A2.6 2.6 0 1 1 9 11.6A2.6 2.6 0 1 1 9 6.4Z", t.surface());
-        let still = |e: El| e.frame_motion(Anim::INSTANT).transition(Transition::none());
-        layer = layer.child(still(canvas(icon).size(PIN_W, PIN_H).key(format!("pin-{i}")).absolute(left.round(), top.round())));
+        layer = layer.child(pinned(icon(t, color).key(format!("pin-{i}")).absolute(left.round(), top.round())));
         taken.push(pin.body);
         if let Some(label) = pin.label {
-            let name = text(pin.name.to_owned()).key(format!("pin-name-{i}")).font(NAME).color(t.ink()).text_stroke(2.0, t.name_halo());
-            // How wide it is was only a guess, so it keeps to the side its pin is on.
-            let is_before = label[2] <= pin.body[0];
-            let place = row().key(format!("pin-name-place-{i}")).w(label[2] - label[0] - 6.0);
-            let place = if is_before { place.justify_end() } else { place };
-            layer = layer.child(still(place.child(name).absolute((label[0] + 3.0).round(), (label[1] + 1.0).round())));
+            layer = layer.child(pinned(pin_name(t, i, pin, label)));
             taken.push(label);
         }
     }
     layer
 }
 
+/// A pin, whose tip is where the place is.
+fn icon(t: Theme, color: Color) -> El {
+    let shape = "M9 22.4C9 22.4 16 15 16 9A7 7 0 1 0 2 9C2 15 9 22.4 9 22.4Z";
+    let icon = Shape::new()
+        .stroke_svg(shape, 3.0, LineCap::Round, t.surface())
+        .fill_svg(shape, color)
+        .fill_svg("M9 6.4A2.6 2.6 0 1 1 9 11.6A2.6 2.6 0 1 1 9 6.4Z", t.surface());
+    canvas(icon).size(PIN_W, PIN_H)
+}
+
+fn pin_name(t: Theme, i: usize, pin: &Pin, [left, top, right, _]: [f32; 4]) -> El {
+    let name = text(pin.name.to_owned()).key(format!("pin-name-{i}")).font(NAME).color(t.ink()).text_stroke(2.0, t.name_halo());
+    // How wide it is was only a guess, so it keeps to the side its pin is on.
+    let is_before = right <= pin.body[0];
+    let place = row().key(format!("pin-name-place-{i}")).w(right - left - 6.0);
+    let place = if is_before { place.justify_end() } else { place };
+    place.child(name).absolute((left + 3.0).round(), (top + 1.0).round())
+}
+
+/// How a place stands, the same wherever it's named.
 pub fn color(t: Theme, status: &Status) -> Color {
     match status {
         Status::Unknown | Status::Outside => t.soft(),
@@ -102,7 +115,7 @@ pub fn color(t: Theme, status: &Status) -> Color {
     }
 }
 
-/// The panel that keeps them, which *Go to* leads on to.
+/// The saved places, and whether alerts would come, which *Go to* leads on to.
 pub fn panel(s: &State) -> El {
     let t = s.theme;
     let mut list = col().key("places-list").w_full().gap(1.0);
@@ -132,7 +145,10 @@ pub fn notes(s: &State) -> Vec<(&'static str, Color)> {
     let t = s.theme;
     let mut notes = Vec::new();
     if s.places_unreadable {
-        notes.push(("Your saved places couldn\u{2019}t be read, so none are being watched. Adding one starts a new list and keeps the old file beside it.", t.amber()));
+        notes.push((
+            "Your saved places couldn\u{2019}t be read, so none are being watched. Adding one starts a new list and keeps the old file beside it.",
+            t.amber(),
+        ));
     } else if s.places.is_empty() {
         notes.push(("Save a place, such as home or a school, to be told when a warning covers it.", t.soft()));
     }
@@ -144,19 +160,25 @@ pub fn notes(s: &State) -> Vec<(&'static str, Color)> {
     notes
 }
 
-fn place_row(s: &State, index: usize, place: &Place) -> El {
-    let t = s.theme;
-    let (status, now) = (s.status(place), jiff::Zoned::now());
-    let (words, key) = match &status {
-        Status::Unknown if s.warnings.link() == Link::Connecting => ("Checking for warnings".to_owned(), None),
-        Status::Unknown => ("Unknown".to_owned(), None),
-        Status::Outside => ("Not covered by the Weather Service".to_owned(), None),
-        Status::Incomplete => ("Some warnings are missing".to_owned(), None),
-        Status::Unchecked => ("Can\u{2019}t check every warning yet".to_owned(), None),
-        Status::Clear => ("No warnings".to_owned(), None),
-        Status::Warned(w, 0) => (format!("{} \u{b7} {}", w.title(), panel::remaining(w, &now)), Some(w.key.clone())),
-        Status::Warned(w, more) => (format!("{} and {more} more \u{b7} {}", w.title(), panel::remaining(w, &now)), Some(w.key.clone())),
+/// What there is to say of a place, and the warning it's about.
+fn status_words(s: &State, status: &Status) -> (String, Option<String>) {
+    let left = |w: &Warning| panel::remaining(w, &jiff::Zoned::now());
+    let words = match status {
+        Status::Unknown if s.warnings.link() == Link::Connecting => "Checking for warnings",
+        Status::Unknown => "Unknown",
+        Status::Outside => "Not covered by the Weather Service",
+        Status::Incomplete => "Some warnings are missing",
+        Status::Unchecked => "Can\u{2019}t check every warning yet",
+        Status::Clear => "No warnings",
+        Status::Warned(w, 0) => return (format!("{} \u{b7} {}", w.title(), left(w)), Some(w.key.clone())),
+        Status::Warned(w, more) => return (format!("{} and {more} more \u{b7} {}", w.title(), left(w)), Some(w.key.clone())),
     };
+    (words.to_owned(), None)
+}
+
+fn place_row(s: &State, index: usize, place: &Place) -> El {
+    let (t, status) = (s.theme, s.status(place));
+    let (words, key) = status_words(s, &status);
     let spoken = format!("{}, {words}. Go there", place.name);
     let mut note = row().child(text(words).font(SMALL).color(if key.is_some() { t.ink() } else { t.soft() }).truncate());
     if let Some(key) = key {
@@ -164,19 +186,7 @@ fn place_row(s: &State, index: usize, place: &Place) -> El {
     }
     let names = col().grow(1.0).shrink().min_w(0.0).gap(2.0).child(text(place.name.clone()).font(STRONG).color(t.ink()).w_full().truncate()).child(note);
     let tool = |key: &'static str, name: &'static str, path: &str, press: fn(&mut State, usize)| {
-        row()
-            .key(key)
-            .role("button")
-            .label(format!("{name} {}", place.name))
-            .help(name)
-            .size(24.0, 24.0)
-            .items_center()
-            .justify_center()
-            .radius(7.0)
-            .hover(t.tint(0.08))
-            .focusable(true)
-            .on_press(move |s: &mut State| press(s, index))
-            .child(canvas(Shape::new().stroke_svg(path, 1.2, LineCap::Round, t.soft())).size(12.0, 12.0))
+        icon_button(t, key, name, path).label(format!("{name} {}", place.name)).on_press(move |s: &mut State| press(s, index))
     };
     row()
         .key(format!("saved-{index}"))
@@ -198,10 +208,24 @@ fn place_row(s: &State, index: usize, place: &Place) -> El {
         .child(tool("remove", "Remove", "M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5", State::remove_place))
 }
 
-pub fn name_field(s: &State, done: &'static str) -> El {
-    let t = s.theme;
-    let Some(name) = s.editing.as_ref().and_then(Editing::name) else { return el() };
-    let field = text_input(name, BODY)
+/// A small button with only a picture on it. The caller says what it's called aloud and what a press does.
+fn icon_button(t: Theme, key: &'static str, help: &'static str, path: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .help(help)
+        .size(24.0, 24.0)
+        .items_center()
+        .justify_center()
+        .radius(7.0)
+        .hover(t.tint(0.08))
+        .focusable(true)
+        .child(canvas(Shape::new().stroke_svg(path, 1.2, LineCap::Round, t.soft())).size(12.0, 12.0))
+}
+
+/// Where a place's name is typed. The caller says how large it is.
+pub fn name_input(t: Theme, name: &TextEdit, font: TextStyle) -> El {
+    text_input(name, font)
         .key("place-name")
         .label("Name")
         .placeholder("Name, such as Home", t.soft())
@@ -211,19 +235,21 @@ pub fn name_field(s: &State, done: &'static str) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .px(9.0)
-        .py(6.0)
-        .radius(7.0)
-        .fill(t.tint(0.06))
         .on_edit_opt(|s: &mut State| s.editing.as_mut().and_then(Editing::name_mut))
         .on_submit(|s: &mut State, _: &mut Tx| s.finish_editing())
-        .on_input_key(|s: &mut State, e, _: &mut Tx| {
-            let escape = e.key == rune::Key::Escape;
-            if escape {
-                s.editing = None;
-            }
-            escape
-        });
+}
+
+/// The name of the place being added or renamed, and the button that's `done` with it.
+fn name_field(s: &State, done: &'static str) -> El {
+    let t = s.theme;
+    let Some(name) = s.editing.as_ref().and_then(Editing::name) else { return el() };
+    let field = name_input(t, name, BODY).px(9.0).py(6.0).radius(7.0).fill(t.tint(0.06)).on_input_key(|s: &mut State, e, _: &mut Tx| {
+        let escape = e.key == Key::Escape;
+        if escape {
+            s.editing = None;
+        }
+        escape
+    });
     let blank = tidy(&name.text).is_none();
     let save = action(t, "save-place", done, State::finish_editing).disabled(blank).opacity(if blank { 0.5 } else { 1.0 });
     row().key("naming").w_full().px(4.0).py(5.0).gap(6.0).items_center().child(field).child(save)
@@ -262,7 +288,10 @@ fn alert_note(s: &State) -> El {
             note = note.child(row().child(action(t, "fix-alerts", name, move |s| s.fix_alerts(remedy))));
         }
     }
-    let needs = format!("Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. {}", platform::TO_HEAR);
+    let needs = format!(
+        "Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. {}",
+        platform::TO_HEAR
+    );
     note.child(text(needs).font(SMALL).color(t.soft()).wrap().w_full())
 }
 
@@ -289,7 +318,12 @@ pub fn scene(s: &mut State) {
         parts: Vec::new(),
     };
     let places = [("Home", 48_000.0, 275.0), ("Lake house", 120_000.0, 140.0), ("Grandma and Grandpa\u{2019}s house", 95_000.0, 35.0)];
-    s.places = places.map(|(name, metres, bearing)| Place { zones: ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned).to_vec(), ..Place::new(name, at(metres, bearing)) }).to_vec();
+    s.places = places
+        .map(|(name, metres, bearing)| Place {
+            zones: ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned).to_vec(),
+            ..Place::new(name, at(metres, bearing))
+        })
+        .to_vec();
     s.location.at = Some(at(60_000.0, 200.0));
     s.warnings.stage(vec![warning]);
     s.staged = true;

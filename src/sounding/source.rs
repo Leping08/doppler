@@ -18,33 +18,33 @@ pub enum Maker {
 impl Maker {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Rap => "RAP",
-            Self::Gfs => "GFS",
+            Maker::Rap => "RAP",
+            Maker::Gfs => "GFS",
         }
     }
 
     /// Across one of its cells, as NOAA gives it.
     pub fn cell_km(self) -> f64 {
         match self {
-            Self::Rap => 13.0,
-            Self::Gfs => 25.0,
+            Maker::Rap => 13.0,
+            Maker::Gfs => 25.0,
         }
     }
 
     /// Hours between its runs.
     fn every(self) -> i64 {
         match self {
-            Self::Rap => 1,
-            Self::Gfs => 6,
+            Maker::Rap => 1,
+            Maker::Gfs => 6,
         }
     }
 
     /// How many hours ahead a run goes.
     fn reach(self, run: Run) -> i64 {
         match self {
-            Self::Rap if matches!(run.hour(), 3 | 9 | 15 | 21) => 51,
-            Self::Rap => 21,
-            Self::Gfs => 384,
+            Maker::Rap if matches!(run.hour(), 3 | 9 | 15 | 21) => 51,
+            Maker::Rap => 21,
+            Maker::Gfs => 384,
         }
     }
 
@@ -52,7 +52,7 @@ impl Maker {
     fn hour(self, run: Run, after_ms: i64) -> Option<i64> {
         let nearest = |hours: i64| (after_ms + hours * HOUR_MS / 2).div_euclid(hours * HOUR_MS) * hours;
         let hour = match self {
-            Self::Gfs if nearest(1) > 120 => nearest(3),
+            Maker::Gfs if nearest(1) > 120 => nearest(3),
             _ => nearest(1),
         };
         (0..=self.reach(run)).contains(&hour).then_some(hour)
@@ -62,16 +62,29 @@ impl Maker {
     /// three and a half hours, both a little at a time.
     fn ready_minutes(self, hour: i64) -> i64 {
         match self {
-            Self::Rap => 47 + hour / 2,
-            Self::Gfs => 215 + hour * 3 / 10,
+            Maker::Rap => 47 + hour / 2,
+            Maker::Gfs => 215 + hour * 3 / 10,
         }
+    }
+
+    /// Its runs of the last 60 hours, in the order to try them: the same as the map's if it has that one, then the newest first.
+    fn runs(self, map: Option<Run>, same: Option<Run>, now_ms: i64) -> Vec<Run> {
+        let step = self.every() * HOUR_MS;
+        let newest = now_ms.div_euclid(step) * step;
+        let others = (0..(60 / self.every())).map(|n| Run::new(newest - n * step)).filter(|other| Some(*other) != same);
+        let mut runs: Vec<Run> = same.into_iter().chain(others).collect();
+        if same.is_none() {
+            // The last one before the map's is the nearest to it, however old that is.
+            runs.sort_by_key(|other| map.is_some_and(|map| other.ms > map.ms));
+        }
+        runs
     }
 
     /// It has values for a place. Asked for one it doesn't, NOMADS sends the whole of its grid.
     fn covers(self, at: Point) -> bool {
         match self {
-            Self::Rap => Grid::lambert(451, 337, [16.281, 233.862], [13_545.0; 2], 265.0, [25.0; 2], 6_371_229.0).is_ok_and(|grid| grid.cell(at).is_some()),
-            Self::Gfs => true,
+            Maker::Rap => Grid::lambert(451, 337, [16.281, 233.862], [13_545.0; 2], 265.0, [25.0; 2], 6_371_229.0).is_ok_and(|grid| grid.cell(at).is_some()),
+            Maker::Gfs => true,
         }
     }
 }
@@ -84,7 +97,7 @@ const MARGIN: f64 = 0.25;
 
 /// One hour of a run over one patch: what NOAA is asked for, and what's kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Ask {
+pub struct Want {
     pub maker: Maker,
     pub run: Run,
     pub hour: u16,
@@ -92,7 +105,7 @@ pub struct Ask {
     pub corner: [i32; 2],
 }
 
-impl Ask {
+impl Want {
     pub fn valid_ms(&self) -> i64 {
         self.run.at(Lead::hours(self.hour))
     }
@@ -154,7 +167,7 @@ pub enum Older {
 /// One place a sounding could come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Choice {
-    pub ask: Ask,
+    pub want: Want,
     pub other: Other,
     pub older: Older,
 }
@@ -173,17 +186,10 @@ pub fn choices(map: &str, run: Option<Run>, ms: i64, at: Point, now_ms: i64) -> 
         if maker == Maker::Rap && !(wants_rap && covered) {
             continue;
         }
-        let step = maker.every() * HOUR_MS;
         // Finer files beside a run are still the same run.
-        let same = run.map(|run| Run::new(run.ms)).filter(|run| run.ms % step == 0);
-        let newest = now_ms.div_euclid(step) * step;
-        let runs = same.into_iter().chain((0..(60 / maker.every())).map(|n| Run::new(newest - n * step)).filter(|other| Some(*other) != same));
-        let mut runs: Vec<Run> = runs.collect();
-        if same.is_none() {
-            // The last one before the map's is the nearest to it, however old that is.
-            runs.sort_by_key(|other| run.is_some_and(|run| other.ms > run.ms));
-        }
-        let reaching: Vec<(Run, i64)> = runs.into_iter().filter_map(|run| Some((run, maker.hour(run, ms - run.ms)?))).collect();
+        let same = run.map(|run| Run::new(run.ms)).filter(|run| run.ms % (maker.every() * HOUR_MS) == 0);
+        let runs = maker.runs(run, same, now_ms).into_iter();
+        let reaching: Vec<(Run, i64)> = runs.filter_map(|run| Some((run, maker.hour(run, ms - run.ms)?))).collect();
         rap_reaches |= maker == Maker::Rap && !reaching.is_empty();
         let older = match reaching.first() {
             // The map's started at an hour that this one never does.
@@ -200,7 +206,11 @@ pub fn choices(map: &str, run: Option<Run>, ms: i64, at: Point, now_ms: i64) -> 
             _ => Other::NoRap,
         };
         let out = reaching.into_iter().filter(|(run, hour)| run.ms + maker.ready_minutes(*hour) * 60_000 <= now_ms).take(TRIES);
-        choices.extend(out.map(|(run, hour)| Choice { ask: Ask { maker, run, hour: hour as u16, corner }, other, older: if Some(run) == same { Older::No } else { older } }));
+        choices.extend(out.map(|(run, hour)| Choice {
+            want: Want { maker, run, hour: hour as u16, corner },
+            other,
+            older: if Some(run) == same { Older::No } else { older },
+        }));
     }
     choices
 }
@@ -218,7 +228,7 @@ mod tests {
     }
 
     fn told(choice: &Choice) -> (Maker, i64, u16, Other, Older) {
-        (choice.ask.maker, (choice.ask.run.ms - SIX) / HOUR_MS, choice.ask.hour, choice.other, choice.older)
+        (choice.want.maker, (choice.want.run.ms - SIX) / HOUR_MS, choice.want.hour, choice.other, choice.older)
     }
 
     fn first(map: &str, run: i64, valid: i64, at: Point, now_ms: i64) -> (Maker, i64, u16, Other, Older) {
@@ -269,13 +279,13 @@ mod tests {
 
     #[test]
     fn noaa_is_asked_for_a_patch_and_never_told_the_spot() {
-        let ask = |lat, lon| choices("hrrr", Some(Run::new(SIX)), SIX + 6 * HOUR_MS, Point::from_lat_lon(lat, lon), SIX + 2 * HOUR_MS)[0].ask;
-        let url = ask(35.18, -97.44).url();
+        let want = |lat, lon| choices("hrrr", Some(Run::new(SIX)), SIX + 6 * HOUR_MS, Point::from_lat_lon(lat, lon), SIX + 2 * HOUR_MS)[0].want;
+        let url = want(35.18, -97.44).url();
         assert!(url.contains("dir=%2Frap.20261227&file=rap.t06z.awp130pgrbf06.grib2"), "{url}");
         assert!(url.ends_with("&leftlon=-98.25&rightlon=-95.75&toplat=36.25&bottomlat=33.75"), "{url}");
-        assert_eq!(ask(35.18, -97.44), ask(34.01, -96.02), "a click close by needs nothing more");
-        assert_ne!(ask(35.18, -97.44), ask(33.99, -96.02));
-        let gfs = |lat, lon| choices("gfs", Some(Run::new(SIX)), SIX + 6 * HOUR_MS, Point::from_lat_lon(lat, lon), SIX + 6 * HOUR_MS)[0].ask.url();
+        assert_eq!(want(35.18, -97.44), want(34.01, -96.02), "a click close by needs nothing more");
+        assert_ne!(want(35.18, -97.44), want(33.99, -96.02));
+        let gfs = |lat, lon| choices("gfs", Some(Run::new(SIX)), SIX + 6 * HOUR_MS, Point::from_lat_lon(lat, lon), SIX + 6 * HOUR_MS)[0].want.url();
         let url = gfs(-26.2, 28.1);
         assert!(url.contains("dir=%2Fgfs.20261227%2F06%2Fatmos&file=gfs.t06z.pgrb2.0p25.f006"), "{url}");
         assert!(url.ends_with("&leftlon=27.75&rightlon=30.25&toplat=-25.75&bottomlat=-28.25"), "{url}");

@@ -3,7 +3,7 @@
 use super::*;
 use crate::panel;
 
-/// `None` when there's nothing to say, unless it's wanted to put the list away.
+/// The button for the list, which counts what's in it. `None` when there's nothing to say, unless it's wanted to put the list away.
 pub fn button(s: &State) -> Option<El> {
     let (t, listed) = (s.theme, s.listed());
     let (counts, words) = panel::button(&listed, s.forecast.on).or_else(|| s.list_open.then(|| (Vec::new(), "Warnings".to_owned())))?;
@@ -34,69 +34,81 @@ pub fn mark(t: Theme, kind: Option<Kind>) -> El {
     if kind.is_some_and(Kind::is_watch) { el().size(8.0, 8.0).radius(4.0).border(2.0, color) } else { dot(7.0, color) }
 }
 
+/// The list, at the right: the alerts at the user's places, those that stand out, and then the rest.
 pub fn panel(s: &State) -> El {
-    let (t, listed) = (s.theme, s.listed());
-    let mut list = col().key("list").w_full().gap(1.0);
-    let say = |note: String, color: Color| text(note).font(BODY).color(color).wrap().w_full().padding(11.0);
-    if let Some((note, doubtful)) = panel::trust_note(&listed, &jiff::Zoned::now()) {
-        list = list.child(say(note, if doubtful { t.amber() } else { t.soft() }));
-    }
-    if s.forecast.on {
-        list = list.child(say("This list is as of now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
-    }
-    let watched = s.watched();
+    let (t, listed, watched) = (s.theme, s.listed(), s.watched());
     let parts = panel::sections(listed.alerts.iter().copied(), &watched);
-    let is_open = |w: &Warning| Some(&w.key) == s.selected.as_ref();
+    let trust = panel::trust_note(&listed, &jiff::Zoned::now()).map(|(words, doubtful)| note(words, if doubtful { t.amber() } else { t.soft() }));
+    let ahead = s.forecast.on.then(|| note("This list is as of now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
+    let left_out = panel::left_out_note(&listed, !watched.is_empty()).map(|words| note(words, t.soft()));
     let personal = !parts.yours.is_empty() || listed.unchecked.is_some();
-    if personal {
-        list = list.child(heading(t, "Your places"));
-    }
-    for yours in &parts.yours {
-        list = list.child(warning_row(s, yours.warning, Some(yours), is_open(yours.warning)));
-    }
-    if let Some(note) = &listed.unchecked {
-        list = list.child(say(note.clone(), t.amber()));
-    }
-    if personal && !parts.urgent.is_empty() {
-        list = list.child(heading(t, "Elsewhere"));
-    }
-    for warning in &parts.urgent {
-        list = list.child(warning_row(s, warning, None, is_open(warning)));
-    }
-    if !parts.watches.is_empty() {
-        let open = s.elsewhere_open || parts.watches.iter().any(|w| is_open(w));
-        let name = panel::watches_heading(&parts.watches, &watched);
-        list = list.child(fold(t, "watches", None, name, open).on_press(move |s: &mut State| s.show_elsewhere(!open)));
-        for warning in parts.watches.iter().filter(|_| open) {
-            list = list.child(warning_row(s, warning, None, is_open(warning)));
-        }
-    }
-    for (name, groups) in [("On land", &parts.land), ("At sea", &parts.sea)].into_iter().filter(|(_, groups)| !groups.is_empty()) {
-        list = list.child(heading(t, name));
-        for group in groups {
-            let open = !group.is_long() || s.open_groups.iter().any(|e| e == group.event) || group.warnings.iter().any(|w| is_open(w));
-            if group.is_long() {
-                let event = group.event.to_owned();
-                let color = rgb(t.warning(group.warnings[0].kind));
-                list = list.child(fold(t, group.event, Some(color), panel::group_heading(group), open).on_press(move |s: &mut State| s.show_group(&event, !open)));
-            }
-            for warning in group.warnings.iter().filter(|_| open) {
-                list = list.child(warning_row(s, warning, None, is_open(warning)));
-            }
-        }
-    }
-    list = list.children(panel::left_out_note(&listed, !watched.is_empty()).map(|note| say(note, t.soft())));
+    let list = col()
+        .key("list")
+        .w_full()
+        .gap(1.0)
+        .children(trust)
+        .children(ahead)
+        .children(personal.then(|| heading(t, "Your places")))
+        .children(parts.yours.iter().map(|yours| warning_row(s, yours.warning, Some(yours))))
+        .children(listed.unchecked.clone().map(|words| note(words, t.amber())))
+        .children((personal && !parts.urgent.is_empty()).then(|| heading(t, "Elsewhere")))
+        .children(parts.urgent.iter().map(|warning| warning_row(s, warning, None)))
+        .children(watches(s, &parts.watches, &watched))
+        .children(other_warnings(s, "On land", &parts.land))
+        .children(other_warnings(s, "At sea", &parts.sea))
+        .children(left_out);
     let panel = side::panel(s, "warning-panel", "Warnings", None, list, |s| s.list_open = false).max_h(side_h(s));
     el().key("warning-place").absolute(side::left(s) - BESIDE - PANEL_W, side::TOP).frame_motion(Anim::INSTANT).child(panel)
 }
 
+fn note(words: String, color: Color) -> El {
+    text(words).font(BODY).color(color).wrap().w_full().padding(11.0)
+}
+
+fn is_open(s: &State, w: &Warning) -> bool {
+    s.selected.as_ref() == Some(&w.key)
+}
+
+/// The watches away from the user's places, under a line that shows or hides them.
+fn watches(s: &State, watches: &[&Warning], watched: &[Place]) -> Vec<El> {
+    if watches.is_empty() {
+        return Vec::new();
+    }
+    let open = s.elsewhere_open || watches.iter().any(|w| is_open(s, w));
+    let name = panel::watches_heading(watches, watched);
+    let fold = fold(s.theme, "watches", None, name, open).on_press(move |s: &mut State| s.show_elsewhere(!open));
+    let shown = watches.iter().filter(|_| open).map(|warning| warning_row(s, warning, None));
+    std::iter::once(fold).chain(shown).collect()
+}
+
+/// Every group of the other warnings on land or at sea, under its heading.
+fn other_warnings(s: &State, name: &'static str, groups: &[panel::Group]) -> Vec<El> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let groups = groups.iter().flat_map(|group| group_rows(s, group));
+    std::iter::once(heading(s.theme, name)).chain(groups).collect()
+}
+
+/// The warnings of one name, which a long group keeps under a line that shows or hides them.
+fn group_rows(s: &State, group: &panel::Group) -> Vec<El> {
+    let open = !group.is_long() || s.open_groups.iter().any(|event| event == group.event) || group.warnings.iter().any(|w| is_open(s, w));
+    let fold = group.is_long().then(|| {
+        let (event, color) = (group.event.to_owned(), rgb(s.theme.warning(group.warnings[0].kind)));
+        fold(s.theme, group.event, Some(color), panel::group_heading(group), open).on_press(move |s: &mut State| s.show_group(&event, !open))
+    });
+    let shown = group.warnings.iter().filter(|_| open).map(|warning| warning_row(s, warning, None));
+    fold.into_iter().chain(shown).collect()
+}
+
+/// When the storm comes near each of the user's places, in words.
 pub fn arrival_lines(s: &State, w: &Warning) -> Vec<String> {
     let (now, zone) = (jiff::Timestamp::now(), jiff::tz::TimeZone::system());
     s.watched().iter().filter_map(|place| arrival_text(w, place, now, &zone, s.units)).collect()
 }
 
 /// When the storm comes near each of the user's places.
-pub fn arrivals(s: &State, w: &Warning) -> Option<El> {
+fn arrivals(s: &State, w: &Warning) -> Option<El> {
     let lines = arrival_lines(s, w);
     let line = |line: String| text(line).font(STRONG).color(s.theme.ink()).wrap().w_full();
     (!lines.is_empty()).then(|| col().w_full().pt(8.0).gap(4.0).children(lines.into_iter().map(line)))
@@ -122,13 +134,11 @@ fn fold(t: Theme, key: &str, color: Option<Color>, name: String, open: bool) -> 
         .child(if open { chevron_up(t) } else { chevron(t) })
 }
 
-/// `yours` says which of the user's places it covers, and the part of it they're in.
-fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>, open: bool) -> El {
-    let (t, now) = (s.theme, jiff::Zoned::now());
-    let key = w.key.clone();
-    let color = rgb(t.warning(w.kind));
-    let part = yours.map_or(w, |y| y.part);
-    let left = panel::remaining(part, &now);
+/// A warning in the list, in full while it's open. `yours` says which of the user's places it covers, and the part of it they're in.
+fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>) -> El {
+    let (t, open, key) = (s.theme, is_open(s, w), w.key.clone());
+    let part = yours.map_or(w, |yours| yours.part);
+    let left = panel::remaining(part, &jiff::Zoned::now());
     let head = row()
         .w_full()
         .gap(8.0)
@@ -139,42 +149,17 @@ fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>, open: bool)
     if let Some(yours) = yours {
         body = body.child(text(yours.places.clone()).font(NAMES).color(t.ink()).w_full().truncate());
     }
-    let small = |words: String| text(words).font(SMALL).color(t.soft()).w_full();
     if !open || w.parts.is_empty() {
-        let areas = small(part.areas.clone());
+        let areas = small(t, part.areas.clone());
         body = body.child(if open { areas.wrap() } else { areas.truncate() });
     }
     if open {
-        if !w.tags.is_empty() {
-            let mut tags = row().pt(6.0).gap(5.0).flex_wrap();
-            for tag in &w.tags {
-                tags = tags.child(text(tag.clone()).font(SMALL).color(if t == Theme::Light { t.ink() } else { color }).px(7.0).py(2.5).radius(6.0).fill(color.alpha(if t == Theme::Light { 0.24 } else { 0.13 })));
-            }
-            body = body.child(tags);
-        }
-        if let Some(arrivals) = arrivals(s, w) {
-            body = body.child(arrivals);
-        }
-        let prose = |words: &str| text(words.to_owned()).font(TextStyle::new(12.0, 420.0).lh(18.0)).color(t.prose()).wrap().w_full();
-        // The part the user's places are in goes first.
-        let mut parts: Vec<&Warning> = w.parts().iter().collect();
-        parts.sort_by_key(|p| *p != part);
-        for part in parts {
-            if !w.parts.is_empty() {
-                body = body.child(text(part.areas.clone()).font(NAMES).color(t.ink()).wrap().w_full().pt(9.0));
-            }
-            if w.kind.is_other() {
-                body = body.child(small(units::lasts(part.still_to_start(now.timestamp()), part.expires, part.open_ended, &now)).wrap());
-            }
-            body = body.child(prose(&part.body).pt(5.0));
-        }
-        body = body.children(map_note(s, w).map(|note| small(note.to_owned()).wrap().pt(6.0)));
-        body = body.child(small(w.office.clone()).wrap().pt(6.0));
+        body = body.children(in_full(s, w, part));
     }
     row()
         .key(format!("warning-{}", w.key))
         .role("button")
-        .label(format!("{}{}, {}, {}", w.title(), yours.map_or_else(String::new, |y| format!(" at {}", y.places)), part.areas, left))
+        .label(format!("{}{}, {}, {}", w.title(), yours.map_or_else(String::new, |yours| format!(" at {}", yours.places)), part.areas, left))
         .w_full()
         .px(10.0)
         .py(9.0)
@@ -184,8 +169,40 @@ fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>, open: bool)
         .hover(t.tint(0.05))
         .focusable(true)
         .on_press(move |s: &mut State| if s.selected.as_ref() == Some(&key) { s.selected = None } else { s.select(&key) })
-        .child(el().w(3.0).radius(1.5).fill(color))
+        .child(el().w(3.0).radius(1.5).fill(rgb(t.warning(w.kind))))
         .child(body)
+}
+
+fn small(t: Theme, words: String) -> El {
+    text(words).font(SMALL).color(t.soft()).w_full()
+}
+
+/// All there is to read of an open warning, beginning with `first`, the part the user's places are in.
+fn in_full(s: &State, w: &Warning, first: &Warning) -> Vec<El> {
+    let (t, now) = (s.theme, jiff::Zoned::now());
+    let mut all: Vec<El> = (!w.tags.is_empty()).then(|| tags(t, w)).into_iter().chain(arrivals(s, w)).collect();
+    let mut parts: Vec<&Warning> = w.parts().iter().collect();
+    parts.sort_by_key(|part| *part != first);
+    for part in parts {
+        if !w.parts.is_empty() {
+            all.push(text(part.areas.clone()).font(NAMES).color(t.ink()).wrap().w_full().pt(9.0));
+        }
+        if w.kind.is_other() {
+            all.push(small(t, units::lasts(part.still_to_start(now.timestamp()), part.expires, part.open_ended, &now)).wrap());
+        }
+        all.push(text(part.body.clone()).font(TextStyle::new(12.0, 420.0).lh(18.0)).color(t.prose()).wrap().w_full().pt(5.0));
+    }
+    all.extend(map_note(s, w).map(|note| small(t, note.to_owned()).wrap().pt(6.0)));
+    all.push(small(t, w.office.clone()).wrap().pt(6.0));
+    all
+}
+
+/// What the Weather Service adds to a warning's name, such as what was seen.
+fn tags(t: Theme, w: &Warning) -> El {
+    let color = rgb(t.warning(w.kind));
+    let (ink, shade) = if t == Theme::Light { (t.ink(), 0.24) } else { (color, 0.13) };
+    let tag = |tag: &String| text(tag.clone()).font(SMALL).color(ink).px(7.0).py(2.5).radius(6.0).fill(color.alpha(shade));
+    row().pt(6.0).gap(5.0).flex_wrap().children(w.tags.iter().map(tag))
 }
 
 /// Why the map doesn't show where a warning is, or not all of it.
@@ -236,29 +253,111 @@ pub fn scene(s: &mut State) {
         alert("Tornado Watch", "KAKQ.TO.A.0740", "Henrico, VA; Hanover, VA", &["county/VAC087", "county/VAC085"], [0.0, 5.0]),
         alert("Evacuation Immediate", "", "Lancaster, PA", &["county/PAC071"], [0.0, 6.0]),
         boxed(alert("Snow Squall Warning", "KCTP.SQ.W.0001", "Centre, PA; Mifflin, PA", &[], [0.0, 0.6]), [-78.2, 40.6, -77.2, 41.0]),
-        boxed(alert("Special Marine Warning", "KLWX.MA.W.0001", "Chesapeake Bay from Sandy Point to North Beach MD", &["forecast/ANZ532"], [0.0, 1.0]), [-76.55, 38.7, -76.25, 39.0]),
+        boxed(
+            alert("Special Marine Warning", "KLWX.MA.W.0001", "Chesapeake Bay from Sandy Point to North Beach MD", &["forecast/ANZ532"], [0.0, 1.0]),
+            [-76.55, 38.7, -76.25, 39.0],
+        ),
         alert("Hurricane Warning", "KAKQ.HU.W.1014", "Accomack; Northampton", &["forecast/VAZ099", "forecast/VAZ100"], [0.0, 30.0]),
-        alert("Tropical Storm Warning", "KAKQ.TR.W.1014", "Gloucester; Middlesex; Mathews; Lancaster", &["forecast/VAZ084", "forecast/VAZ085", "forecast/VAZ086", "forecast/VAZ078"], [0.0, 30.0]),
-        alert("Blizzard Warning", "KLWX.BZ.W.0001", "Garrett; Allegany; Grant; Mineral; Pendleton", &["forecast/MDZ501", "forecast/MDZ502", "forecast/MDZ509", "forecast/MDZ510", "forecast/WVZ501", "forecast/WVZ502", "forecast/WVZ503", "forecast/WVZ504", "forecast/WVZ505", "forecast/WVZ506"], [0.0, 20.0]),
+        alert(
+            "Tropical Storm Warning",
+            "KAKQ.TR.W.1014",
+            "Gloucester; Middlesex; Mathews; Lancaster",
+            &["forecast/VAZ084", "forecast/VAZ085", "forecast/VAZ086", "forecast/VAZ078"],
+            [0.0, 30.0],
+        ),
+        alert(
+            "Blizzard Warning",
+            "KLWX.BZ.W.0001",
+            "Garrett; Allegany; Grant; Mineral; Pendleton",
+            &[
+                "forecast/MDZ501",
+                "forecast/MDZ502",
+                "forecast/MDZ509",
+                "forecast/MDZ510",
+                "forecast/WVZ501",
+                "forecast/WVZ502",
+                "forecast/WVZ503",
+                "forecast/WVZ504",
+                "forecast/WVZ505",
+                "forecast/WVZ506",
+            ],
+            [0.0, 20.0],
+        ),
         alert("Winter Storm Warning", "KLWX.WS.W.0004", "Augusta; Rockingham; Page", &["forecast/VAZ025", "forecast/VAZ026", "forecast/VAZ029"], [5.0, 20.0]),
-        alert("Winter Storm Warning", "KLWX.WS.W.0004", "Northern Virginia Blue Ridge; Central Virginia Blue Ridge", &["forecast/VAZ507", "forecast/VAZ508"], [5.0, 23.0]),
-        alert("Ice Storm Warning", "KLWX.IS.W.0001", "Nelson; Albemarle; Greene; Madison", &["forecast/VAZ036", "forecast/VAZ037", "forecast/VAZ038", "forecast/VAZ039"], [0.0, 14.0]),
-        alert("High Wind Warning", "KPHI.HW.W.0009", "New Castle; Kent; Inland Sussex; Caroline", &["forecast/DEZ001", "forecast/DEZ002", "forecast/DEZ003", "forecast/MDZ020"], [0.0, 9.0]),
-        alert("Extreme Cold Warning", "KCTP.EC.W.0002", "Cambria; Blair; Huntingdon; Bedford", &["forecast/PAZ024", "forecast/PAZ025", "forecast/PAZ026", "forecast/PAZ034"], [9.0, 26.0]),
+        alert(
+            "Winter Storm Warning",
+            "KLWX.WS.W.0004",
+            "Northern Virginia Blue Ridge; Central Virginia Blue Ridge",
+            &["forecast/VAZ507", "forecast/VAZ508"],
+            [5.0, 23.0],
+        ),
+        alert(
+            "Ice Storm Warning",
+            "KLWX.IS.W.0001",
+            "Nelson; Albemarle; Greene; Madison",
+            &["forecast/VAZ036", "forecast/VAZ037", "forecast/VAZ038", "forecast/VAZ039"],
+            [0.0, 14.0],
+        ),
+        alert(
+            "High Wind Warning",
+            "KPHI.HW.W.0009",
+            "New Castle; Kent; Inland Sussex; Caroline",
+            &["forecast/DEZ001", "forecast/DEZ002", "forecast/DEZ003", "forecast/MDZ020"],
+            [0.0, 9.0],
+        ),
+        alert(
+            "Extreme Cold Warning",
+            "KCTP.EC.W.0002",
+            "Cambria; Blair; Huntingdon; Bedford",
+            &["forecast/PAZ024", "forecast/PAZ025", "forecast/PAZ026", "forecast/PAZ034"],
+            [9.0, 26.0],
+        ),
         alert("Red Flag Warning", "KPHI.FW.W.0003", "Burlington; Ocean", &["fire/NJZ019", "fire/NJZ020", "fire/NJZ027"], [0.0, 7.0]),
-        alert("Coastal Flood Warning", "KPHI.CF.W.0003", "Coastal Atlantic; Coastal Ocean; Atlantic Coastal Cape May", &["forecast/NJZ024", "forecast/NJZ025", "forecast/NJZ026"], [0.0, 11.0]),
+        alert(
+            "Coastal Flood Warning",
+            "KPHI.CF.W.0003",
+            "Coastal Atlantic; Coastal Ocean; Atlantic Coastal Cape May",
+            &["forecast/NJZ024", "forecast/NJZ025", "forecast/NJZ026"],
+            [0.0, 11.0],
+        ),
         boxed(alert("Flood Warning", "KCTP.FL.W.0023", "Dauphin, PA; Perry, PA", &["county/PAC043"], [0.0, 60.0]), [-77.1, 40.3, -76.8, 40.6]),
         alert("Freeze Warning", "KRNK.FZ.W.0002", "Charlotte; Campbell; Appomattox", &["forecast/VAZ059", "forecast/VAZ045", "forecast/VAZ046"], [8.0, 17.0]),
-        alert("Storm Warning", "KAKQ.SR.W.0001", "Waters from Fenwick Island DE to Cape Charles Light VA", &["forecast/ANZ680", "forecast/ANZ682", "forecast/ANZ684"], [3.0, 22.0]),
-        alert("Hazardous Seas Warning", "KPHI.SE.W.0001", "Waters from Little Egg Inlet NJ to Fenwick Island DE", &["forecast/ANZ482", "forecast/ANZ483", "forecast/ANZ485"], [0.0, 22.0]),
+        alert(
+            "Storm Warning",
+            "KAKQ.SR.W.0001",
+            "Waters from Fenwick Island DE to Cape Charles Light VA",
+            &["forecast/ANZ680", "forecast/ANZ682", "forecast/ANZ684"],
+            [3.0, 22.0],
+        ),
+        alert(
+            "Hazardous Seas Warning",
+            "KPHI.SE.W.0001",
+            "Waters from Little Egg Inlet NJ to Fenwick Island DE",
+            &["forecast/ANZ482", "forecast/ANZ483", "forecast/ANZ485"],
+            [0.0, 22.0],
+        ),
         // One added since this was written, for a zone drawn since.
         alert("Meteotsunami Warning", "", "Somewhere new", &["forecast/ANZ999"], [0.0, 2.0]),
     ];
-    let gales = [("ANZ630", "Smith Point to Windmill Point"), ("ANZ631", "Windmill Point to New Point Comfort"), ("ANZ632", "New Point Comfort to Little Creek"), ("ANZ650", "Fenwick Island to Chincoteague"), ("ANZ652", "Chincoteague to Parramore Island"), ("ANZ654", "Parramore Island to Cape Charles Light"), ("ANZ656", "Cape Charles Light to North Carolina")];
-    alerts.extend(gales.iter().enumerate().map(|(i, (zone, name))| alert("Gale Warning", &format!("KAKQ.GL.W.{:04}", i + 1), name, &[&format!("forecast/{zone}")], [0.0, 15.0])));
+    let gales = [
+        ("ANZ630", "Smith Point to Windmill Point"),
+        ("ANZ631", "Windmill Point to New Point Comfort"),
+        ("ANZ632", "New Point Comfort to Little Creek"),
+        ("ANZ650", "Fenwick Island to Chincoteague"),
+        ("ANZ652", "Chincoteague to Parramore Island"),
+        ("ANZ654", "Parramore Island to Cape Charles Light"),
+        ("ANZ656", "Cape Charles Light to North Carolina"),
+    ];
+    alerts.extend(
+        gales
+            .iter()
+            .enumerate()
+            .map(|(i, (zone, name))| alert("Gale Warning", &format!("KAKQ.GL.W.{:04}", i + 1), name, &[&format!("forecast/{zone}")], [0.0, 15.0])),
+    );
     s.warnings.stage(crate::alerts::parse(&json!({ "features": alerts }).to_string()).expect("made-up warnings are well formed"));
     s.staged = true;
-    let place = |name: &str, lat, lon, zones: [&str; 3]| Place { zones: zones.map(str::to_owned).to_vec(), ..Place::new(name, geo::Point::from_lat_lon(lat, lon)) };
+    let place =
+        |name: &str, lat, lon, zones: [&str; 3]| Place { zones: zones.map(str::to_owned).to_vec(), ..Place::new(name, geo::Point::from_lat_lon(lat, lon)) };
     s.places = vec![
         place("Home", 38.03, -78.48, ["VAC540", "VAZ037", "fire/VAZ037"]),
         place("Cabin", 38.45, -78.87, ["VAC165", "VAZ026", "fire/VAZ026"]),

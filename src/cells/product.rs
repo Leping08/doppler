@@ -74,23 +74,7 @@ pub fn circulations(file: &[u8], site: &Site) -> Result<(i64, Circulations)> {
     let pages = pages(table).ok_or("an unreadable table")?;
     let units = "ID deg/nm ID RV DV BASE kft STMREL% kft kts deg/kts";
     let rows = rows(&pages, "MESOCYCLONE DETECTION ALGORITHM", units)?;
-    let circulation = |row: &String| {
-        let words = words(row);
-        // The motion is left out of a new one's row.
-        let [_, at, rank, storm, _, _, _, _, _, _, _, tornado, rest @ ..] = words.as_slice() else { return None };
-        if !(1..=2).contains(&rest.len()) || !is_id(storm) {
-            return None;
-        }
-        let (bearing, miles) = polar(at)?;
-        let rank = rank.trim_end_matches(['L', 'S']).parse().ok().filter(|r| (1..=25).contains(r))?;
-        let tornado = match tornado.as_str() {
-            "Y" => true,
-            "N" => false,
-            _ => return None,
-        };
-        Some((storm.clone(), Rotation { at: destination(site.at, miles * NAUTICAL_MILE_M, bearing), rank, tornado }))
-    };
-    let found: Option<Circulations> = rows.iter().map(circulation).collect();
+    let found: Option<Circulations> = rows.iter().map(|row| circulation(&words(row), site)).collect();
     Ok((message.ms, found.filter(|f| !f.is_empty()).ok_or("an unreadable circulation")?))
 }
 
@@ -271,6 +255,23 @@ fn polar(word: &str) -> Option<(f64, f64)> {
 fn toward((degrees, amount): (f64, f64)) -> Offset {
     let (sin, cos) = degrees.to_radians().sin_cos();
     [amount * sin, amount * cos]
+}
+
+/// A row of the circulations' table, with the ID of its storm.
+fn circulation(words: &[String], site: &Site) -> Option<(String, Rotation)> {
+    // The motion is left out of a new one's row.
+    let [_, at, rank, storm, _, _, _, _, _, _, _, tornado, rest @ ..] = words else { return None };
+    if !(1..=2).contains(&rest.len()) || !is_id(storm) {
+        return None;
+    }
+    let (bearing, miles) = polar(at)?;
+    let rank = rank.trim_end_matches(['L', 'S']).parse().ok().filter(|r| (1..=25).contains(r))?;
+    let tornado = match tornado.as_str() {
+        "Y" => true,
+        "N" => false,
+        _ => return None,
+    };
+    Some((storm.clone(), Rotation { at: destination(site.at, miles * NAUTICAL_MILE_M, bearing), rank, tornado }))
 }
 
 /// A storm's row in the tracking table, in metres and seconds.

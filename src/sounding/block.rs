@@ -27,14 +27,14 @@ enum What {
 impl What {
     fn of(what: [u8; 3]) -> Option<Self> {
         Some(match what {
-            [0, 0, 0] => Self::Temperature,
-            [0, 0, 6] => Self::DewPoint,
-            [0, 1, 0] => Self::Moisture,
-            [0, 1, 1] => Self::Humidity,
-            [0, 2, 2] => Self::East,
-            [0, 2, 3] => Self::North,
-            [0, 3, 0] => Self::Pressure,
-            [0, 3, 5] => Self::Height,
+            [0, 0, 0] => What::Temperature,
+            [0, 0, 6] => What::DewPoint,
+            [0, 1, 0] => What::Moisture,
+            [0, 1, 1] => What::Humidity,
+            [0, 2, 2] => What::East,
+            [0, 2, 3] => What::North,
+            [0, 3, 0] => What::Pressure,
+            [0, 3, 5] => What::Height,
             _ => return None,
         })
     }
@@ -53,9 +53,9 @@ impl Place {
     fn of(label: &Label) -> Option<Self> {
         match label.level {
             _ if label.is_layer => None,
-            (1, _) => Some(Self::Ground),
-            (103, up_m) => Some(Self::Up(up_m as u32)),
-            (100, pascals) => Some(Self::Level(pascals.round() as u32)),
+            (1, _) => Some(Place::Ground),
+            (103, up_m) => Some(Place::Up(up_m as u32)),
+            (100, pascals) => Some(Place::Level(pascals.round() as u32)),
             _ => None,
         }
     }
@@ -228,12 +228,32 @@ mod tests {
                 let Column { profile, .. } = block.column(at).unwrap();
                 for level in profile.levels() {
                     let [speed, from] = level.wind_from().unwrap();
-                    writeln!(out, "L\t{name}\t{cell}\t{}\t{}\t{}\t{}\t{speed}\t{from}", level.hpa, level.height_m, level.temp_c, level.dew_c.unwrap_or(f64::NAN)).unwrap();
+                    writeln!(
+                        out,
+                        "L\t{name}\t{cell}\t{}\t{}\t{}\t{}\t{speed}\t{from}",
+                        level.hpa,
+                        level.height_m,
+                        level.temp_c,
+                        level.dew_c.unwrap_or(f64::NAN)
+                    )
+                    .unwrap();
                 }
                 let lift = profile.most_unstable().unwrap();
                 let [free, stop] = lift.free.map_or([f64::NAN; 2], |ends| ends.map(|mark| mark.hpa));
                 let shear = profile.shear().unwrap();
-                writeln!(out, "D\t{name}\t{cell}\t{}\t{}\t{}\t{free}\t{stop}\t{}\t{}\t{}\t{}\t{:?}", lift.energy, lift.cap, lift.cloud.hpa, lift.from.hpa, shear[0].hypot(shear[1]), profile.water_mm(), at.lat(), profile.freezing()).unwrap();
+                writeln!(
+                    out,
+                    "D\t{name}\t{cell}\t{}\t{}\t{}\t{free}\t{stop}\t{}\t{}\t{}\t{}\t{:?}",
+                    lift.energy,
+                    lift.cap,
+                    lift.cloud.hpa,
+                    lift.from.hpa,
+                    shear[0].hypot(shear[1]),
+                    profile.water_mm(),
+                    at.lat(),
+                    profile.freezing()
+                )
+                .unwrap();
             }
         }
         std::fs::write(std::env::var("SOUNDINGS_OUT").expect("SOUNDINGS_OUT names a file"), out).unwrap();

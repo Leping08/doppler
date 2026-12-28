@@ -1,7 +1,7 @@
 //! Going between the radar, the satellite, rainfall and forecasts, and what each leaves to come back to.
 
 use crate::feed::Want;
-use crate::mosaic::Show;
+use crate::polling::Show;
 use crate::rotation::Meter;
 use crate::section::Section;
 use crate::{Link, State};
@@ -43,14 +43,19 @@ impl State {
     }
 
     /// Something else is on the map in place of the radar.
-    pub fn radar_hidden(&self) -> bool {
+    pub fn is_radar_hidden(&self) -> bool {
         !self.layers.radar || self.is_replaced()
     }
 
     /// Call this before hiding the radar. The rest of the map then shows what's true now, since the loop is out of sight.
     pub fn put_radar_aside(&mut self) {
         if !self.is_replaced() {
-            self.aside = Aside { at: self.playback.at.take(), playing: self.playback.next_frame.take().is_some(), rotation: self.rotation.take(), section: self.section.take() };
+            self.aside = Aside {
+                at: self.playback.at.take(),
+                playing: self.playback.next_frame.take().is_some(),
+                rotation: self.rotation.take(),
+                section: self.section.take(),
+            };
         }
     }
 
@@ -97,7 +102,7 @@ impl State {
         self.layers.radar = radar;
         if radar {
             self.hold_frame();
-            let link = if self.online() { Link::Connecting } else { Link::Offline };
+            let link = if self.is_online() { Link::Connecting } else { Link::Offline };
             (self.radar.link, self.mosaics.link) = (link, link);
             if self.radar.scans.is_empty() { self.ask() } else { self.tell_radar(Want::Newest) }
         } else {
@@ -106,13 +111,13 @@ impl State {
             self.tell_radar(Want::Nothing);
         }
         self.tell_national(Show::of(self.mosaics.wanted));
-        self.follow_cells(self.resting());
+        self.follow_cells(self.is_resting());
         self.steer_satellite();
     }
 
     /// Makes way for a tool that reads the radar, in place of any put aside.
     pub fn show_radar_for_tool(&mut self) {
-        if self.radar_hidden() {
+        if self.is_radar_hidden() {
             self.end_tools();
             self.show_radar();
         }
@@ -135,12 +140,12 @@ mod tests {
         s.playback.at = Some(5);
         s.show_rainfall(Period::Day);
         s.show_forecast();
-        assert!(s.at_newest() && s.forecast.on && s.rainfall.shown.is_none(), "only one of them shows");
+        assert!(s.is_at_newest() && s.forecast.on && s.rainfall.shown.is_none(), "only one of them shows");
         s.show_rainfall(Period::Day);
         assert!(!s.forecast.on);
         s.show_forecast();
         s.hide_forecast();
-        assert!(s.playback.at == Some(5) && !s.radar_hidden());
+        assert!(s.playback.at == Some(5) && !s.is_radar_hidden());
     }
 
     #[test]
@@ -148,10 +153,10 @@ mod tests {
         let mut s = State::new();
         s.show_forecast();
         s.toggle_rotation();
-        assert!(!s.radar_hidden() && s.metering().is_some());
+        assert!(!s.is_radar_hidden() && s.metering().is_some());
         s.show_forecast();
         assert!(s.metering().is_none());
-        s.choose(crate::palette::Product::Velocity);
+        s.choose(Product::Velocity);
         assert!(!s.forecast.on);
     }
 
@@ -164,7 +169,8 @@ mod tests {
 
     /// Which of the views at the top is chosen. Only one ever is.
     fn chosen(s: &State) -> &'static str {
-        let views = [("Radar", !s.radar_hidden()), ("Satellite", s.is_satellite_view()), ("Rainfall", s.rainfall.shown.is_some()), ("Forecast", s.forecast.on)];
+        let views =
+            [("Radar", !s.is_radar_hidden()), ("Satellite", s.is_satellite_view()), ("Rainfall", s.rainfall.shown.is_some()), ("Forecast", s.forecast.on)];
         let on: Vec<_> = views.into_iter().filter(|view| view.1).map(|view| view.0).collect();
         assert_eq!(on.len(), 1, "{on:?}");
         on[0]
@@ -173,7 +179,8 @@ mod tests {
     #[test]
     fn each_view_is_one_click_from_every_other() {
         type Click = (&'static str, fn(&mut State));
-        let clicks: [Click; 4] = [("Radar", State::show_radar), ("Satellite", State::show_satellite), ("Rainfall", State::show_last_rainfall), ("Forecast", State::show_forecast)];
+        let clicks: [Click; 4] =
+            [("Radar", State::show_radar), ("Satellite", State::show_satellite), ("Rainfall", State::show_last_rainfall), ("Forecast", State::show_forecast)];
         for before in clicks {
             for from in clicks {
                 for to in clicks {
@@ -226,7 +233,9 @@ mod tests {
 
     #[test]
     fn whatever_needs_the_radar_goes_to_its_view_or_says_so() {
-        for command in [Command::Show(Product::Velocity), Command::Show(Product::Reflectivity), Command::Rotation, Command::Section, Command::Compare, Command::NextRadar] {
+        for command in
+            [Command::Show(Product::Velocity), Command::Show(Product::Reflectivity), Command::Rotation, Command::Section, Command::Compare, Command::NextRadar]
+        {
             let mut s = satellite();
             assert_ne!(s.is_on(command), Some(true), "{command:?}");
             s.run(command, &mut Tx::default());
@@ -300,7 +309,7 @@ mod tests {
         s.show_satellite();
         assert_eq!(s.playback.at, Some(5));
         s.show_rainfall(Period::Day);
-        assert!(s.at_newest(), "rainfall has no loop");
+        assert!(s.is_at_newest(), "rainfall has no loop");
         s.show_live();
         assert_eq!(s.playback.at, Some(5));
         s.show_radar();
@@ -309,9 +318,9 @@ mod tests {
 
     #[test]
     fn the_national_feed_rests_in_the_satellites_view() {
-        let (tx, asks) = std::sync::mpsc::channel();
+        let (feed, asks) = std::sync::mpsc::channel();
         let mut s = State::new();
-        (s.mosaics.feed, s.mosaics.wanted) = (Some(tx), true);
+        (s.mosaics.feed, s.mosaics.wanted) = (Some(feed), true);
         s.show_satellite();
         s.tell_national(Show::Again);
         s.show_radar();

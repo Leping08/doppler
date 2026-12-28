@@ -4,8 +4,10 @@ use super::*;
 use crate::cells::{Cell, Rotation, Showing};
 use crate::geo::Point;
 
-/// How far a mark and a circulation's rings reach on the screen.
+/// How far a mark reaches on the screen.
 const MARK: f32 = 7.0;
+
+/// How far a circulation's rings do.
 fn reach(r: &Rotation) -> f32 {
     if r.tornado { 17.0 } else { 13.0 }
 }
@@ -25,7 +27,7 @@ pub fn cell_at(s: &State, [x, y]: [f32; 2]) -> Option<&Cell> {
 pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     const W: f32 = 19.0;
     let t = s.theme;
-    let mut layer = el().key("cells").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("cells");
     let on_map = |at: [f32; 2]| overlap([at[0], at[1], at[0], at[1]], [-20.0, -20.0, s.size[0] + 20.0, s.size[1] + 20.0]);
     taken.extend(s.shown_cells().iter().flat_map(|c| marks(s, c)).filter(|m| on_map([m[0], m[1]])));
     let mut cells: Vec<(&Cell, [f32; 2])> = s.shown_cells().iter().map(|c| (c, s.camera.project(c.at, s.size))).filter(|(_, at)| on_map(*at)).collect();
@@ -35,12 +37,17 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
         // Beside its mark, or beside the rings around that.
         let beside = |r: f32| [x + r + 1.0, x - r - 1.0 - W];
         let sides = [MARK, 13.0, 17.0].into_iter().flat_map(beside).map(|left| [left, y - 8.0, left + W, y + 8.0]);
-        let Some(place) = sides.into_iter().find(|side| !taken.iter().any(|t| overlap(*side, *t))) else { continue };
+        let Some(place) = sides.into_iter().find(|side| is_free(*side, taken)) else { continue };
         taken.push(place);
         let turning = cell.rotation().map_or("", |r| if r.tornado { ", tornado signature" } else { ", rotation" });
-        let name = text(cell.id.clone()).label(format!("Storm cell {}{turning}", cell.id)).key(format!("cell-{}", cell.id)).font(NAMES).color(t.ink()).text_stroke(2.0, t.name_halo());
+        let name = text(cell.id.clone())
+            .label(format!("Storm cell {}{turning}", cell.id))
+            .key(format!("cell-{}", cell.id))
+            .font(NAMES)
+            .color(t.ink())
+            .text_stroke(2.0, t.name_halo());
         let name = name.absolute((place[0] + 2.0).round(), (y - 8.0).round());
-        layer = layer.child(name.frame_motion(Anim::INSTANT).transition(Transition::none()));
+        layer = layer.child(pinned(name));
     }
     layer
 }
@@ -102,9 +109,23 @@ pub fn card(s: &State) -> El {
 
 /// The card's lines, and whether each stands out. `checked` says the radar's circulations are known.
 fn about(s: &State, cell: &Cell, checked: bool) -> Vec<(String, bool)> {
-    const APART_M: f64 = 3000.0;
+    let strongest = cell.echo.map(|(dbz, up)| {
+        let echo = Product::Reflectivity.format(dbz, s.units);
+        format!("Strongest echo {echo}, {} above the radar", s.units.height(up))
+    });
+    let mut lines = vec![(movement(s, cell), false)];
+    lines.extend(strongest.map(|words| (words, false)));
+    match cell.rotation() {
+        Some(rotation) => lines.extend(about_rotation(s, cell, &rotation)),
+        None if checked => lines.push(("No rotation flagged, which doesn\u{2019}t rule it out".to_owned(), false)),
+        None => lines.push(("Rotation data unavailable".to_owned(), false)),
+    }
+    lines
+}
+
+fn movement(s: &State, cell: &Cell) -> String {
     const STILL_MPS: f32 = 1.5;
-    let movement = match cell.motion {
+    match cell.motion {
         Some([east, north]) if east.hypot(north) < STILL_MPS => "Hardly moving".to_owned(),
         Some([east, north]) => {
             let toward = geo::bearing(east as f64, north as f64);
@@ -113,32 +134,31 @@ fn about(s: &State, cell: &Cell, checked: bool) -> Vec<(String, bool)> {
         }
         None if cell.past.is_empty() => "New, so its movement isn\u{2019}t known yet".to_owned(),
         None => "Movement not known".to_owned(),
-    };
-    let mut lines = vec![(movement, false)];
-    lines.extend(cell.echo.map(|(dbz, up)| (format!("Strongest echo {}, {} above the radar", Product::Reflectivity.format(dbz, s.units), s.units.height(up)), false)));
-    match cell.rotation() {
-        Some(rotation) => {
-            let found = if rotation.tornado { "Tornado signature detected by the radar\u{2019}s algorithm" } else { "Rotation flagged by the radar\u{2019}s algorithm" };
-            lines.push((found.to_owned(), true));
-            let rank = |r: &Rotation| {
-                let (metres, bearing) = geo::distance_bearing(cell.at, r.at);
-                let place = if metres > APART_M { format!(", {} {} of the mark", s.units.rough_distance(metres), geo::compass(bearing)) } else { String::new() };
-                format!("{} of 25{place}", r.rank)
-            };
-            // A signature comes first even when a plain rotation outranks it.
-            let stronger = cell.rotations.iter().filter(|r| r.rank > rotation.rank).max_by_key(|r| r.rank);
-            let which = match cell.rotations.len() {
-                all if all > 1 && stronger.is_none() => format!("Strongest of {all}:"),
-                _ => "Strength".to_owned(),
-            };
-            lines.push((format!("{which} {}", rank(&rotation)), false));
-            lines.extend(stronger.map(|r| (format!("Stronger rotation too: {}", rank(r)), false)));
-            lines.push(("The algorithm can be wrong. Check for a warning".to_owned(), false));
-        }
-        None if checked => lines.push(("No rotation flagged, which doesn\u{2019}t rule it out".to_owned(), false)),
-        None => lines.push(("Rotation data unavailable".to_owned(), false)),
     }
+}
+
+/// What the algorithm found turning, how strongly, and that it can be wrong.
+fn about_rotation(s: &State, cell: &Cell, rotation: &Rotation) -> Vec<(String, bool)> {
+    let found =
+        if rotation.tornado { "Tornado signature detected by the radar\u{2019}s algorithm" } else { "Rotation flagged by the radar\u{2019}s algorithm" };
+    // A signature comes first even when a plain rotation outranks it.
+    let stronger = cell.rotations.iter().filter(|r| r.rank > rotation.rank).max_by_key(|r| r.rank);
+    let which = match cell.rotations.len() {
+        all if all > 1 && stronger.is_none() => format!("Strongest of {all}:"),
+        _ => "Strength".to_owned(),
+    };
+    let mut lines = vec![(found.to_owned(), true), (format!("{which} {}", rank(s, cell, rotation)), false)];
+    lines.extend(stronger.map(|r| (format!("Stronger rotation too: {}", rank(s, cell, r)), false)));
+    lines.push(("The algorithm can be wrong. Check for a warning".to_owned(), false));
     lines
+}
+
+/// A rotation's strength, and where it is if that's away from the cell's mark.
+fn rank(s: &State, cell: &Cell, rotation: &Rotation) -> String {
+    const APART_M: f64 = 3000.0;
+    let (metres, bearing) = geo::distance_bearing(cell.at, rotation.at);
+    let place = if metres > APART_M { format!(", {} {} of the mark", s.units.rough_distance(metres), geo::compass(bearing)) } else { String::new() };
+    format!("{} of 25{place}", rotation.rank)
 }
 
 /// Says which volume the cells on show are from, or why there are none.
@@ -149,8 +169,8 @@ pub fn note(s: &State) -> Option<(String, bool)> {
 /// The note, and whether it's a warning.
 fn note_words(s: &State, showing: &Showing) -> (String, bool) {
     match showing {
-        Showing::Volume(v) if v.cells.is_empty() => (format!("No storm cells found by the radar at {}", clock(v.ms)), s.cells_are_old(v)),
-        Showing::Volume(v) if v.checked => (format!("Storm cells from {}", clock(v.ms)), s.cells_are_old(v)),
+        Showing::Volume(v) if v.cells.is_empty() => (format!("No storm cells found by the radar at {}", clock(v.ms)), s.are_cells_old(v)),
+        Showing::Volume(v) if v.checked => (format!("Storm cells from {}", clock(v.ms)), s.are_cells_old(v)),
         Showing::Volume(v) => (format!("Storm cells from {}. Rotation data unavailable", clock(v.ms)), true),
         Showing::Loading => ("Loading storm cells".to_owned(), false),
         Showing::Unavailable(None) => ("Storm cells unavailable. Trying again.".to_owned(), true),

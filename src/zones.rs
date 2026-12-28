@@ -5,14 +5,17 @@
 //! wind, heat and coasts, and a fire weather zone for red flag warnings. At sea it has only a forecast zone.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::geo::Point;
 use crate::net::{Client, Result};
+use crate::threads;
 
+/// The Weather Service.
+pub const SERVICE: &str = "https://api.weather.gov/";
 const RETRY: Duration = Duration::from_secs(60);
 /// The service has said it doesn't cover a place. It's sometimes wrong, so it's asked again.
 const RECHECK: Duration = Duration::from_secs(3600);
@@ -21,16 +24,13 @@ const REFRESH: Duration = Duration::from_secs(24 * 3600);
 /// Before the code of a fire weather zone, such as `fire/OKZ025`: `OKZ025` alone is a forecast zone, and may be other ground.
 pub const FIRE: &str = "fire/";
 
-fn is_county(zone: &str) -> bool {
-    zone.get(2..3) == Some("C")
-}
-
 /// Whether these are all the zones that a warning for a place could name. Versions up to 0.2 kept no fire weather zone.
 pub fn is_complete(zones: &[String]) -> bool {
     let on_land = zones.iter().any(|z| is_county(z));
-    match on_land {
-        true => zones.iter().any(|z| z.starts_with(FIRE)) && zones.iter().any(|z| !z.starts_with(FIRE) && !is_county(z)),
-        false => zones.iter().any(|z| !z.starts_with(FIRE)),
+    if on_land {
+        zones.iter().any(|z| z.starts_with(FIRE)) && zones.iter().any(|z| !z.starts_with(FIRE) && !is_county(z))
+    } else {
+        zones.iter().any(|z| !z.starts_with(FIRE))
     }
 }
 
@@ -60,9 +60,6 @@ pub fn linked(link: &str) -> Option<String> {
     Some(if parts.next() == Some("fire") { format!("{FIRE}{code}") } else { code.to_owned() })
 }
 
-/// The Weather Service.
-pub const SERVICE: &str = "https://api.weather.gov/";
-
 /// Where the service tells about some coordinates: their zones, their time zone and where their forecasts are.
 pub fn about(at: &str) -> String {
     format!("{SERVICE}points/{at}")
@@ -86,22 +83,14 @@ impl Finder {
     /// `publish` hears the coordinates asked about and their zones: none for a place the service
     /// doesn't cover, and `None` when it can't be asked. Then their time zone, such as `America/Chicago`.
     pub fn start(publish: impl Fn(String, Option<Vec<String>>, Option<String>) + Send + 'static) -> Self {
-        let (ask, asked) = channel::<String>();
-        let answer = move || {
+        let answer = move |asked: Receiver<String>| {
             let client = Client::new();
             for at in asked {
-                let answer = client.text(&about(&at));
-                let time_zone = answer.as_ref().ok().and_then(|json| time_zone(json));
-                let found = answer.and_then(|json| parse(&json));
-                let found = found.or_else(|error| if is_outside(&*error) { Ok(Vec::new()) } else { Err(error) });
-                if let Err(error) = &found {
-                    eprintln!("zones: {error}");
-                }
-                publish(at, found.ok(), time_zone);
+                let (found, time_zone) = look_up(&client, &at);
+                publish(at, found, time_zone);
             }
         };
-        std::thread::Builder::new().name("zone-finder".into()).spawn(answer).expect("spawn the zone thread");
-        Self { ask, asked: HashMap::new(), found: HashMap::new() }
+        Self { ask: threads::listen("zone-finder", answer), asked: HashMap::new(), found: HashMap::new() }
     }
 
     /// An answer is on its way.
@@ -136,6 +125,25 @@ impl Finder {
         };
         self.asked.insert(at.to_owned(), Some(now + again));
     }
+}
+
+/// The zones and the time zone at some coordinates, as [`Finder::start`] publishes them.
+fn look_up(client: &Client, at: &str) -> (Option<Vec<String>>, Option<String>) {
+    let answer = client.text(&about(at));
+    let time_zone = answer.as_ref().ok().and_then(|json| time_zone(json));
+    let found = match answer.and_then(|json| parse(&json)) {
+        Err(error) if is_outside(&*error) => Some(Vec::new()),
+        Err(error) => {
+            eprintln!("zones: {error}");
+            None
+        }
+        Ok(zones) => Some(zones),
+    };
+    (found, time_zone)
+}
+
+fn is_county(zone: &str) -> bool {
+    zone.get(2..3) == Some("C")
 }
 
 /// The service answers "not found" for a place it doesn't cover, such as one in Canada.
@@ -174,6 +182,8 @@ fn time_zone(json: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -241,10 +251,12 @@ mod tests {
     #[test]
     #[ignore = "asks the Weather Service"]
     fn the_service_gives_time_zones() {
-        let (tell, told) = channel();
+        let (tell, told) = mpsc::channel();
         let mut finder = Finder::start(move |at, zones, time_zone| tell.send((at, zones.is_some(), time_zone)).unwrap());
         // Anchorage, to two decimals as for the middle of the view, then the Gulf and Toronto.
-        for (at, zones, time_zone) in [("61.20,-149.90", true, Some("America/Anchorage")), ("27.0000,-90.0000", true, Some("America/Chicago")), ("43.6500,-79.3800", true, None)] {
+        for (at, zones, time_zone) in
+            [("61.20,-149.90", true, Some("America/Anchorage")), ("27.0000,-90.0000", true, Some("America/Chicago")), ("43.6500,-79.3800", true, None)]
+        {
             finder.find(at.into(), Instant::now());
             assert_eq!(told.recv_timeout(Duration::from_secs(40)).unwrap(), (at.to_owned(), zones, time_zone.map(str::to_owned)));
         }
@@ -257,7 +269,7 @@ mod tests {
 
     #[test]
     fn a_place_is_asked_about_once_until_that_fails() {
-        let (ask, asked) = channel();
+        let (ask, asked) = mpsc::channel();
         let mut finder = Finder { ask, asked: HashMap::new(), found: HashMap::new() };
         let (at, start) = ("35.4676,-97.5164", Instant::now());
         finder.find(at.into(), start);
@@ -277,7 +289,7 @@ mod tests {
 
     #[test]
     fn zones_are_looked_up_again_each_day_and_sooner_when_one_is_lacking() {
-        let (ask, asked) = channel();
+        let (ask, asked) = mpsc::channel();
         let mut finder = Finder { ask, asked: HashMap::new(), found: HashMap::new() };
         let (at, start) = ("35.4676,-97.5164", Instant::now());
         let zones = ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned);

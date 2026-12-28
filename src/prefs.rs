@@ -170,12 +170,21 @@ pub struct Kept {
 
 impl Kept {
     pub fn load() -> Self {
-        let (saved, unreadable) = files::folder().map(|f| load(&f)).unwrap_or_default();
-        Self { saved, changing: None, unreadable, failed: false }
+        let (saved, unreadable) = files::folder().map(|folder| load(&folder)).unwrap_or_default();
+        Self { unreadable, ..Self::of(saved) }
+    }
+
+    fn of(saved: Prefs) -> Self {
+        Self { saved, changing: None, unreadable: false, failed: false }
+    }
+
+    fn store(&self, file: &Path, prefs: &Prefs) -> io::Result<()> {
+        let there = std::fs::read_to_string(file).ok();
+        files::replace(file, &to_json(prefs, there), self.unreadable)
     }
 
     /// Whether to save, asked about once a second: only for a change that has held since last time.
-    fn settled(&mut self, now: Prefs) -> bool {
+    fn is_settled(&mut self, now: Prefs) -> bool {
         if now == self.saved {
             self.changing = None;
             return false;
@@ -199,10 +208,7 @@ impl State {
             product: self.put_away.map_or(self.product, |[left, right]| self.focus().pick(left, right)),
             tilt: self.radar.tilt,
             // Until the map is laid out, it's still where it was left.
-            view: match self.size[0] == 0.0 {
-                true => self.kept.saved.view,
-                false => Some(View::of(self.bound_for(), self.size, self.national)),
-            },
+            view: if self.size[0] == 0.0 { self.kept.saved.view } else { Some(View::of(self.bound_for(), self.size, self.national)) },
             forecast: self.forecast.to_keep(),
             pace: self.playback.pace,
         }
@@ -217,7 +223,7 @@ impl State {
     /// Saves any change that has settled. The map can move for a while, so this waits for it to stop.
     pub fn keep_prefs(&mut self) {
         let now = self.prefs();
-        if self.kept.settled(now) {
+        if self.kept.is_settled(now) {
             self.save_prefs();
         }
     }
@@ -232,10 +238,10 @@ impl State {
         if now == self.kept.saved && !self.kept.failed {
             return;
         }
-        let stored = files::folder().map(|f| f.join(FILE)).map(|f| files::replace(&f, &to_json(&now, std::fs::read_to_string(&f).ok()), self.kept.unreadable));
+        let stored = files::folder().is_some_and(|folder| self.kept.store(&folder.join(FILE), &now).is_ok());
         // A failure waits for the next change, or for quitting, before trying again.
         self.kept.saved = now;
-        if let Some(Ok(())) = stored {
+        if stored {
             (self.kept.unreadable, self.kept.failed) = (false, false);
         } else if !std::mem::replace(&mut self.kept.failed, true) {
             self.say("Couldn\u{2019}t save your settings. Changes will be lost when Doppler quits");
@@ -293,11 +299,11 @@ pub fn follow_system(s: &State, cx: &Cx<State>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Open, ui};
     use super::*;
     use crate::playback::{Ending, Speed};
     use crate::theme::Theme;
     use crate::units::{Distance, Temperature, Wind};
+    use crate::{Open, ui};
     use rune::{App, AppSpec, Env, Key, KeyEvent, Mods, Runtime};
     use std::path::PathBuf;
 
@@ -348,9 +354,9 @@ mod tests {
 
     #[test]
     fn settings_from_older_versions_open_where_they_say() {
-        assert!(!opened(r#"{"layers": {"cells": true}}"#).radar_hidden(), "from before the satellite had a view");
+        assert!(!opened(r#"{"layers": {"cells": true}}"#).is_radar_hidden(), "from before the satellite had a view");
         let s = opened(r#"{"layers": {"satellite": true, "clouds": "visible"}}"#);
-        assert!(!s.radar_hidden() && s.layers.satellite && s.layers.clouds == crate::satellite::kind::Kind::Visible, "clouds under the radar stay there");
+        assert!(!s.is_radar_hidden() && s.layers.satellite && s.layers.clouds == crate::satellite::kind::Kind::Visible, "clouds under the radar stay there");
         // The radar could be turned off by itself, with or without clouds.
         for clouds in [false, true] {
             let mut s = opened(&format!(r#"{{"layers": {{"radar": false, "satellite": {clouds}}}}}"#));
@@ -408,7 +414,9 @@ mod tests {
     fn a_radar_tilt_or_view_that_makes_no_sense_is_ignored() {
         let json = r#"{"site": "KXXX", "tilt": -4, "smooth": false}"#;
         assert_eq!(parse(json), Some(Prefs { smooth: false, ..Prefs::default() }));
-        for (lat, lon, radius) in [("91", "-97", "90000"), ("35", "97", "90000"), ("0", "-97", "90000"), ("35", "-97", "0"), ("35", "-97", "1e300"), ("35", "-97", "-5")] {
+        for (lat, lon, radius) in
+            [("91", "-97", "90000"), ("35", "97", "90000"), ("0", "-97", "90000"), ("35", "-97", "0"), ("35", "-97", "1e300"), ("35", "-97", "-5")]
+        {
             let json = format!(r#"{{"view": {{"lat": {lat}, "lon": {lon}, "radius_m": {radius}, "national": false}}}}"#);
             assert_eq!(parse(&json).unwrap().view, None, "{json}");
         }
@@ -449,7 +457,7 @@ mod tests {
 
     /// The app as it opens with these settings, in a window of this size.
     fn reopened(prefs: Prefs, size: [f32; 2]) -> State {
-        let mut s = State::opened(Kept { saved: prefs, changing: None, unreadable: false, failed: false });
+        let mut s = State::opened(Kept::of(prefs));
         s.on_resize([0.0, 0.0, size[0], size[1]]);
         s
     }
@@ -482,7 +490,7 @@ mod tests {
 
     #[test]
     fn a_clicked_alert_still_opens_its_warning() {
-        let mut s = State::opened(Kept { saved: changed(), changing: None, unreadable: false, failed: false });
+        let mut s = State::opened(Kept::of(changed()));
         s.warnings.list = std::sync::Arc::new(crate::alerts::examples());
         let key = s.warnings.list.iter().find(|w| w.center().is_some()).unwrap().key.clone();
         s.notifications.clicked = Some(key.clone());
@@ -492,16 +500,16 @@ mod tests {
 
     #[test]
     fn a_change_is_saved_once_it_settles() {
-        let mut kept = Kept { saved: Prefs::default(), changing: None, unreadable: false, failed: false };
+        let mut kept = Kept::of(Prefs::default());
         let moved = |tilt: f32| Prefs { tilt, ..Prefs::default() };
-        assert!(!kept.settled(moved(1.0)));
-        assert!(!kept.settled(moved(2.0)), "still going");
-        assert!(kept.settled(moved(2.0)));
+        assert!(!kept.is_settled(moved(1.0)));
+        assert!(!kept.is_settled(moved(2.0)), "still going");
+        assert!(kept.is_settled(moved(2.0)));
         kept.saved = moved(2.0);
-        assert!(!kept.settled(moved(2.0)));
-        assert!(!kept.settled(moved(3.0)));
-        assert!(!kept.settled(moved(2.0)), "it went back");
-        assert!(!kept.settled(moved(3.0)));
+        assert!(!kept.is_settled(moved(2.0)));
+        assert!(!kept.is_settled(moved(3.0)));
+        assert!(!kept.is_settled(moved(2.0)), "it went back");
+        assert!(!kept.is_settled(moved(3.0)));
     }
 
     #[test]
@@ -518,7 +526,10 @@ mod tests {
         let mut prefs = parse(newer).unwrap();
         prefs.site = "KFWS".into();
         let saved: Value = serde_json::from_str(&to_json(&prefs, Some(newer.into()))).unwrap();
-        assert_eq!((&saved["lightning"], &saved["layers"]["lightning"], &saved["layers"]["cells"], &saved["site"]), (&true.into(), &true.into(), &true.into(), &"KFWS".into()));
+        assert_eq!(
+            (&saved["lightning"], &saved["layers"]["lightning"], &saved["layers"]["cells"], &saved["site"]),
+            (&true.into(), &true.into(), &true.into(), &"KFWS".into())
+        );
         assert_eq!(parse(&to_json(&prefs, Some("not json".into()))), Some(prefs));
     }
 

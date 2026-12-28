@@ -2,7 +2,8 @@
 //! minutes for the first 18 hours.
 
 use super::field::{Field, Group};
-use super::{Earlier, Found, Lead, Model, Part, Run, noaa};
+use super::noaa::{self, GROUND, Names, Time};
+use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Hrrr;
@@ -11,11 +12,8 @@ pub struct Hrrr;
 const HOURLY: &str = "sfcf";
 const QUARTERS: &str = "subhf";
 
-/// The first and last of a run's files come about 50 and 75 minutes after it starts, or 105 for a long run.
-const READY_MINUTES: [i64; 2] = [80, 115];
-
 /// Smoke is all it has in the air, so its lists say no more of it.
-const NAMES: noaa::Names = noaa::Names { pressure: "MSLMA", smoke: "" };
+const NAMES: Names = Names { pressure: "MSLMA", smoke: "" };
 
 impl Hrrr {
     /// The runs that go on to 48 hours. The rest stop at 18.
@@ -23,13 +21,13 @@ impl Hrrr {
         run.hour().is_multiple_of(6)
     }
 
-    fn folder(run: Run) -> String {
+    fn prefix(run: Run) -> String {
         run.stamp("hrrr.%Y%m%d/conus/hrrr.t%Hz.wrf")
     }
 
     /// The hour a listed file is for, if its list of contents is out, which comes after the file.
-    fn hour(run: Run, kind: &str, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run))?.strip_prefix(kind)?.strip_suffix(".grib2.idx")?.parse().ok()
+    fn hour_of(run: Run, kind: &str, key: &str) -> Option<u16> {
+        key.strip_prefix(&Self::prefix(run))?.strip_prefix(kind)?.strip_suffix(".grib2.idx")?.parse().ok()
     }
 }
 
@@ -59,11 +57,7 @@ impl Model for Hrrr {
     }
 
     fn note(&self, field: Field) -> Option<&'static str> {
-        match field {
-            Field::Helicity => Some("The strongest in the hour before"),
-            Field::Spin => Some(noaa::AVERAGED),
-            _ => None,
-        }
+        noaa::storm_note(field)
     }
 
     fn runs(&self) -> &'static [u8] {
@@ -71,7 +65,8 @@ impl Model for Hrrr {
     }
 
     fn hours(&self, run: Run) -> Vec<u16> {
-        (1..=if Self::is_long(run) { 48 } else { 18 }).collect()
+        let last = if Self::is_long(run) { 48 } else { 18 };
+        (1..=last).collect()
     }
 
     fn quarters(&self) -> u16 {
@@ -81,11 +76,13 @@ impl Model for Hrrr {
     /// Between hours it has no pressure, storm energy, snowfall, smoke or anything higher up, and rotation only for the moment
     /// itself.
     fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
-        lead.is_whole() || !(matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity) || matches!(field.group(), Group::Smoke | Group::UpperAir))
+        lead.is_whole()
+            || !(matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity) || matches!(field.group(), Group::Smoke | Group::UpperAir))
     }
 
+    /// The first and last of a run's files come about 50 and 75 minutes after it starts, or 105 for a long run.
     fn ready_minutes(&self, run: Run) -> i64 {
-        READY_MINUTES[Self::is_long(run) as usize]
+        if Self::is_long(run) { 115 } else { 80 }
     }
 
     fn hosts(&self) -> &'static [&'static str] {
@@ -93,20 +90,20 @@ impl Model for Hrrr {
     }
 
     fn listing(&self, run: Run) -> String {
-        format!("?list-type=2&prefix={}", Self::folder(run))
+        format!("?list-type=2&prefix={}", Self::prefix(run))
     }
 
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        Self::hour(run, HOURLY, key)
+        Self::hour_of(run, HOURLY, key)
     }
 
     fn listed_quarters(&self, run: Run, key: &str) -> Option<u16> {
-        Self::hour(run, QUARTERS, key)
+        Self::hour_of(run, QUARTERS, key)
     }
 
     fn file(&self, run: Run, lead: Lead, _: Field) -> String {
         let kind = if lead.is_whole() { HOURLY } else { QUARTERS };
-        format!("{}{kind}{:02}.grib2", Self::folder(run), lead.up_to_hours())
+        format!("{}{kind}{:02}.grib2", Self::prefix(run), lead.up_to_hours())
     }
 
     fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
@@ -116,25 +113,25 @@ impl Model for Hrrr {
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         // Between hours it only says what fell in the last 15 minutes.
         if !lead.is_whole() && field == Field::Precipitation {
-            let before = lead.quarter_before();
-            let fell = [("APCP", noaa::GROUND, noaa::Time::Over { from: before, to: lead, what: "acc" }, noaa::AS_IS)];
-            return Ok(Found { pieces: noaa::pieces(contents, run, &fell)?, earlier: (before > Lead::hours(0)).then_some(Earlier::Rest(before)) });
+            let since = lead.quarter_before();
+            let fell = [("APCP", GROUND, Time::total(since, lead), Part::AS_IS)];
+            return Ok(Found { pieces: noaa::pieces(contents, run, &fell)?, earlier: noaa::rest(since) });
         }
-        let now = noaa::Time::At(lead);
+        let now = Time::At(lead);
         let wanted = match field {
             // It has the wind at 500 mb, but not how fast that turns.
-            Field::Spin => vec![("HGT", "500 mb", now, Part::Height), ("UGRD", "500 mb", now, Part::East), ("VGRD", "500 mb", now, Part::North)],
-            Field::TemperatureAloft => [vec![noaa::ground(now)], noaa::aloft(field, now)].concat(),
+            Field::Spin => &[("HGT", "500 mb", now, Part::Height), ("UGRD", "500 mb", now, Part::East), ("VGRD", "500 mb", now, Part::North)][..],
+            Field::TemperatureAloft => &noaa::aloft_and_ground(field, now),
             _ => return noaa::storm_field(contents, run, lead, field, &NAMES),
         };
-        Ok(Found { pieces: noaa::pieces(contents, run, &wanted)?, earlier: None })
+        Ok(Found { pieces: noaa::pieces(contents, run, wanted)?, earlier: None })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forecast::HOUR_MS;
+    use crate::forecast::{Earlier, HOUR_MS};
 
     /// 2026-12-26 15:00 UTC.
     const RUN: Run = Run::new(1_798_297_200_000);
@@ -220,8 +217,24 @@ mod tests {
     fn quarters_have_most_fields_and_rain_goes_on_from_the_hour() {
         let find = |minutes, field| Hrrr.find(QUARTERS_LIST, RUN, Lead::minutes(minutes), field);
         let (has, lacks): (Vec<Field>, Vec<Field>) = Hrrr.fields().iter().partition(|field| Hrrr.has(RUN, Lead::minutes(315), **field));
-        assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead, Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture]);
-        assert!(has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field)));
+        assert_eq!(
+            lacks,
+            [
+                Field::Snowfall,
+                Field::Pressure,
+                Field::Cape,
+                Field::Helicity,
+                Field::Smoke,
+                Field::SmokeOverhead,
+                Field::JetStream,
+                Field::Spin,
+                Field::TemperatureAloft,
+                Field::Moisture
+            ]
+        );
+        assert!(
+            has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field))
+        );
         assert_eq!(find(315, Field::Wind).unwrap().pieces[0].from, 15789498, "at the moment, not lately");
         assert_eq!(find(330, Field::Radar).unwrap_err().to_string().split(" for").next(), Some("no CRAIN at surface"));
         for (minutes, from, before) in [(315, 26972096, Lead::hours(5)), (330, 73000000, Lead::minutes(315))] {

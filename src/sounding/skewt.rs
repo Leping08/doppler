@@ -17,6 +17,9 @@ pub const PRESSURES: [f64; 7] = [1000.0, 850.0, 700.0, 500.0, 300.0, 200.0, 100.
 
 type Line = Vec<[f32; 2]>;
 
+/// A temperature that has a line, and the line's ends.
+pub type Isotherm = (i32, [[f32; 2]; 2]);
+
 pub struct Chart {
     size: [f32; 2],
     left: f64,
@@ -57,10 +60,13 @@ impl Chart {
         (0..=STEPS).map(|i| self.at(temp_c(hpa(i)), hpa(i))).collect()
     }
 
-    /// The temperatures that have a line, every ten degrees, and the line's ends.
-    pub fn isotherms(&self) -> Vec<(i32, [[f32; 2]; 2])> {
+    /// Every ten degrees, as far as they're on the page.
+    pub fn isotherms(&self) -> Vec<Isotherm> {
         let temps = (-13..=6).map(|tens| tens * 10);
-        temps.map(|temp| (temp, [self.at(temp as f64, BOTTOM), self.at(temp as f64, TOP)])).filter(|(_, [low, high])| high[0] > 0.0 && low[0] < self.size[0]).collect()
+        temps
+            .map(|temp| (temp, [self.at(temp as f64, BOTTOM), self.at(temp as f64, TOP)]))
+            .filter(|(_, [low, high])| high[0] > 0.0 && low[0] < self.size[0])
+            .collect()
     }
 
     /// How dry air cools as it rises.

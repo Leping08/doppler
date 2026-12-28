@@ -15,44 +15,64 @@ use crate::satellite::kind::Kind;
 /// The menus between Edit and Window, each in groups with a line between them. Settings is in the
 /// app menu, where Mac apps keep it.
 const MENUS: &[(&str, &[&[Command]])] = &[
-    ("View", &[
-        &[Command::Layer(Layer::Warnings), Command::Layer(Layer::Cells), Command::Layer(Layer::Satellite), Command::Layer(Layer::Stations), Command::Layer(Layer::Fires), Command::Layer(Layer::Hurricanes), Command::Layer(Layer::Sun), Command::Layer(Layer::SunCard), Command::Layer(Layer::SunRing), Command::Layer(Layer::Names)],
+    (
+        "View",
         &[
-            Command::Satellite,
-            Command::Clouds(Kind::Infrared),
-            Command::Clouds(Kind::WaterVapor),
-            Command::Clouds(Kind::StormTops),
-            Command::Clouds(Kind::TrueColor),
-            Command::Clouds(Kind::Visible),
-            Command::NextClouds,
+            &[
+                Command::Layer(Layer::Warnings),
+                Command::Layer(Layer::Cells),
+                Command::Layer(Layer::Satellite),
+                Command::Layer(Layer::Stations),
+                Command::Layer(Layer::Fires),
+                Command::Layer(Layer::Hurricanes),
+                Command::Layer(Layer::Sun),
+                Command::Layer(Layer::SunCard),
+                Command::Layer(Layer::SunRing),
+                Command::Layer(Layer::Names),
+            ],
+            &[
+                Command::Satellite,
+                Command::Clouds(Kind::Infrared),
+                Command::Clouds(Kind::WaterVapor),
+                Command::Clouds(Kind::StormTops),
+                Command::Clouds(Kind::TrueColor),
+                Command::Clouds(Kind::Visible),
+                Command::NextClouds,
+            ],
+            &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
+            &[Command::Forecast, Command::NextModel, Command::NextField, Command::Layer(Layer::Values)],
+            &[Command::Compare],
+            &[Command::NextMap, Command::Theme],
+            &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],
+            &[Command::Places, Command::Warnings, Command::Layers],
         ],
-        &[Command::Rainfall(Period::Day), Command::Rainfall(Period::TwoDays), Command::Rainfall(Period::ThreeDays)],
-        &[Command::Forecast, Command::NextModel, Command::NextField, Command::Layer(Layer::Values)],
-        &[Command::Compare],
-        &[Command::NextMap, Command::Theme],
-        &[Command::ZoomIn, Command::ZoomOut, Command::Recentre, Command::National, Command::Locate],
-        &[Command::Places, Command::Warnings, Command::Layers],
-    ]),
-    ("Radar", &[
-        &[Command::FindRadar, Command::NextRadar, Command::PreviousRadar],
+    ),
+    (
+        "Radar",
         &[
-            Command::Show(Product::Reflectivity),
-            Command::Show(Product::Velocity),
-            Command::Show(Product::StormRelative),
-            Command::Show(Product::Correlation),
-            Command::Show(Product::SpectrumWidth),
-            Command::Show(Product::DifferentialReflectivity),
+            &[Command::FindRadar, Command::NextRadar, Command::PreviousRadar],
+            &[
+                Command::Show(Product::Reflectivity),
+                Command::Show(Product::Velocity),
+                Command::Show(Product::StormRelative),
+                Command::Show(Product::Correlation),
+                Command::Show(Product::SpectrumWidth),
+                Command::Show(Product::DifferentialReflectivity),
+            ],
+            &[Command::HigherTilt, Command::LowerTilt],
+            &[Command::Dealias, Command::Smooth],
         ],
-        &[Command::HigherTilt, Command::LowerTilt],
-        &[Command::Dealias, Command::Smooth],
-    ]),
-    ("Playback", &[
-        &[Command::Play],
-        &[Command::StepBack, Command::StepForward],
-        &[Command::PlayRuns, Command::OlderRun, Command::NewerRun, Command::NewestRun],
-        &[Command::Speed(Speed::Half), Command::Speed(Speed::Normal), Command::Speed(Speed::Double), Command::Speed(Speed::Quadruple)],
-        &[Command::Ending(Ending::Stop), Command::Ending(Ending::StartOver), Command::Ending(Ending::Rock)],
-    ]),
+    ),
+    (
+        "Playback",
+        &[
+            &[Command::Play],
+            &[Command::StepBack, Command::StepForward],
+            &[Command::PlayRuns, Command::OlderRun, Command::NewerRun, Command::NewestRun],
+            &[Command::Speed(Speed::Half), Command::Speed(Speed::Normal), Command::Speed(Speed::Double), Command::Speed(Speed::Quadruple)],
+            &[Command::Ending(Ending::Stop), Command::Ending(Ending::StartOver), Command::Ending(Ending::Rock)],
+        ],
+    ),
     ("Tools", &[&[Command::Measure, Command::Rotation, Command::Section, Command::Sounding]]),
 ];
 
@@ -87,7 +107,7 @@ impl State {
     /// Brings the menus up to date. Cheap when nothing in them has changed, so anything that may
     /// have changed them calls it: every poll, and what goes on while the window is closed.
     pub fn refresh_menu(&mut self) {
-        let looks: Vec<Look> = Command::ALL.iter().map(|&c| (self.is_on(c), self.can(c))).collect();
+        let looks = looks(self);
         let Some(menu) = self.menu.as_mut().filter(|m| m.shown != looks) else { return };
         if let Err(error) = menu.app.set_menu(items(&looks)) {
             eprintln!("menu: {error}");
@@ -106,6 +126,11 @@ impl State {
         // Without a window nothing polls.
         self.refresh_menu();
     }
+}
+
+/// How each of [`Command::ALL`] looks now.
+fn looks(s: &State) -> Vec<Look> {
+    Command::ALL.iter().map(|&command| (s.is_on(command), s.can(command))).collect()
 }
 
 /// Every item, given the looks of [`Command::ALL`].
@@ -148,16 +173,16 @@ fn title(command: Command, on: Option<bool>) -> String {
 
 /// As Mac menus are written: every word but the small ones starts with a capital.
 fn title_case(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
+    let mut title = String::with_capacity(name.len());
     for word in name.split_inclusive([' ', '-']) {
         let small = matches!(word.trim_end(), "a" | "and" | "at" | "of" | "on" | "the" | "to");
         let mut letters = word.chars();
-        match letters.next().filter(|_| out.is_empty() || !small) {
-            Some(first) => out.extend(first.to_uppercase().chain(letters)),
-            None => out += word,
+        match letters.next().filter(|_| title.is_empty() || !small) {
+            Some(first) => title.extend(first.to_uppercase().chain(letters)),
+            None => title += word,
         }
     }
-    out
+    title
 }
 
 fn shortcut(command: Command) -> Option<Shortcut> {
@@ -190,10 +215,6 @@ mod tests {
         items.iter().find(|i| i.item_id() == format!("{command:?}")).expect("it has an item")
     }
 
-    fn looks(s: &State) -> Vec<Look> {
-        Command::ALL.iter().map(|&c| (s.is_on(c), s.can(c))).collect()
-    }
-
     #[test]
     fn every_command_is_in_the_menus_once_with_its_key() {
         let listed = listed();
@@ -201,7 +222,23 @@ mod tests {
         for &command in Command::ALL {
             assert!(listed.contains(&command), "{command:?} is in no menu");
             // Kinds of cloud picture share one that goes through them, and the rest are seldom changed.
-            assert!(shortcut(command).is_some() || matches!(command, Command::Satellite | Command::Clouds(_) | Command::Speed(_) | Command::Ending(_) | Command::PlayRuns | Command::OlderRun | Command::NewerRun | Command::NewestRun | Command::Sounding | Command::Layer(Layer::Warnings | Layer::SunCard | Layer::SunRing)), "{command:?} shows no key");
+            assert!(
+                shortcut(command).is_some()
+                    || matches!(
+                        command,
+                        Command::Satellite
+                            | Command::Clouds(_)
+                            | Command::Speed(_)
+                            | Command::Ending(_)
+                            | Command::PlayRuns
+                            | Command::OlderRun
+                            | Command::NewerRun
+                            | Command::NewestRun
+                            | Command::Sounding
+                            | Command::Layer(Layer::Warnings | Layer::SunCard | Layer::SunRing)
+                    ),
+                "{command:?} shows no key"
+            );
         }
         assert_eq!(shortcut(Command::PreviousRadar).unwrap().to_string(), "shift+b");
         assert_eq!(shortcut(Command::Play).unwrap().to_string(), "space");

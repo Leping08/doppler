@@ -101,22 +101,24 @@ class Picture(bytes: ByteArray) {
         letters.typeface = Typeface.create(Typeface.DEFAULT, weight, false)
         letters.style = Paint.Style.FILL
         letters.color = color
-        val metrics = letters.fontMetrics
-        val tall = metrics.descent - metrics.ascent
-        if (lines > 1) {
-            val layout = StaticLayout.Builder.obtain(text, 0, text.length, letters, wide.toInt())
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .setIncludePad(false)
-                .setLineSpacing(0f, LINE * size / tall)
-                .setMaxLines(lines)
-                .setEllipsize(TextUtils.TruncateAt.END)
-                .build()
-            canvas.save()
-            canvas.translate(x, y)
-            layout.draw(canvas)
-            canvas.restore()
-            return
-        }
+        if (lines > 1) paragraph(canvas, text, x, y, wide, lines) else label(canvas, text, x, y, wide, align, halo)
+    }
+
+    private fun paragraph(canvas: Canvas, text: String, x: Float, y: Float, wide: Float, lines: Int) {
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, letters, wide.toInt())
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setIncludePad(false)
+            .setLineSpacing(0f, LINE * letters.textSize / tall(letters.fontMetrics))
+            .setMaxLines(lines)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .build()
+        canvas.save()
+        canvas.translate(x, y)
+        layout.draw(canvas)
+        canvas.restore()
+    }
+
+    private fun label(canvas: Canvas, text: String, x: Float, y: Float, wide: Float, align: Int, halo: Int) {
         // Rust can only guess how wide this phone's letters are, so they're cut short a little later than it has room for.
         val shown = TextUtils.ellipsize(text, letters, wide + SPARE, TextUtils.TruncateAt.END).toString()
         val over = wide - letters.measureText(shown)
@@ -125,18 +127,25 @@ class Picture(bytes: ByteArray) {
             1 -> x + over / 2
             else -> x + over
         }
-        val foot = y + (LINE * size - tall) / 2 - metrics.ascent
-        if (halo != 0) {
-            letters.style = Paint.Style.STROKE
-            letters.strokeWidth = HALO
-            letters.strokeJoin = Paint.Join.ROUND
-            letters.color = halo
-            canvas.drawText(shown, left, foot, letters)
-            letters.style = Paint.Style.FILL
-            letters.color = color
-        }
+        val metrics = letters.fontMetrics
+        val foot = y + (LINE * letters.textSize - tall(metrics)) / 2 - metrics.ascent
+        if (halo != 0) halo(canvas, shown, left, foot, halo)
         canvas.drawText(shown, left, foot, letters)
     }
+
+    /** Goes under the letters, which are left as they were. */
+    private fun halo(canvas: Canvas, shown: String, left: Float, foot: Float, halo: Int) {
+        val color = letters.color
+        letters.style = Paint.Style.STROKE
+        letters.strokeWidth = HALO
+        letters.strokeJoin = Paint.Join.ROUND
+        letters.color = halo
+        canvas.drawText(shown, left, foot, letters)
+        letters.style = Paint.Style.FILL
+        letters.color = color
+    }
+
+    private fun tall(metrics: Paint.FontMetrics) = metrics.descent - metrics.ascent
 
     private fun pixels(canvas: Canvas) {
         val area = area()

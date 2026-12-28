@@ -13,7 +13,7 @@ use crate::State;
 use crate::geo::{self, Point, RANGE_M, Site};
 use crate::measuring::Measure;
 use crate::palette::{Moment, Product};
-use crate::sweep::{Scan, Sweep, same_tilt};
+use crate::sweep::{Format, Scan, Sweep, same_tilt};
 use crate::theme::Theme;
 
 /// The most unscanned height two beams may leave between them and still have it filled in. Storms
@@ -268,9 +268,18 @@ impl State {
     pub fn slice(&self, size: [usize; 2]) -> Option<Arc<Slice>> {
         let section = self.sectioning()?;
         let (from, to) = section.line.from.zip(section.line.to)?;
-        let shown = if self.at_newest() { None } else { self.scan() };
+        let shown = if self.is_at_newest() { None } else { self.scan() };
         let sweeps = choose(&self.radar.scans, shown, self.product.moment());
-        let view = View { from, to, product: self.product, unfold: self.unfold, smooth: self.smooth, motion: self.motion_removed(self.product), theme: self.theme, size };
+        let view = View {
+            from,
+            to,
+            product: self.product,
+            unfold: self.unfold,
+            smooth: self.smooth,
+            motion: self.motion_removed(self.product),
+            theme: self.theme,
+            size,
+        };
         let mut last = section.last.borrow_mut();
         let same = |s: &Source| s.view == view && s.sweeps.len() == sweeps.len() && s.sweeps.iter().zip(&sweeps).all(|(a, b)| a.as_ptr() == Arc::as_ptr(b));
         if let Some((_, slice)) = last.as_ref().filter(|(source, _)| same(source)) {
@@ -286,13 +295,14 @@ impl State {
 /// A made-up storm leaning over to the east, scanned at each tilt of a storm pattern, for scenes and
 /// tests. It's centred so many metres east of the radar.
 pub fn example(east_m: f64, ms: i64) -> Vec<Scan> {
-    use crate::sweep::Format;
     const TILTS: [f32; 14] = [0.5, 0.9, 1.3, 1.8, 2.4, 3.1, 4.0, 5.1, 6.4, 8.0, 10.0, 12.5, 15.6, 19.5];
     let dbz = Format { rows: 360, gates: 460, first_gate_m: 2125.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
     let velocity = Format { offset: 129.0, interval: 106.0, ..dbz };
     let bell = |x: f64, y: f64| (-(x * x + y * y) / 2.0).exp();
     // Kilometres east of the storm's middle, north of it, and up.
-    let rain = move |x: f64, y: f64, up: f64| 60.0 * bell(x / 9.0, y / 12.0) * bell((up - 4.0) / 6.0, 0.0) + 42.0 * bell((x - 11.0) / 8.0, y / 12.0) * bell((up - 9.0) / 2.6, 0.0);
+    let rain = move |x: f64, y: f64, up: f64| {
+        60.0 * bell(x / 9.0, y / 12.0) * bell((up - 4.0) / 6.0, 0.0) + 42.0 * bell((x - 11.0) / 8.0, y / 12.0) * bell((up - 9.0) / 2.6, 0.0)
+    };
     let wind = |x: f64, _: f64, up: f64| 4.0 + 1.4 * up - 26.0 * bell((x - 4.0) / 3.0, (up - 1.5) / 2.0);
     let scan = |(i, tilt): (usize, f32)| {
         let ms = ms - (TILTS.len() - i) as i64 * 20_000;
@@ -319,7 +329,6 @@ pub fn example(east_m: f64, ms: i64) -> Vec<Scan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sweep::Format;
     use rune::Phase;
 
     const NOW: i64 = 1_700_000_000_000;

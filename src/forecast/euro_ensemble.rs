@@ -12,15 +12,19 @@ pub struct EuroEnsemble;
 /// The last hour in the first of a run's two files, and in the second.
 const FILES: [u16; 2] = [240, 360];
 
-const AS_IS: Part = Part::Value(|value| value);
-const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
-
 impl EuroEnsemble {
-    fn stem(run: Run, up_to: u16) -> String {
-        format!("{}/ifs/0p25/enfo/{}-{up_to}h-enfo-ep", run.stamp("%Y%m%d/%Hz"), run.stamp("%Y%m%d%H0000"))
+    /// What both files of a run begin with.
+    fn prefix(run: Run) -> String {
+        format!("{}/ifs/0p25/enfo/{}-", run.stamp("%Y%m%d/%Hz"), run.stamp("%Y%m%d%H0000"))
     }
 
-    fn file_for(run: Run, lead: Lead) -> String {
+    /// The file that ends at an hour, up to the dot.
+    fn stem(run: Run, up_to: u16) -> String {
+        format!("{}{up_to}h-enfo-ep", Self::prefix(run))
+    }
+
+    /// The same for the file with a time.
+    fn stem_with(run: Run, lead: Lead) -> String {
         Self::stem(run, if lead <= Lead::hours(FILES[0]) { FILES[0] } else { FILES[1] })
     }
 }
@@ -58,9 +62,17 @@ impl Model for EuroEnsemble {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         &[
-            Pressure, JetStream, TemperatureAloft,
-            Spread(self::Spread::Pressure), Spread(self::Spread::JetStream), Spread(self::Spread::TemperatureAloft),
-            Chance(self::Chance::Rain10Mm), Chance(self::Chance::RainInch), Chance(self::Chance::RainTwoInches), Chance(self::Chance::Gusts15), Chance(self::Chance::Gusts25),
+            Pressure,
+            JetStream,
+            TemperatureAloft,
+            Spread(self::Spread::Pressure),
+            Spread(self::Spread::JetStream),
+            Spread(self::Spread::TemperatureAloft),
+            Chance(self::Chance::Rain10Mm),
+            Chance(self::Chance::RainInch),
+            Chance(self::Chance::RainTwoInches),
+            Chance(self::Chance::Gusts15),
+            Chance(self::Chance::Gusts25),
         ]
     }
 
@@ -96,9 +108,7 @@ impl Model for EuroEnsemble {
     }
 
     fn listing(&self, run: Run) -> String {
-        let stem = Self::stem(run, FILES[0]);
-        // Up to the hour, for both.
-        format!("?list-type=2&prefix={}", stem.trim_end_matches("240h-enfo-ep"))
+        format!("?list-type=2&prefix={}", Self::prefix(run))
     }
 
     /// The last of the hours in a file. See [`Model::listed_hours`].
@@ -113,11 +123,11 @@ impl Model for EuroEnsemble {
     }
 
     fn file(&self, run: Run, lead: Lead, _: Field) -> String {
-        Self::file_for(run, lead) + ".grib2"
+        Self::stem_with(run, lead) + ".grib2"
     }
 
     fn contents(&self, run: Run, lead: Lead, _: Field) -> String {
-        Self::file_for(run, lead) + ".index"
+        Self::stem_with(run, lead) + ".index"
     }
 
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
@@ -127,18 +137,18 @@ impl Model for EuroEnsemble {
         let hour = lead.in_hours();
         // What it is, as ECMWF has it: the ensemble's mean, its standard deviation or its probability.
         let (kind, wanted) = match field {
-            Field::Pressure => ("em", ("msl", "", HECTOPASCALS)),
+            Field::Pressure => ("em", ("msl", "", Part::HECTOPASCALS)),
             // The average of their speeds, which goes with no one direction.
             Field::JetStream => ("em", ("ws", "250", Part::Bare(|speed| speed))),
             Field::TemperatureAloft => ("em", ("t", "850", Part::Bare(|kelvin| kelvin - 273.15))),
-            Field::Spread(Spread::Pressure) => ("es", ("msl", "", HECTOPASCALS)),
-            Field::Spread(Spread::JetStream) => ("es", ("ws", "250", AS_IS)),
-            Field::Spread(Spread::TemperatureAloft) => ("es", ("t", "850", AS_IS)),
-            Field::Chance(Chance::Rain10Mm) => ("ep", ("tpg10", "", AS_IS)),
-            Field::Chance(Chance::RainInch) => ("ep", ("tpg25", "", AS_IS)),
-            Field::Chance(Chance::RainTwoInches) => ("ep", ("tpg50", "", AS_IS)),
-            Field::Chance(Chance::Gusts15) => ("ep", ("10fgg15", "", AS_IS)),
-            Field::Chance(Chance::Gusts25) => ("ep", ("10fgg25", "", AS_IS)),
+            Field::Spread(Spread::Pressure) => ("es", ("msl", "", Part::HECTOPASCALS)),
+            Field::Spread(Spread::JetStream) => ("es", ("ws", "250", Part::AS_IS)),
+            Field::Spread(Spread::TemperatureAloft) => ("es", ("t", "850", Part::AS_IS)),
+            Field::Chance(Chance::Rain10Mm) => ("ep", ("tpg10", "", Part::AS_IS)),
+            Field::Chance(Chance::RainInch) => ("ep", ("tpg25", "", Part::AS_IS)),
+            Field::Chance(Chance::RainTwoInches) => ("ep", ("tpg50", "", Part::AS_IS)),
+            Field::Chance(Chance::Gusts15) => ("ep", ("10fgg15", "", Part::AS_IS)),
+            Field::Chance(Chance::Gusts25) => ("ep", ("10fgg25", "", Part::AS_IS)),
             _ => return Err(format!("the Euro ensemble has no {}", field.name()).into()),
         };
         let step = if kind == "ep" { format!("{}-{hour}", hour.saturating_sub(24)) } else { hour.to_string() };
@@ -150,8 +160,8 @@ impl Model for EuroEnsemble {
         (field.level_mb() == Some(850.0)).then(|| [Ecmwf::Ifs.file(run, lead, Field::Pressure), Ecmwf::Ifs.contents(run, lead, Field::Pressure)])
     }
 
-    fn find_beside(&self, contents: &str, run: Run, lead: Lead, _: Field) -> Result<Vec<Piece>> {
-        ecmwf::pieces_of(contents, run, &lead.in_hours().to_string(), "fc", &[("sp", "", Part::GroundPressure)])
+    fn find_beside(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Vec<Piece>> {
+        Ecmwf::Ifs.find_beside(contents, run, lead, field)
     }
 }
 
@@ -164,8 +174,11 @@ mod tests {
 
     /// A line of an index, 1000 bytes long.
     fn line(kind: &str, step: &str, param: &str, at: u64) -> String {
-        let (param, level) = param.split_once('@').map_or((param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
-        format!("{{\"domain\": \"g\", \"date\": \"20261226\", \"time\": \"1200\", \"type\": \"{kind}\", \"stream\": \"enfo\", \"step\": \"{step}\", \"levtype\": {level}, \"param\": \"{param}\", \"_offset\": {at}, \"_length\": 1000}}\n")
+        let (param, level) =
+            param.split_once('@').map_or((param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
+        format!(
+            "{{\"domain\": \"g\", \"date\": \"20261226\", \"time\": \"1200\", \"type\": \"{kind}\", \"stream\": \"enfo\", \"step\": \"{step}\", \"levtype\": {level}, \"param\": \"{param}\", \"_offset\": {at}, \"_length\": 1000}}\n"
+        )
     }
 
     /// Averages and spreads under the same names, and chances for windows that overlap, as the file has them.
@@ -230,7 +243,10 @@ mod tests {
     fn land_above_850_mb_is_known_from_the_single_forecast_that_starts_with_it() {
         let beside = |field| EuroEnsemble.beside(RUN, Lead::hours(48), field).map(|[_, contents]| contents);
         let wanted = Some("20261226/12z/ifs/0p25/oper/20261226120000-48h-oper-fc.index".to_owned());
-        assert_eq!([beside(Field::TemperatureAloft), beside(Field::Spread(Spread::TemperatureAloft)), beside(Field::JetStream)], [wanted.clone(), wanted, None]);
+        assert_eq!(
+            [beside(Field::TemperatureAloft), beside(Field::Spread(Spread::TemperatureAloft)), beside(Field::JetStream)],
+            [wanted.clone(), wanted, None]
+        );
         let hours = Ecmwf::Ifs.hours(RUN);
         assert!(EuroEnsemble.hours(RUN).iter().all(|hour| hours.contains(hour)));
         assert!(EuroEnsemble.find_beside(&line("fc", "48", "sp", 0), RUN, Lead::hours(48), Field::TemperatureAloft).is_ok());

@@ -143,14 +143,17 @@ impl Spread {
     pub fn format(self, value: f32, units: Units) -> String {
         let shown = self.shown(value, units);
         let number = if shown < 9.95 { format!("{shown:.1}") } else { format!("{shown:.0}") };
-        format!("\u{b1}{}", match self {
-            Spread::Temperature | Spread::DewPoint | Spread::TemperatureAloft => format!("{number}\u{b0}"),
-            Spread::Wind | Spread::Gusts | Spread::JetStream => format!("{number} {}", units.wind_name()),
-            Spread::Pressure => format!("{number} mb"),
-            Spread::Cape => format!("{} J/kg", crate::units::thousands((value as f64 / 10.0).round() as i64 * 10)),
-            Spread::Moisture if units.is_metric() => format!("{number} mm"),
-            Spread::Moisture => format!("{shown:.2} in"),
-        })
+        format!(
+            "\u{b1}{}",
+            match self {
+                Spread::Temperature | Spread::DewPoint | Spread::TemperatureAloft => format!("{number}\u{b0}"),
+                Spread::Wind | Spread::Gusts | Spread::JetStream => format!("{number} {}", units.wind_name()),
+                Spread::Pressure => format!("{number} mb"),
+                Spread::Cape => format!("{} J/kg", crate::units::thousands((value as f64 / 10.0).round() as i64 * 10)),
+                Spread::Moisture if units.is_metric() => format!("{number} mm"),
+                Spread::Moisture => format!("{shown:.2} in"),
+            }
+        )
     }
 }
 
@@ -324,7 +327,11 @@ impl Counted {
             // How high the ground is comes from a single forecast, and only says what to leave out.
             (_, _, Made::Alone) if part == Part::GroundPressure => return Ok((part, message)),
             (Field::Spread(_), Some(_), Made::Spread(of)) => of,
-            (Field::Chance(chance), Some(_), Made::Chance(of, limit)) if chance.is(limit) && message.to_ms - message.from_ms == chance.hours() as i64 * HOUR_MS => of,
+            (Field::Chance(chance), Some(_), Made::Chance(of, limit))
+                if chance.is(limit) && message.to_ms - message.from_ms == chance.hours() as i64 * HOUR_MS =>
+            {
+                of
+            }
             (Field::Spread(_) | Field::Chance(_), ..) => return Err(format!("{} came as {:?}", self.field.name(), message.made).into()),
             (_, None, Made::Alone) => return Ok((part, message)),
             (_, Some(_), Made::Average(of)) => of,
@@ -362,8 +369,6 @@ mod tests {
         Message { grid, reference_ms: RUN.ms, from_ms, to_ms, made, winds_follow_grid: false, values: vec![value; 4] }
     }
 
-    const AS_IS: Part = Part::Value(|value| value);
-
     /// As the feed makes one, 24 hours after the run's start.
     fn picture(id: &str, field: Field, pieces: Vec<(Part, Message)>) -> Result<Picture> {
         let forecasts = Counted::new(MODELS[model(id)], field);
@@ -373,7 +378,7 @@ mod tests {
 
     #[test]
     fn an_average_is_never_taken_for_a_forecast_or_a_forecast_for_an_average() {
-        let of = |id, made| picture(id, Field::Temperature, vec![(AS_IS, message(made, [24, 24], 20.0))]);
+        let of = |id, made| picture(id, Field::Temperature, vec![(Part::AS_IS, message(made, [24, 24], 20.0))]);
         assert_eq!(of("gfs", Made::Alone).unwrap().members, None);
         assert_eq!(of("gefs", Made::Average(30)).unwrap().members, Some(30));
         assert_eq!(of("refs", Made::Average(6)).unwrap().members, Some(6), "as the file says, not as many as there are at first");
@@ -385,14 +390,14 @@ mod tests {
 
     #[test]
     fn a_spread_is_never_taken_for_an_average() {
-        let of = |made| picture("gefs", Field::Spread(Spread::Temperature), vec![(AS_IS, message(made, [24, 24], 2.0))]);
+        let of = |made| picture("gefs", Field::Spread(Spread::Temperature), vec![(Part::AS_IS, message(made, [24, 24], 2.0))]);
         assert_eq!(of(Made::Spread(30)).unwrap().members, Some(30));
         assert!(of(Made::Average(30)).is_err() && of(Made::Alone).is_err());
     }
 
     #[test]
     fn a_chance_has_the_right_limit_direction_and_hours() {
-        let of = |chance, made, hours| picture("refs", Field::Chance(chance), vec![(AS_IS, message(made, hours, 40.0))]).is_ok();
+        let of = |chance, made, hours| picture("refs", Field::Chance(chance), vec![(Part::AS_IS, message(made, hours, 40.0))]).is_ok();
         let half = |limit, hours| of(Chance::RainHalfInch, Made::Chance(14, limit), hours);
         assert!(half(Limit::Over(12.7), [0, 24]));
         assert!(!half(Limit::Under(12.7), [0, 24]) && !half(Limit::Over(25.4), [0, 24]) && !half(Limit::Over(12.7), [18, 24]));
@@ -403,13 +408,13 @@ mod tests {
 
     #[test]
     fn chances_that_dont_count_their_forecasts_are_of_all_the_model_has() {
-        let made = picture("ifs_ens", Field::Chance(Chance::RainInch), vec![(AS_IS, message(Made::Chance(0, Limit::Over(25.0)), [0, 24], 10.0))]);
+        let made = picture("ifs_ens", Field::Chance(Chance::RainInch), vec![(Part::AS_IS, message(Made::Chance(0, Limit::Over(25.0)), [0, 24], 10.0))]);
         assert_eq!(made.unwrap().members, Some(51));
     }
 
     #[test]
     fn a_total_counts_the_fewest_forecasts_any_part_of_it_has() {
-        let part = |of, hours| (AS_IS, message(Made::Average(of), hours, 5.0));
+        let part = |of, hours| (Part::AS_IS, message(Made::Average(of), hours, 5.0));
         let total = picture("refs", Field::Precipitation, vec![part(6, [18, 24]), part(14, [0, 6]), part(12, [6, 12]), part(12, [12, 18])]).unwrap();
         assert_eq!((total.members, total.at(crate::geo::Point::from_lat_lon(39.5, -99.5)).unwrap().value.round()), (Some(6), 20.0));
     }
@@ -418,11 +423,17 @@ mod tests {
     fn an_average_speed_goes_with_no_arrows() {
         let bare = || (Part::Bare(|speed| speed), message(Made::Average(14), [24, 24], 12.0));
         assert!(picture("refs", Field::Wind, vec![bare()]).unwrap().bearings.is_empty());
-        assert!(picture("refs", Field::Wind, vec![(AS_IS, bare().1)]).is_err(), "it has to be meant");
+        assert!(picture("refs", Field::Wind, vec![(Part::AS_IS, bare().1)]).is_err(), "it has to be meant");
         assert!(picture("refs", Field::Temperature, vec![bare()]).is_err());
         // What masks a level comes from a single forecast.
         let ground = |pascals| (Part::GroundPressure, message(Made::Alone, [24, 24], pascals));
-        let aloft = |pascals| picture("ifs_ens", Field::TemperatureAloft, vec![ground(pascals), (Part::Bare(|kelvin| kelvin - 273.15), message(Made::Average(51), [24, 24], 283.15))]);
+        let aloft = |pascals| {
+            picture(
+                "ifs_ens",
+                Field::TemperatureAloft,
+                vec![ground(pascals), (Part::Bare(|kelvin| kelvin - 273.15), message(Made::Average(51), [24, 24], 283.15))],
+            )
+        };
         let codes = [100_000.0, 80_000.0].map(|pascals| aloft(pascals).unwrap().codes[0] > 0);
         assert_eq!(codes, [true, false]);
     }
@@ -435,7 +446,10 @@ mod tests {
         assert_eq!([marks(Spread::Temperature, ours), marks(Spread::Temperature, theirs)], ["1 2 5 10", "1 2 5"]);
         assert_eq!([marks(Spread::Gusts, ours), marks(Spread::Gusts, theirs)], ["2 5 10 20", "5 10 20"]);
         assert_eq!([marks(Spread::Moisture, ours), marks(Spread::Moisture, theirs)], ["0.05 0.1 0.2 0.5", "2 5 10"]);
-        assert_eq!([marks(Spread::Pressure, ours), marks(Spread::Cape, ours), marks(Spread::JetStream, ours)], ["0.5 1 2 5 10", "50 100 200 500 1000", "5 10 20 50"]);
+        assert_eq!(
+            [marks(Spread::Pressure, ours), marks(Spread::Cape, ours), marks(Spread::JetStream, ours)],
+            ["0.5 1 2 5 10", "50 100 200 500 1000", "5 10 20 50"]
+        );
         for units in [ours, theirs] {
             for field in Field::ALL.into_iter().filter(|field| field.view() == View::Disagreement) {
                 let along: Vec<f32> = field.ticks(units).iter().map(|mark| field.along_legend(mark.0)).collect();
@@ -449,7 +463,10 @@ mod tests {
         let ours = Units::default();
         let theirs = Units { distance: Distance::Kilometres, temperature: Temperature::Celsius, ..ours };
         assert_eq!([ours, theirs].map(|units| Spread::Temperature.format(2.0, units)), ["\u{b1}3.6\u{b0}", "\u{b1}2.0\u{b0}"]);
-        assert_eq!([Spread::Gusts.format(6.0, ours), Spread::Pressure.format(1.24, ours), Spread::Cape.format(1240.0, ours), Spread::Moisture.format(2.54, ours)], ["\u{b1}12 kt", "\u{b1}1.2 mb", "\u{b1}1,240 J/kg", "\u{b1}0.10 in"]);
+        assert_eq!(
+            [Spread::Gusts.format(6.0, ours), Spread::Pressure.format(1.24, ours), Spread::Cape.format(1240.0, ours), Spread::Moisture.format(2.54, ours)],
+            ["\u{b1}12 kt", "\u{b1}1.2 mb", "\u{b1}1,240 J/kg", "\u{b1}0.10 in"]
+        );
         assert_eq!([0.0, 0.4, 7.1, 99.6, 100.0].map(percent), ["0%", "Under 1%", "7%", "100%", "100%"]);
     }
 

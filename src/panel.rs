@@ -7,8 +7,8 @@ use jiff::{Timestamp, Zoned};
 
 use crate::alerts::{Kind, Warning, Warnings};
 use crate::kinds;
-use crate::places::Place;
 use crate::layers::Layer;
+use crate::places::Place;
 use crate::{Link, State, units};
 
 /// What the list and its button are of: every alert heard, or with the other warnings turned off, only those that stand out
@@ -35,7 +35,12 @@ impl State {
         // One that's being read stays, wherever it is.
         let is_read = |w: &Warning| self.list_open && Some(&w.key) == self.selected.as_ref();
         let shows = |w: &&Warning| !others_off || !w.kind.is_other() || is_read(w) || watched.iter().any(|place| w.covers(place));
-        Listed { heard: &self.warnings, alerts: self.warnings.list.iter().filter(shows).collect(), others_off, unchecked: unchecked_note(&self.warnings.list, &watched) }
+        Listed {
+            heard: &self.warnings,
+            alerts: self.warnings.list.iter().filter(shows).collect(),
+            others_off,
+            unchecked: unchecked_note(&self.warnings.list, &watched),
+        }
     }
 }
 
@@ -140,7 +145,8 @@ pub fn button(listed: &Listed, ahead: bool) -> Option<(Vec<Count>, String)> {
         (Link::Live, false) if incomplete => "Incomplete",
         (Link::Live, true) => "No warnings",
         (Link::Live, false) if crowded => "",
-        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) => if total() == 1 { "Watch" } else { "Watches" },
+        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) && total() == 1 => "Watch",
+        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) => "Watches",
         (Link::Live, false) if total() == 1 => "Warning",
         (Link::Live, false) => "Warnings",
     };
@@ -183,9 +189,12 @@ pub fn trust_note(listed: &Listed, now: &Zoned) -> Option<(String, bool)> {
     let clock = |ms: i64| units::clock(Timestamp::from_millisecond(ms).unwrap_or_default(), now);
     let (storms, others) = (warnings.storms.at_ms, warnings.others.at_ms);
     // Never let a lost connection read as an all-clear.
-    let since = storms.map(|ms| others.map_or(ms, |other| ms.min(other))).map_or_else(String::new, |ms| match listed.alerts.is_empty() {
-        true => format!(" Last checked at {}. There may be new alerts since.", clock(ms)),
-        false => format!(" These are from {} and may be out of date.", clock(ms)),
+    let since = storms.map(|ms| others.map_or(ms, |other| ms.min(other))).map_or_else(String::new, |ms| {
+        if listed.alerts.is_empty() {
+            format!(" Last checked at {}. There may be new alerts since.", clock(ms))
+        } else {
+            format!(" These are from {} and may be out of date.", clock(ms))
+        }
     });
     Some(match warnings.link() {
         Link::Connecting if warnings.is_loading() && warnings.storms.link == Link::Live => ("Loading the rest of the warnings".to_owned(), false),
@@ -193,10 +202,15 @@ pub fn trust_note(listed: &Listed, now: &Zoned) -> Option<(String, bool)> {
         Link::Connecting => (format!("Checking for new alerts.{since}"), true),
         Link::Offline => (format!("Can\u{2019}t reach the National Weather Service. Trying again.{since}"), true),
         Link::Live if warnings.others.link == Link::Offline => {
-            let rest = others.map_or_else(|| "The other warnings couldn\u{2019}t be loaded.".to_owned(), |ms| format!("The other warnings are from {} and may be out of date.", clock(ms)));
+            let rest = others.map_or_else(
+                || "The other warnings couldn\u{2019}t be loaded.".to_owned(),
+                |ms| format!("The other warnings are from {} and may be out of date.", clock(ms)),
+            );
             (format!("Tornado, severe thunderstorm and flash flood alerts are up to date. {rest} Trying again."), true)
         }
-        Link::Live if warnings.is_incomplete() => ("Doppler couldn\u{2019}t read some of the alerts in force, so this list is incomplete. Check weather.gov.".to_owned(), true),
+        Link::Live if warnings.is_incomplete() => {
+            ("Doppler couldn\u{2019}t read some of the alerts in force, so this list is incomplete. Check weather.gov.".to_owned(), true)
+        }
         Link::Live => (none_note(&listed.alerts, listed.others_off)?.to_owned(), false),
     })
 }
@@ -393,7 +407,12 @@ mod tests {
         }
         assert_eq!(said(&heard(Link::Live, Link::Offline), false).1, "List incomplete");
         assert_eq!(said(&heard(Link::Offline, Link::Live), false).1, "Warnings unavailable");
-        assert!(trust_note(&Listed::all(&heard(Link::Live, Link::Offline)), &now).unwrap().0.starts_with("Tornado, severe thunderstorm and flash flood alerts are up to date."));
+        assert!(
+            trust_note(&Listed::all(&heard(Link::Live, Link::Offline)), &now)
+                .unwrap()
+                .0
+                .starts_with("Tornado, severe thunderstorm and flash flood alerts are up to date.")
+        );
     }
 
     #[test]
@@ -404,15 +423,29 @@ mod tests {
         assert_eq!(counts(&all).len(), 6);
         let mut warnings = Warnings::default();
         warnings.stage(gales(96));
-        assert_eq!((said(&warnings, false).1.as_str(), button_spoken(&Listed::all(&warnings), false).as_str()), ("Warnings", "Warnings and watches: 96 warnings"));
+        assert_eq!(
+            (said(&warnings, false).1.as_str(), button_spoken(&Listed::all(&warnings), false).as_str()),
+            ("Warnings", "Warnings and watches: 96 warnings")
+        );
     }
 
     #[test]
     fn a_long_group_is_folded_and_what_is_on_land_comes_before_the_sea() {
         let mut warnings = Warnings::default();
-        warnings.stage(crate::alerts::parse(crate::alerts::WARNINGS).unwrap().into_iter().filter(|w| w.event != "Gale Warning").chain(gales(96)).chain(examples()).collect());
+        warnings.stage(
+            crate::alerts::parse(crate::alerts::WARNINGS)
+                .unwrap()
+                .into_iter()
+                .filter(|w| w.event != "Gale Warning")
+                .chain(gales(96))
+                .chain(examples())
+                .collect(),
+        );
         let parts = sections(warnings.list.iter(), &[place("Cabin", &["VAC165", "VAZ026", "fire/VAZ026"])]);
-        assert_eq!(parts.yours.iter().map(|y| y.warning.event.as_str()).collect::<Vec<_>>(), ["Severe Thunderstorm Warning", "Flash Flood Warning", "Winter Storm Warning"]);
+        assert_eq!(
+            parts.yours.iter().map(|y| y.warning.event.as_str()).collect::<Vec<_>>(),
+            ["Severe Thunderstorm Warning", "Flash Flood Warning", "Winter Storm Warning"]
+        );
         assert_eq!(parts.urgent.len(), 1);
         let names = |groups: &[Group]| groups.iter().map(|g| g.event.to_owned()).collect::<Vec<_>>();
         assert_eq!(names(&parts.land), ["Winter Storm Warning", "High Wind Warning", "Red Flag Warning", "Flood Warning", "High Surf Warning"]);
@@ -420,6 +453,7 @@ mod tests {
         let long: Vec<String> = parts.sea.iter().chain(&parts.land).filter(|g| g.is_long()).map(group_heading).collect();
         assert_eq!(long, ["96 gale warnings"]);
     }
+
     /// Doppler with these in force and the other warnings turned off.
     fn turned_off(list: Vec<Warning>) -> State {
         let mut s = State::new();
@@ -467,7 +501,9 @@ mod tests {
         let mut s = turned_off(gales(96));
         let zone = gales(1)[0].zones[0].clone();
         s.places = vec![place("Boat", &["VAC001", &zone, "fire/VAZ001"])];
-        s.warnings.stage(gales(1).into_iter().chain(crate::alerts::parse(crate::alerts::WARNINGS).unwrap().into_iter().filter(|w| w.event == "Red Flag Warning")).collect());
+        s.warnings.stage(
+            gales(1).into_iter().chain(crate::alerts::parse(crate::alerts::WARNINGS).unwrap().into_iter().filter(|w| w.event == "Red Flag Warning")).collect(),
+        );
         assert_eq!(button(&s.listed(), false), Some((vec![(None, 1)], "Warning".into())));
         assert_eq!(s.listed().alerts.iter().map(|w| w.event.as_str()).collect::<Vec<_>>(), ["Gale Warning"], "the list has what the button counts");
         s.places[0].zones.clear();

@@ -3,7 +3,7 @@
 use rune::AppHandle;
 use serde::{Deserialize, Serialize};
 
-use crate::mosaic::Show;
+use crate::polling::Show;
 use crate::satellite::kind::Kind;
 use crate::{State, cells, fires, hurricanes, satellite, stations};
 
@@ -25,7 +25,19 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 11] = [Layer::Warnings, Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Fires, Layer::Hurricanes, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
+    pub const ALL: [Layer; 11] = [
+        Layer::Warnings,
+        Layer::Cells,
+        Layer::Satellite,
+        Layer::Stations,
+        Layer::Fires,
+        Layer::Hurricanes,
+        Layer::Sun,
+        Layer::SunCard,
+        Layer::SunRing,
+        Layer::Names,
+        Layer::Values,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -108,7 +120,22 @@ pub struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { radar: true, warnings: true, cells: false, satellite: false, clouds: Kind::Infrared, cloud_solidity: *CLOUD_SOLIDITY.end(), stations: false, fires: false, hurricanes: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
+        Self {
+            radar: true,
+            warnings: true,
+            cells: false,
+            satellite: false,
+            clouds: Kind::Infrared,
+            cloud_solidity: *CLOUD_SOLIDITY.end(),
+            stations: false,
+            fires: false,
+            hurricanes: false,
+            sun: false,
+            sun_card: false,
+            sun_ring: false,
+            names: true,
+            values: false,
+        }
     }
 }
 
@@ -158,9 +185,7 @@ impl State {
                 self.cells.selected = None;
                 self.follow_cells(false);
             }
-            Layer::Satellite => {
-                self.steer_satellite();
-            }
+            Layer::Satellite => self.steer_satellite(),
             Layer::Stations => self.tend_stations(),
             Layer::Fires => {
                 self.fires.selected = None;
@@ -178,7 +203,9 @@ impl State {
         match layer {
             Layer::SunCard | Layer::SunRing => self.layers.sun && self.layers.has(layer),
             Layer::Satellite => self.is_satellite_view() || self.layers.satellite,
-            Layer::Warnings | Layer::Cells | Layer::Stations | Layer::Fires | Layer::Hurricanes | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
+            Layer::Warnings | Layer::Cells | Layer::Stations | Layer::Fires | Layer::Hurricanes | Layer::Sun | Layer::Names | Layer::Values => {
+                self.layers.has(layer)
+            }
         }
     }
 
@@ -212,11 +239,11 @@ impl State {
     /// There's nothing more of it to wait for, for a snapshot.
     pub fn is_layer_settled(&self, layer: Layer) -> bool {
         match layer {
-            Layer::Cells => self.cells_settled(),
-            Layer::Satellite => self.satellite_settled(),
-            Layer::Stations => !self.layers.stations || self.stations.settled(),
-            Layer::Fires => !self.layers.fires || self.fires.settled(),
-            Layer::Hurricanes => !self.layers.hurricanes || self.hurricanes.settled(),
+            Layer::Cells => self.are_cells_settled(),
+            Layer::Satellite => self.is_satellite_settled(),
+            Layer::Stations => !self.layers.stations || self.stations.is_settled(),
+            Layer::Fires => !self.layers.fires || self.fires.is_settled(),
+            Layer::Hurricanes => !self.layers.hurricanes || self.hurricanes.is_settled(),
             Layer::Warnings | Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => true,
         }
     }

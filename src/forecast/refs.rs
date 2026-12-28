@@ -4,8 +4,8 @@
 
 use super::ensemble::{Chance, Spread};
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, HECTOPASCALS, MILLIMETRES, TEN_M, TWO_M, Time, Wanted};
-use super::{Earlier, Found, Lead, Model, Part, Run};
+use super::noaa::{self, GROUND, SEA_LEVEL, SKY, TEN_M, TWO_M, Time, Wanted};
+use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Refs;
@@ -13,19 +13,41 @@ pub struct Refs;
 /// How long each part of a total is for.
 const TOTAL_HOURS: u16 = 6;
 
-/// Averages, spreads, plain chances and those by the "ensemble agreement scale" are in files of their own.
-fn kind(field: Field) -> &'static str {
-    match field {
-        Field::Spread(_) => "sprd",
-        Field::Chance(Chance::Freezing) => "prob",
-        Field::Chance(_) => "eas",
-        _ => "mean",
-    }
-}
-
 impl Refs {
-    fn folder(run: Run, kind: &str) -> String {
+    fn prefix(run: Run, kind: &str) -> String {
         run.stamp(&format!("refs.%Y%m%d/%H/ensprod/refs.t%Hz.{kind}.f"))
+    }
+
+    /// Averages, spreads, plain chances and those by the "ensemble agreement scale" are in files of their own.
+    fn kind(field: Field) -> &'static str {
+        match field {
+            Field::Spread(_) => "sprd",
+            Field::Chance(Chance::Freezing) => "prob",
+            Field::Chance(_) => "eas",
+            _ => "mean",
+        }
+    }
+
+    fn find_chance(contents: &str, run: Run, lead: Lead, chance: Chance) -> Result<Found> {
+        let over = |hours: u16| Time::total(Lead::hours(lead.in_hours().saturating_sub(hours)), lead);
+        let (name, level, time, limit) = match chance {
+            Chance::RainHalfInch => ("APCP", GROUND, over(24), ">12.7"),
+            Chance::RainInch => ("APCP", GROUND, over(24), ">25.4"),
+            Chance::RainTwoInches => ("APCP", GROUND, over(24), ">50.8"),
+            Chance::SnowInch => ("ASNOW", GROUND, over(6), ">0.025"),
+            Chance::SnowThreeInches => ("ASNOW", GROUND, over(6), ">0.076"),
+            Chance::Freezing => ("TMP", TWO_M, Time::At(lead), "<273.15"),
+            _ => return Err(format!("REFS has no {}", Field::Chance(chance).name()).into()),
+        };
+        // By the agreement scale, or else a plain count of forecasts, and never another circle's strongest.
+        let ends = if chance == Chance::Freezing { "" } else { "process=197" };
+        let is_meant = |more: &str| {
+            let mut parts = more.split(':');
+            parts.next().and_then(|first| first.strip_prefix("prob ")) == Some(limit)
+                && parts.next().is_some_and(|count| count.starts_with("prob fcst "))
+                && parts.next().unwrap_or_default() == ends
+        };
+        Ok(Found { pieces: noaa::pieces_where(contents, run, &[(name, level, time, Part::AS_IS)], is_meant)?, earlier: None })
     }
 }
 
@@ -58,9 +80,28 @@ impl Model for Refs {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         &[
-            Precipitation, Snowfall, Temperature, DewPoint, Wind, Pressure, Cape, JetStream, Moisture,
-            Spread(self::Spread::Temperature), Spread(self::Spread::DewPoint), Spread(self::Spread::Wind), Spread(self::Spread::Pressure), Spread(self::Spread::Cape), Spread(self::Spread::JetStream), Spread(self::Spread::Moisture),
-            Chance(self::Chance::RainHalfInch), Chance(self::Chance::RainInch), Chance(self::Chance::RainTwoInches), Chance(self::Chance::SnowInch), Chance(self::Chance::SnowThreeInches), Chance(self::Chance::Freezing),
+            Precipitation,
+            Snowfall,
+            Temperature,
+            DewPoint,
+            Wind,
+            Pressure,
+            Cape,
+            JetStream,
+            Moisture,
+            Spread(self::Spread::Temperature),
+            Spread(self::Spread::DewPoint),
+            Spread(self::Spread::Wind),
+            Spread(self::Spread::Pressure),
+            Spread(self::Spread::Cape),
+            Spread(self::Spread::JetStream),
+            Spread(self::Spread::Moisture),
+            Chance(self::Chance::RainHalfInch),
+            Chance(self::Chance::RainInch),
+            Chance(self::Chance::RainTwoInches),
+            Chance(self::Chance::SnowInch),
+            Chance(self::Chance::SnowThreeInches),
+            Chance(self::Chance::Freezing),
         ]
     }
 
@@ -100,16 +141,16 @@ impl Model for Refs {
     }
 
     fn listing(&self, run: Run) -> String {
-        format!("?list-type=2&prefix={}", Self::folder(run, "eas"))
+        format!("?list-type=2&prefix={}", Self::prefix(run, "eas"))
     }
 
     /// An hour's four files come within a minute or two of each other, these last. Alaska's and the islands' are in the same folder.
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run, "eas"))?.strip_suffix(".conus.grib2.idx")?.parse().ok()
+        key.strip_prefix(&Self::prefix(run, "eas"))?.strip_suffix(".conus.grib2.idx")?.parse().ok()
     }
 
     fn file(&self, run: Run, lead: Lead, field: Field) -> String {
-        format!("{}{:02}.conus.grib2", Self::folder(run, kind(field)), lead.in_hours())
+        format!("{}{:02}.conus.grib2", Self::prefix(run, Self::kind(field)), lead.in_hours())
     }
 
     fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
@@ -120,46 +161,29 @@ impl Model for Refs {
         if !self.has(run, lead, field) {
             return Err(format!("REFS has no {} {lead} after its start", field.name()).into());
         }
-        let (now, hour) = (Time::At(lead), lead.in_hours());
-        let over = |hours: u16| Time::Over { from: Lead::hours(hour.saturating_sub(hours)), to: lead, what: "acc" };
         if let Field::Chance(chance) = field {
-            let (name, level, time, limit) = match chance {
-                Chance::RainHalfInch => ("APCP", GROUND, over(24), ">12.7"),
-                Chance::RainInch => ("APCP", GROUND, over(24), ">25.4"),
-                Chance::RainTwoInches => ("APCP", GROUND, over(24), ">50.8"),
-                Chance::SnowInch => ("ASNOW", GROUND, over(6), ">0.025"),
-                Chance::SnowThreeInches => ("ASNOW", GROUND, over(6), ">0.076"),
-                Chance::Freezing => ("TMP", TWO_M, now, "<273.15"),
-                _ => return Err(format!("REFS has no {}", field.name()).into()),
-            };
-            // By the agreement scale, or else a plain count of forecasts, and never another circle's strongest.
-            let ends = if chance == Chance::Freezing { "" } else { "process=197" };
-            let is = |more: &str| {
-                let mut parts = more.split(':');
-                parts.next().and_then(|first| first.strip_prefix("prob ")) == Some(limit) && parts.next().is_some_and(|count| count.starts_with("prob fcst ")) && parts.next().unwrap_or_default() == ends
-            };
-            return Ok(Found { pieces: noaa::pieces_where(contents, run, &[(name, level, time, AS_IS)], is)?, earlier: None });
+            return Self::find_chance(contents, run, lead, chance);
         }
-        let since = hour.saturating_sub(TOTAL_HOURS);
+        let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted: Wanted<'_> = match field {
-            Field::Precipitation => ("APCP", GROUND, over(TOTAL_HOURS), AS_IS),
-            Field::Snowfall => ("ASNOW", GROUND, over(TOTAL_HOURS), MILLIMETRES),
-            Field::Temperature => ("TMP", TWO_M, now, CELSIUS),
-            Field::DewPoint => ("DPT", TWO_M, now, CELSIUS),
+            Field::Precipitation => ("APCP", GROUND, Time::total(since, lead), Part::AS_IS),
+            Field::Snowfall => ("ASNOW", GROUND, Time::total(since, lead), Part::MILLIMETRES),
+            Field::Temperature => ("TMP", TWO_M, now, Part::CELSIUS),
+            Field::DewPoint => ("DPT", TWO_M, now, Part::CELSIUS),
             // The average of their speeds, which goes with no one direction.
             Field::Wind => ("WIND", TEN_M, now, Part::Bare(|speed| speed)),
             Field::JetStream => ("WIND", "250 mb", now, Part::Bare(|speed| speed)),
-            Field::Pressure | Field::Spread(Spread::Pressure) => ("MSLET", "mean sea level", now, HECTOPASCALS),
-            Field::Cape | Field::Spread(Spread::Cape) => ("CAPE", GROUND, now, AS_IS),
-            Field::Moisture | Field::Spread(Spread::Moisture) => ("PWAT", noaa::SKY, now, AS_IS),
-            Field::Spread(Spread::Temperature) => ("TMP", TWO_M, now, AS_IS),
-            Field::Spread(Spread::DewPoint) => ("DPT", TWO_M, now, AS_IS),
-            Field::Spread(Spread::Wind) => ("WIND", TEN_M, now, AS_IS),
-            Field::Spread(Spread::JetStream) => ("WIND", "250 mb", now, AS_IS),
+            Field::Pressure | Field::Spread(Spread::Pressure) => ("MSLET", SEA_LEVEL, now, Part::HECTOPASCALS),
+            Field::Cape | Field::Spread(Spread::Cape) => ("CAPE", GROUND, now, Part::AS_IS),
+            Field::Moisture | Field::Spread(Spread::Moisture) => ("PWAT", SKY, now, Part::AS_IS),
+            Field::Spread(Spread::Temperature) => ("TMP", TWO_M, now, Part::AS_IS),
+            Field::Spread(Spread::DewPoint) => ("DPT", TWO_M, now, Part::AS_IS),
+            Field::Spread(Spread::Wind) => ("WIND", TEN_M, now, Part::AS_IS),
+            Field::Spread(Spread::JetStream) => ("WIND", "250 mb", now, Part::AS_IS),
             _ => return Err(format!("REFS has no {}", field.name()).into()),
         };
         let ends = if matches!(field, Field::Spread(_)) { "ens spread" } else { "wt ens mean" };
-        let earlier = (field.is_total() && since > 0).then_some(Earlier::Rest(Lead::hours(since)));
+        let earlier = if field.is_total() { noaa::rest(since) } else { None };
         Ok(Found { pieces: noaa::pieces_where(contents, run, &[wanted], |more| more == ends)?, earlier })
     }
 }
@@ -167,6 +191,7 @@ impl Model for Refs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::Earlier;
 
     /// 2026-12-27 00:00 UTC.
     const RUN: Run = Run::new(1_798_329_600_000);
@@ -209,7 +234,8 @@ mod tests {
         let spreads = AVERAGES.replace("wt ens mean", "ens spread");
         for field in Refs.fields() {
             let places = [AVERAGES, &spreads, CHANCES, PLAIN_CHANCES].map(|contents| from(contents, *field).is_some());
-            let own = ["mean", "sprd", "eas", "prob"].map(|name| Refs.file(RUN, Lead::hours(36), *field) == format!("refs.20261227/00/ensprod/refs.t00z.{name}.f36.conus.grib2"));
+            let own = ["mean", "sprd", "eas", "prob"]
+                .map(|name| Refs.file(RUN, Lead::hours(36), *field) == format!("refs.20261227/00/ensprod/refs.t00z.{name}.f36.conus.grib2"));
             assert_eq!(places, own, "{field:?}");
         }
     }
@@ -248,7 +274,11 @@ mod tests {
     fn an_hour_is_out_once_its_last_file_is() {
         let listed = |key: &str| Refs.listed(RUN, key);
         assert_eq!(listed("refs.20261227/00/ensprod/refs.t00z.eas.f09.conus.grib2.idx"), Some(9));
-        for other in ["refs.20261227/00/ensprod/refs.t00z.eas.f09.ak.grib2.idx", "refs.20261227/00/ensprod/refs.t00z.eas.f09.conus.grib2", "refs.20261227/00/ensprod/refs.t00z.mean.f09.conus.grib2.idx"] {
+        for other in [
+            "refs.20261227/00/ensprod/refs.t00z.eas.f09.ak.grib2.idx",
+            "refs.20261227/00/ensprod/refs.t00z.eas.f09.conus.grib2",
+            "refs.20261227/00/ensprod/refs.t00z.mean.f09.conus.grib2.idx",
+        ] {
             assert_eq!(listed(other), None, "{other}");
         }
     }

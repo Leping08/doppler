@@ -32,7 +32,8 @@ impl Line<'_> {
         let [w, h] = self.size;
         let mut shape = Shape::new();
         // Certain rain would fill what's under the line.
-        let rain: Vec<[f32; 2]> = self.hours.iter().map(|hour| [self.x(hour.starts), h - (self.room[1] - 4.0) * hour.chance.unwrap_or(0) as f32 / 100.0]).collect();
+        let rain: Vec<[f32; 2]> =
+            self.hours.iter().map(|hour| [self.x(hour.starts), h - (self.room[1] - 4.0) * hour.chance.unwrap_or(0) as f32 / 100.0]).collect();
         if let (Some(first), Some(last)) = (rain.first(), rain.last()) {
             let area: Vec<[f32; 2]> = [[first[0], h]].into_iter().chain(rain.iter().copied()).chain([[last[0], h]]).collect();
             shape = shape.fill(area, t.accent().alpha(0.28));
@@ -52,7 +53,10 @@ pub fn smooth(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
         for step in 0..STEPS {
             let u = step as f32 / STEPS as f32;
             line.push(std::array::from_fn(|k| {
-                0.5 * (2.0 * b[k] + (c[k] - a[k]) * u + (2.0 * a[k] - 5.0 * b[k] + 4.0 * c[k] - d[k]) * u * u + (3.0 * b[k] - a[k] - 3.0 * c[k] + d[k]) * u * u * u)
+                0.5 * (2.0 * b[k]
+                    + (c[k] - a[k]) * u
+                    + (2.0 * a[k] - 5.0 * b[k] + 4.0 * c[k] - d[k]) * u * u
+                    + (3.0 * b[k] - a[k] - 3.0 * c[k] + d[k]) * u * u * u)
             }));
         }
     }
@@ -70,10 +74,12 @@ fn centred(key: String, x: f32, y: f32, words: String, style: TextStyle, color: 
 pub(super) fn chart(s: &State, told: &Told, day: &Day, w: f32) -> El {
     let (t, hours) = (s.theme, day.hours(told.hours, told.now));
     let (Some(first), Some(last)) = (hours.first(), hours.last()) else {
-        let words = match told.hours.is_empty() {
-            true if told.on.trouble.is_some() => ("Can\u{2019}t get the temperatures by the hour. Trying again.", true),
-            true => ("Getting the temperatures by the hour", false),
-            false => ("There are no temperatures by the hour this far ahead.", false),
+        let words = if !told.hours.is_empty() {
+            ("There are no temperatures by the hour this far ahead.", false)
+        } else if told.on.trouble.is_some() {
+            ("Can\u{2019}t get the temperatures by the hour. Trying again.", true)
+        } else {
+            ("Getting the temperatures by the hour", false)
         };
         return say(s, words);
     };

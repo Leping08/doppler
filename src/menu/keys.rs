@@ -106,8 +106,7 @@ mod platform {
     /// Call on the main thread. Lasts until the app quits.
     pub fn leave_to_window() {
         // SAFETY: the mask and block are what the method takes, and the block is static.
-        let monitor: Option<Retained<AnyObject>> =
-            unsafe { msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: KEY_DOWN, handler: &SEND_ON] };
+        let monitor: Option<Retained<AnyObject>> = unsafe { msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: KEY_DOWN, handler: &SEND_ON] };
         std::mem::forget(monitor);
     }
 }

@@ -21,10 +21,6 @@ fn color(strength: Strength) -> Color {
     rgb(strength.color())
 }
 
-fn around([x, y]: [f32; 2], r: f32) -> [f32; 4] {
-    [x - r, y - r, x + r, y + r]
-}
-
 /// The storm with a mark at a point on the map.
 pub fn hurricane_at(s: &State, [x, y]: [f32; 2]) -> Option<&Hurricane> {
     let away = |p: geo::Point, reach: f32| {
@@ -46,60 +42,94 @@ fn within(ring: &[geo::Point], p: geo::Point) -> bool {
     edges.filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x).count() % 2 == 1
 }
 
-fn still(e: El, key: String, [x, y]: [f32; 2]) -> El {
-    e.key(key).absolute(x.round(), y.round()).frame_motion(Anim::INSTANT).transition(Transition::none())
+/// A mark where a storm is going.
+struct Later<'a> {
+    storm: &'a Hurricane,
+    point: &'a Ahead,
+    at: [f32; 2],
 }
 
 /// Puts each storm's marks on the map, with its name and the times ahead where there's room, and marks them as `taken`.
 pub fn marks(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
-    let t = s.theme;
     let mut layer = el().key("hurricanes").absolute(0.0, 0.0).w_full().h_full().inert();
-    let on_map = |at: [f32; 2]| overlap(around(at, 0.0), [-20.0, -20.0, s.size[0] + 20.0, s.size[1] + 20.0]);
-    let project = |p: geo::Point| s.camera.project(p, s.size);
     // Where each storm is now comes before where any is going.
-    let now: Vec<[f32; 2]> = s.shown_hurricanes().iter().map(|h| project(h.at)).collect();
-    let mut discs: Vec<[f32; 4]> = now.iter().map(|at| around(*at, NOW)).collect();
-    let mut later: Vec<(&Hurricane, &Ahead, [f32; 2])> = Vec::new();
-    for h in s.shown_hurricanes() {
-        for p in h.ahead() {
-            let at = project(p.at);
-            // Marks may touch, but not hide each other.
-            if on_map(at) && !discs.iter().any(|d| overlap(around(at, LATER - 1.0), *d)) {
-                discs.push(around(at, LATER));
-                later.push((h, p, at));
+    let now: Vec<(&Hurricane, [f32; 2])> = s.shown_hurricanes().iter().map(|h| (h, s.camera.project(h.at, s.size))).collect();
+    let later = later_marks(s, &now);
+    let discs = now.iter().map(|(_, at)| around(*at, NOW)).chain(later.iter().map(|mark| around(mark.at, LATER)));
+    taken.extend(discs.filter(|disc| overlap(*disc, [0.0, 0.0, s.size[0], s.size[1]])));
+    layer = layer.children(later.iter().map(|Later { storm, point, at }| {
+        pinned_at(disc(s.theme, Strength::of(point.wind), point.tropical), format!("hurricane-{}-{}", storm.id, point.ms), at.map(|v| v - LATER - 1.5))
+    }));
+    // Words go beside a track rather than on it.
+    let (lines, corner) = (track_lines(s), corner(s, NOTES_W));
+    let trouble = |place: [f32; 4]| lines.iter().filter(|line| crosses(**line, place)).count() + 4 * overlap(place, corner) as usize;
+    for (h, at) in now.into_iter().filter(|(_, at)| is_near_map(s, *at)) {
+        layer = layer.child(now_mark(s.theme, h, at)).children(name(s, h, at, taken, &trouble));
+    }
+    for mark in &later {
+        layer = layer.children(time(s, mark, taken, &trouble));
+    }
+    layer
+}
+
+/// Where the storms are going, but for marks that would hide another. They may touch.
+fn later_marks<'a>(s: &'a State, now: &[(&Hurricane, [f32; 2])]) -> Vec<Later<'a>> {
+    let mut later: Vec<Later> = Vec::new();
+    for storm in s.shown_hurricanes() {
+        for point in storm.ahead() {
+            let at = s.camera.project(point.at, s.size);
+            if !is_near_map(s, at) {
+                continue;
+            }
+            let middle = around(at, LATER - 1.0);
+            let hides = now.iter().any(|(_, at)| overlap(middle, around(*at, NOW))) || later.iter().any(|mark| overlap(middle, around(mark.at, LATER)));
+            if !hides {
+                later.push(Later { storm, point, at });
             }
         }
     }
-    for (h, p, at) in &later {
-        layer = layer.child(still(disc(t, Strength::of(p.wind), p.tropical), format!("hurricane-{}-{}", h.id, p.ms), at.map(|v| v - LATER - 1.5)));
-    }
-    // Words go beside a track rather than on it.
-    let mut lines: Vec<[[f32; 2]; 2]> = Vec::new();
+    later
+}
+
+/// Whether a mark at a point on the screen would show, at least in part.
+fn is_near_map(s: &State, at: [f32; 2]) -> bool {
+    overlap(around(at, 0.0), [-20.0, -20.0, s.size[0] + 20.0, s.size[1] + 20.0])
+}
+
+/// Each stretch of every storm's track, on the screen.
+fn track_lines(s: &State) -> Vec<[[f32; 2]; 2]> {
+    let mut lines = Vec::new();
     for h in s.shown_hurricanes() {
-        let track: Vec<[f32; 2]> = std::iter::once(h.at).chain(h.ahead().iter().map(|p| p.at)).map(project).collect();
-        lines.extend(track.windows(2).map(|w| [w[0], w[1]]));
+        let track: Vec<[f32; 2]> = h.track().map(|p| s.camera.project(p, s.size)).collect();
+        lines.extend(track.windows(2).map(|ends| [ends[0], ends[1]]));
     }
-    let corner = corner(s, NOTES_W);
-    let trouble = |place: [f32; 4]| lines.iter().filter(|line| crosses(**line, place)).count() + 4 * overlap(place, corner) as usize;
-    taken.extend(discs.iter().filter(|d| overlap(**d, [0.0, 0.0, s.size[0], s.size[1]])));
-    for (h, at) in s.shown_hurricanes().iter().zip(now).filter(|(_, at)| on_map(*at)) {
-        let mark = canvas(whirl(t, h)).size(4.0 * NOW, 4.0 * NOW);
-        let letter = row().absolute(0.0, 0.0).size(4.0 * NOW, 4.0 * NOW).items_center().justify_center().children(h.is_tropical().then(|| text(h.strength().letter()).font(TextStyle { size: 13.0, ..LETTER }).color(Color::srgb(DARK))));
-        layer = layer.child(still(el().size(4.0 * NOW, 4.0 * NOW).child(mark).child(letter).label(h.title()), format!("hurricane-{}", h.id), at.map(|v| v - 2.0 * NOW)));
-        if let Some(place) = beside(at, NOW + 5.0, h.name.chars().count() as f32 * 7.6, taken, &trouble) {
-            layer = layer.child(still(text(h.name.clone()).font(TextStyle::new(13.5, 700.0)).color(t.ink()).text_stroke(2.4, t.name_halo()), format!("hurricane-name-{}", h.id), [place[0], place[1]]));
-        }
+    lines
+}
+
+fn now_mark(t: Theme, h: &Hurricane, at: [f32; 2]) -> El {
+    const SIDE: f32 = 4.0 * NOW;
+    let letter = h.is_tropical().then(|| text(h.strength().letter()).font(TextStyle { size: 13.0, ..LETTER }).color(Color::srgb(DARK)));
+    let letter = row().absolute(0.0, 0.0).size(SIDE, SIDE).items_center().justify_center().children(letter);
+    let mark = el().size(SIDE, SIDE).child(canvas(whirl(t, h)).size(SIDE, SIDE)).child(letter).label(h.title());
+    pinned_at(mark, format!("hurricane-{}", h.id), at.map(|v| v - SIDE / 2.0))
+}
+
+/// A storm's name beside where it is now, if there's room.
+fn name(s: &State, h: &Hurricane, at: [f32; 2], taken: &mut Vec<[f32; 4]>, trouble: &impl Fn([f32; 4]) -> usize) -> Option<El> {
+    let [left, top, ..] = beside(at, NOW + 5.0, h.name.chars().count() as f32 * 7.6, taken, trouble)?;
+    let name = text(h.name.clone()).font(TextStyle::new(13.5, 700.0)).color(s.theme.ink()).text_stroke(2.4, s.theme.name_halo());
+    Some(pinned_at(name, format!("hurricane-name-{}", h.id), [left, top]))
+}
+
+/// When a storm is expected at a mark, if there's room. The one that's chosen says how strong too.
+fn time(s: &State, Later { storm, point, at }: &Later, taken: &mut Vec<[f32; 4]>, trouble: &impl Fn([f32; 4]) -> usize) -> Option<El> {
+    let mut words = when(point.ms);
+    if s.hurricanes.selected.as_ref() == Some(&storm.id) {
+        words += &format!(" \u{b7} {}", s.units.rough_wind(point.wind));
     }
-    for (h, p, at) in later {
-        // The one that's chosen says more.
-        let chosen = s.hurricanes.selected.as_ref() == Some(&h.id);
-        let words = when(p.ms) + &if chosen { format!(" \u{b7} {}", s.units.rough_wind(p.wind)) } else { String::new() };
-        if let Some(place) = beside(at, LATER + 4.0, words.chars().count() as f32 * 5.9, taken, &trouble) {
-            let words = text(words).font(TIME).color(t.ink()).text_stroke(2.2, t.name_halo());
-            layer = layer.child(still(words, format!("hurricane-time-{}-{}", h.id, p.ms), [place[0], place[1]]));
-        }
-    }
-    layer
+    let [left, top, ..] = beside(*at, LATER + 4.0, words.chars().count() as f32 * 5.9, taken, trouble)?;
+    let words = text(words).font(TIME).color(s.theme.ink()).text_stroke(2.2, s.theme.name_halo());
+    Some(pinned_at(words, format!("hurricane-time-{}-{}", storm.id, point.ms), [left, top]))
 }
 
 /// Such as "Thu 8 AM", on the user's own clock.
@@ -140,10 +170,9 @@ fn disc(t: Theme, strength: Strength, tropical: bool) -> El {
     let size = 2.0 * (LATER + 1.5);
     let rim = row().size(size, size).radius(size / 2.0).items_center().justify_center().fill(t.name_halo().alpha(1.0));
     let fill = row().size(2.0 * LATER, 2.0 * LATER).radius(LATER).items_center().justify_center().fill(color(strength));
-    rim.child(match tropical {
-        true => fill.child(text(strength.letter()).font(LETTER).color(Color::srgb(DARK))),
-        false => fill.child(el().size(9.0, 9.0).radius(4.5).fill(t.name_halo().alpha(1.0))),
-    })
+    let middle =
+        if tropical { text(strength.letter()).font(LETTER).color(Color::srgb(DARK)) } else { el().size(9.0, 9.0).radius(4.5).fill(t.name_halo().alpha(1.0)) };
+    rim.child(fill.child(middle))
 }
 
 /// The mark where a storm is now: a disc with two arms, which turn the way storms do north of the equator.
@@ -152,7 +181,19 @@ fn whirl(t: Theme, h: &Hurricane) -> Shape {
     let round = |r: f32| format!("M{c} {}A{r} {r} 0 1 1 {c} {}A{r} {r} 0 1 1 {c} {}Z", c - r, c + r, c - r);
     let (halo, fill) = (t.name_halo().alpha(1.0), color(h.strength()));
     let r = NOW - 3.0;
-    let arms = format!("M{} {c}Q{} {} {} {}M{} {c}Q{} {} {} {}", c + r, c + r, c - r * 1.35, c + r * 0.1, c - r * 1.75, c - r, c - r, c + r * 1.35, c - r * 0.1, c + r * 1.75);
+    let arms = format!(
+        "M{} {c}Q{} {} {} {}M{} {c}Q{} {} {} {}",
+        c + r,
+        c + r,
+        c - r * 1.35,
+        c + r * 0.1,
+        c - r * 1.75,
+        c - r,
+        c - r,
+        c + r * 1.35,
+        c - r * 0.1,
+        c + r * 1.75
+    );
     let shape = Shape::new().stroke_svg(&arms, 6.4, LineCap::Round, halo).fill_svg(&round(r + 1.8), halo);
     let shape = shape.stroke_svg(&arms, 3.4, LineCap::Round, fill).fill_svg(&round(r), fill);
     if h.is_tropical() { shape } else { shape.fill_svg(&round(r * 0.55), halo) }
@@ -186,9 +227,11 @@ pub fn list(s: &State) -> Option<(El, f32)> {
     coasts.sort();
     coasts.dedup();
     let across = if phone::is_on() { 1 } else { 2 };
-    keys.extend(coasts.chunks(across).map(|pair| pair.iter().fold(row().h(KEY_H).px(8.0).gap(10.0).items_center(), |keys, coast| keys.child(coast_key(t, *coast)))));
-    let h = 2.0 * LIST_PAD + storms.len().min(most) as f32 * ROW_H + keys.len() as f32 * KEY_H;
-    Some((solid(glass(t, list.h(h).children(keys))), h + 6.0))
+    keys.extend(
+        coasts.chunks(across).map(|pair| pair.iter().fold(row().h(KEY_H).px(8.0).gap(10.0).items_center(), |keys, coast| keys.child(coast_key(t, *coast)))),
+    );
+    let tall = 2.0 * LIST_PAD + storms.len().min(most) as f32 * ROW_H + keys.len() as f32 * KEY_H;
+    Some((solid(glass(t, list.h(tall).children(keys))), tall + 6.0))
 }
 
 fn coast_key(t: Theme, coast: Coast) -> El {
@@ -227,7 +270,7 @@ fn storm_row(s: &State, h: &Hurricane) -> El {
 fn card_place(s: &State, h: &Hurricane, [x, y]: [f32; 2], [w, tall]: [f32; 2]) -> [f32; 2] {
     const CLEAR: f32 = 26.0;
     let ([highest, lowest], furthest) = (card::heights(s, tall), card::furthest(s, w));
-    let mut own: Vec<[f32; 2]> = std::iter::once(h.at).chain(h.ahead().iter().map(|p| p.at)).map(|p| s.camera.project(p, s.size)).collect();
+    let mut own: Vec<[f32; 2]> = h.track().map(|p| s.camera.project(p, s.size)).collect();
     // Its name is beside it, on one side or the other.
     own.extend([[x + NOW + 40.0, y], [x - NOW - 40.0, y]]);
     let cone: Vec<[f32; 2]> = h.forecast.iter().flat_map(|f| f.cone.iter().step_by(12)).map(|p| s.camera.project(*p, s.size)).collect();
@@ -252,8 +295,7 @@ pub fn card(s: &State) -> El {
     let (t, layer) = (s.theme, el().key("hurricane-card").inert());
     let Some(h) = s.selected_hurricane() else { return layer };
     // Beside the storm, or whatever of its track is in view.
-    let spots = std::iter::once(h.at).chain(h.ahead().iter().map(|p| p.at)).map(|p| s.camera.project(p, s.size));
-    let Some(at) = spots.into_iter().find(|at| card::on_map(s, *at)) else { return layer };
+    let Some(at) = h.track().map(|p| s.camera.project(p, s.size)).find(|at| card::on_map(s, *at)) else { return layer };
     let lines = about(s, h, now_ms());
     let place = card_place(s, h, at, [w, card::height(lines.len())]);
     card::put(t, layer, place, w, card::words(t, h.title(), lines))
@@ -261,7 +303,6 @@ pub fn card(s: &State) -> El {
 
 /// The card's lines, and whether each stands out.
 fn about(s: &State, h: &Hurricane, now_ms: i64) -> Vec<(String, bool)> {
-    const STILL_MPS: f64 = 0.5;
     let winds = format!("winds {}", s.units.rough_wind(h.wind));
     let strength = match h.category() {
         Some(category) => format!("Category {category}, {winds}"),
@@ -269,18 +310,17 @@ fn about(s: &State, h: &Hurricane, now_ms: i64) -> Vec<(String, bool)> {
         None => winds.replacen('w', "W", 1),
     };
     let mut lines = vec![(strength, true)];
-    let movement = match h.motion {
-        Some((_, speed)) if speed < STILL_MPS => "Hardly moving".to_owned(),
-        Some((bearing, speed)) => format!("Moving {} at {}", geo::compass(bearing), s.units.wind(speed)),
-        None => "Movement not given".to_owned(),
-    };
     let pressure = h.pressure.map_or_else(|| "Pressure not given".to_owned(), |mb| format!("Pressure {mb:.0} mb"));
-    lines.push((format!("{movement} \u{b7} {pressure}"), false));
+    lines.push((format!("{} \u{b7} {pressure}", movement(s, h)), false));
     let alerts = h.forecast.as_ref().map(|f| f.alerts()).unwrap_or_default();
     lines.extend([false, true].into_iter().filter_map(|watch| Some((on_coasts(&alerts, watch)?, !watch))));
     let ago = ago((now_ms - h.issued_ms).max(0) / 1000);
     lines.push((format!("Advisory {}, {}, {ago}", h.advisory, clock(h.issued_ms)), false));
-    lines.push(if h.is_late(now_ms) { (format!("Old: the next was due {}", clock(h.next_ms())), true) } else { (format!("Next due {}", clock(h.next_ms())), false) });
+    lines.push(if h.is_late(now_ms) {
+        (format!("Old: the next was due {}", clock(h.next_ms())), true)
+    } else {
+        (format!("Next due {}", clock(h.next_ms())), false)
+    });
     match &h.forecast {
         None => lines.push(("Its forecast track isn\u{2019}t available".to_owned(), true)),
         Some(f) if f.advisory != h.advisory => lines.push((format!("The track is from advisory {}, {}", f.advisory, clock(f.issued_ms)), true)),
@@ -291,6 +331,15 @@ fn about(s: &State, h: &Hurricane, now_ms: i64) -> Vec<(String, bool)> {
         lines.push(("Wind, rain and surge reach well outside it.".to_owned(), false));
     }
     lines
+}
+
+fn movement(s: &State, h: &Hurricane) -> String {
+    const STILL_MPS: f64 = 0.5;
+    match h.motion {
+        Some((_, speed)) if speed < STILL_MPS => "Hardly moving".to_owned(),
+        Some((bearing, speed)) => format!("Moving {} at {}", geo::compass(bearing), s.units.wind(speed)),
+        None => "Movement not given".to_owned(),
+    }
 }
 
 /// Such as "Hurricane and tropical storm warnings", for the coasts under either.
@@ -325,7 +374,7 @@ fn note_words(news: News, unread: usize, ahead: bool) -> Option<(String, bool)> 
     })
 }
 
-// ---- scenes
+// ---- states for headless snapshots
 
 pub fn scene(s: &mut State) {
     s.show_two_hurricanes();
@@ -411,7 +460,7 @@ mod tests {
     fn a_click_on_a_mark_or_in_a_cone_finds_its_storm() {
         let s = staged(scene);
         let milton = &s.shown_hurricanes()[0];
-        for at in std::iter::once(milton.at).chain(milton.ahead().iter().map(|p| p.at)) {
+        for at in milton.track() {
             assert_eq!(hurricane_at(&s, s.camera.project(at, s.size)).map(|h| h.id.as_str()), Some("al142024"));
             assert_eq!(cone_at(&s, at).map(|h| h.id.as_str()), Some("al142024"));
         }

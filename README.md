@@ -182,14 +182,17 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `feed/airport.rs` does the same for an airport's radar, from NOAA's Level III files. A scan of each tilt
   comes about every six minutes, and the lowest about every minute with storms near the airport. Not every
   airport's radar is always on the air.
-- `level3.rs` opens those files, and the storm cells'.
+- `feed/history.rs` fetches the past hour at one tilt, newest first, for both kinds of radar.
+- `level3.rs` lists, names and opens an airport's files, and the storm cells'.
 - `forecast.rs` says what every weather model has to provide, with a guide to adding one at the top.
-  `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
+  `forecast/field.rs` holds what they can show, in units they share, and `forecast/field/colors.rs` their colours. `forecast/grib.rs` reads
   their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
-  parts together.
+  parts together. `forecast/picture/rate.rs` works out how fast rain and snow fall, and `forecast/picture/example.rs` makes up a
+  storm for snapshots.
 - `forecast/feed.rs` finds which runs are out and fetches only the field and times on show, and a few ahead.
   `forecast/downloads.rs` gets a field's pieces out of a model's files, and adds up totals that come in parts.
-  `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
+  `forecast/view.rs` is the forecast on show: `forecast/view/pictures.rs` chooses what to fetch and keep, and
+  `forecast/view/playing.rs` moves through its time. `forecast/view/timeline.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
   come out one by one, so later ones may be from the run before. Where a model has every 15 minutes, those have shorter
   marks, and playing goes through time at one speed as steps change from 15 minutes to an hour.
 - `forecast/runs.rs` puts an older run on show, steps from run to run and plays them, up to ten that reach the time on show. They're
@@ -207,8 +210,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Over spin, lines of equal
   height do the same at 6, 3 and 1 decametres. Smoothing rounds off the cells and never goes past the values around it.
-  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/menus.rs` has the cards that choose
-  the field, the model and the run. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
+  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/forecast/` has the bar's parts: the timeline, the
+  legend, the readout and the small print in `notes.rs`. `ui/menus.rs` has the cards that choose the field, the model and the run.
+  `ui/forecast/over_map.rs` is what's over the map. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
 - Higher up there are four fields. The jet stream is the wind at 250 mb, about 6 miles up. Spin aloft shades relative
   vorticity at 500 mb, about 18,000 feet up, with lines of how high that level is: they dip south in a trough and bulge north in
   a ridge. Yellow to purple turns counterclockwise, and storms get their push just ahead of it. Blue turns the other way.
@@ -216,8 +220,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
   it's striped and not made up. Moisture overhead is precipitable water: how deep all the vapor above you would lie as rain.
 - `forecast/spin.rs` works spin out from the wind on a model's own grid, for models that don't give it, and takes the Earth's own
   turning away from those that count it in. Cells of 3 km show every thunderstorm, so there it's averaged over 27 km.
-- `forecast/isobars.rs` finds the highs and lows and where to write the lines' values, once for each picture. It works from
-  a smoothed copy, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
+- `forecast/isobars.rs` finds where to write the lines' values, once for each picture, and `forecast/isobars/extremes.rs` the
+  highs and lows. They work from a smoothed copy, which `forecast/isobars/smoothing.rs` makes, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
   pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
 - `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place, and goes
   between the radar and the satellite. The radar's feeds rest while the satellite is on show, but the scans it had stay in memory,
@@ -264,6 +268,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
   panning, zooming and smoothing never touch the data again. `gpu/views.rs` tells each drawing where the camera is and what
   to use, in small buffers that the weakest phones can read too. `gpu/shaders.rs` lists the shaders and what each pipeline is given.
+  `gpu/uploads.rs` keeps what's on the graphics card, `gpu/pen.rs` draws lines, dots and fills, `gpu/warnings.rs` the warnings that
+  stand out and the selected storm's path, and `gpu/measures.rs` the ruler and the two sides of a rotation.
 - `basemap.rs` reads the map that comes with the app, for the shader and for the widgets.
 - `tiles.rs` works out which map tiles the view needs and what stands in until they come. `tiles/fetch.rs`
   fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
@@ -282,6 +288,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `measuring.rs` measures between two points, and draws the line that `section.rs` slices along.
 - `motion.rs` works out how storms here are moving, which storm-relative velocity takes off.
 - `picker.rs` searches for a radar by name or code.
+- `polling.rs` asks a service the same thing every so often while its layer is on show. The stations, wildfires and hurricanes
+  each say what to ask and how often.
+- `threads.rs` starts the threads that work beside the window.
 - `playback.rs` plays, pauses and steps through the past hour. It goes by the clock: a frame stays for as long
   as the real gap to the next has earned, though a long gap holds it only so long, and the hour takes about as
   long as ever. It also holds the speed and what happens at the end, which a forecast shares. A forecast never
@@ -314,6 +323,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
   scan's time. Those are estimates and the label says so. Paused, they come to rest on the nearest real picture,
   and they're never carried past the newest. In the satellite's own view, `satellite/alone.rs` gives the clouds
   an hour of their own to play, so they never wait for a radar. It's fetched once you play it or step back.
+  `satellite/picture.rs` is what a picture is made of, `satellite/plan.rs` what to fetch for a view, `satellite/shown.rs` the
+  clouds on show and on their way between two pictures, `satellite/status.rs` what's said of them, and `satellite/example.rs`
+  made-up ones for scenes.
 - `satellite/drift.rs` works out how the clouds moved between two pictures, once for each two, on the feed's
   thread. It matches patches of cloud, from the whole view down to about 8 pixels apart. Halfway between two
   pictures ten minutes apart, infrared and water vapor come out about half as far off the real picture from then
@@ -330,7 +342,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `satellite/feed.rs` decides which pictures a view still needs, fetches them, and lets old ones go.
 - `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in view,
   with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight 1 km or
-  0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km pixels of
+  0.5 km as you zoom in. `satellite/goes/paint.rs` turns their numbers into coldness, sunlight and colour. Over the northern states they're up to twice as tall. Red light has no 1 km pixels of
   its own, so those take their detail from channel 3. A picture takes from 0.1 MB around one radar to 20 MB over
   the whole country, and one of the whole disk up to 40 MB in one channel and 120 MB in true color. An hour
   takes about 150 MB at most, or just under 200 for one of the whole disk in one channel: 30 to 45 MB around a
@@ -369,11 +381,12 @@ the map you left, showing the radar or the satellite, whichever was on last.
   is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
   is straight up. Both are off until you turn them on in *Layers*. While a past scan is on show, the sun is
   where it was then. `ui/sun.rs` draws the card and the ring.
-- `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
+- `alerts.rs` is what a warning is, and the list of those in force. `alerts/feed.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches. A second request, each minute, gets every other
   warning the Weather Service has, on land and at sea, which can be hundreds. The first never waits for it, and if either
   fails the app says what's missing rather than that there are no warnings. Other watches, advisories and statements aren't shown.
-- `kinds.rs` lists the kinds of warning, how pressing each is, and which share a colour. A few times a day `alerts.rs` checks them
+  `alerts/read.rs` reads the answers and joins the parts of a warning.
+- `kinds.rs` lists the kinds of warning, how pressing each is, and which share a colour. A few times a day `alerts/feed.rs` checks them
   against the Weather Service's own list, and asks for any warning that has been added since.
 - `areas.rs` holds the outlines of the Weather Service's counties, forecast zones and fire weather zones, since most of these
   warnings name zones rather than draw a shape. It joins the zones of a warning so that no border shows inside it. A zone
@@ -426,13 +439,17 @@ the map you left, showing the radar or the satellite, whichever was on last.
   both your settings and your places without losing a file it couldn't read.
 - `names.rs` holds county names and interstate shields.
 - `menus.rs` keeps track of which menu, card or panel is open: one at a time, and a click on the map closes most of them.
-- `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
+- `ui.rs` puts the window together. `ui/` has the parts: `ui/ground.rs` for the map, its cards and what covers it, `ui/labels.rs`
+  for the names on it, `ui/measured.rs` for the cards of a distance and a rotation, `ui/notes.rs` for the layers' notes, `ui/top_bar.rs`,
   `ui/side.rs` for the four buttons at the right with the panels and cards that open, `ui/menus.rs` for what's in those, on a computer and
   a phone alike, `ui/rows.rs` for the lines, switches and buttons they're made of, `ui/icons.rs`, `ui/dock.rs` along the bottom,
-  `ui/satellite.rs` for the clouds' key and their view's own bar, and the other panels. `ui/card.rs` is the small card that the measuring tools, storm
+  `ui/satellite.rs` for the clouds' key and their view's own bar, and the other panels. `ui/pieces.rs` has
+  the text styles, surfaces and small marks they share, and says times in words. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `ui/phone.rs` puts the screen together on a phone instead, over the same map, and nothing in it is only for Android. `ui/phone/tabs.rs`
-  has the bar and the buttons that stay, `ui/phone/sheets.rs` what slides up, `ui/phone/panels.rs` the tools with panels of their own,
+  has the bar and the buttons that stay, `ui/phone/timeline.rs` and `ui/phone/colors.rs` the timeline and the colours in it, and
+  `ui/phone/finger.rs` what's under a finger. `ui/phone/sheets.rs` is what slides up, mostly with what `ui/menus.rs`
+  has in it: `ui/phone/sheets/saved.rs` has the saved places, and `hour.rs` asks before fetching the clouds' hour. `ui/phone/panels.rs` has the tools with panels of their own,
   `ui/phone/warned.rs` the warnings, and `ui/phone/parts.rs` what those share. `ui/phone/scenes.rs` has the states for pictures.
   `DOPPLER_PHONE=1` draws it with `--snap` on a computer, for instance with `--scene phone-radar --size 411x918`, and
   `1.5` in place of `1` makes the words that much larger, as a phone's settings can. The app on a computer never shows it.

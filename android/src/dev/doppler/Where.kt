@@ -68,9 +68,9 @@ object Where {
     private fun isAllowed(activity: Activity) = has(activity, ACCESS_COARSE_LOCATION) || has(activity, ACCESS_FINE_LOCATION)
 
     private fun ask(mayAsk: Boolean) {
-        val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
+        val activity = screen.get() ?: return missed(NOT_FOUND)
         if (isAllowed(activity)) return find(activity)
-        if (!mayAsk) return heard(NOT_ASKED, 0.0, 0.0)
+        if (!mayAsk) return missed(NOT_ASKED)
         if (isAsking) return
         isAsking = true
         // Once someone has said no twice, Android says no again without asking them.
@@ -80,25 +80,25 @@ object Where {
     /** The person has answered Android's question, or put it away without an answer. */
     fun decided(answered: Boolean) {
         isAsking = false
-        val activity = screen.get() ?: return heard(NOT_FOUND, 0.0, 0.0)
-        if (isAllowed(activity)) find(activity) else heard(if (answered) NOT_ALLOWED else NOT_FOUND, 0.0, 0.0)
+        val activity = screen.get() ?: return missed(NOT_FOUND)
+        if (isAllowed(activity)) find(activity) else missed(if (answered) NOT_ALLOWED else NOT_FOUND)
     }
 
     private fun find(activity: Activity) {
         val service = activity.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         val sources = sources(activity, service)
-        if (sources.isEmpty()) return heard(if (service.isLocationEnabled) NOT_FOUND else TURNED_OFF, 0.0, 0.0)
+        if (sources.isEmpty()) return missed(if (service.isLocationEnabled) NOT_FOUND else TURNED_OFF)
         try {
             val last = sources.mapNotNull(service::getLastKnownLocation).maxByOrNull { it.elapsedRealtimeNanos }
-            if (last != null && ageMs(last) < RECENT_MS) return heard(FOUND, last.latitude, last.longitude)
+            if (last != null && ageMs(last) < RECENT_MS) return found(last)
             listen(service, sources)
         } catch (_: SecurityException) {
             // Taken away in Settings a moment ago.
-            heard(NOT_ALLOWED, 0.0, 0.0)
+            missed(NOT_ALLOWED)
         }
     }
 
-    private fun ageMs(found: Location) = (SystemClock.elapsedRealtimeNanos() - found.elapsedRealtimeNanos) / 1_000_000
+    private fun ageMs(location: Location) = (SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
 
     /** What can find the phone now. Android's own mix of them comes alone, since it already uses the others. */
     private fun sources(activity: Activity, service: LocationManager): List<String> {
@@ -110,16 +110,20 @@ object Where {
 
     /** Takes the first answer from any of them, and gives up after a while. */
     private fun listen(service: LocationManager, sources: List<String>) {
-        var done = false
+        var isDone = false
         lateinit var listener: LocationListener
-        fun finish(found: Location?) {
-            if (done) return
-            done = true
+        fun finish(location: Location?) {
+            if (isDone) return
+            isDone = true
             service.removeUpdates(listener)
-            if (found == null) heard(NOT_FOUND, 0.0, 0.0) else heard(FOUND, found.latitude, found.longitude)
+            if (location == null) missed(NOT_FOUND) else found(location)
         }
         listener = LocationListener(::finish)
         sources.forEach { service.requestLocationUpdates(it, 0L, 0f, listener, Looper.getMainLooper()) }
         main.postDelayed({ finish(null) }, PATIENCE_MS)
     }
+
+    private fun found(location: Location) = heard(FOUND, location.latitude, location.longitude)
+
+    private fun missed(why: Int) = heard(why, 0.0, 0.0)
 }

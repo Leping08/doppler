@@ -96,21 +96,26 @@ impl State {
         let for_map = std::mem::take(&mut self.location.wants) == Wants::Map;
         self.location.why = found.err();
         match found {
-            Ok(here) => {
-                const MOVED_M: f64 = 1000.0;
-                self.location.found_ms = now_ms();
-                if self.location.at.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M) {
-                    (self.location.at, self.location.zones, self.location.outside) = (Some(here), Vec::new(), false);
-                    self.find_zones();
-                    if for_map {
-                        self.go_here();
-                    }
-                }
-            }
+            Ok(here) => self.move_here(here, for_map),
             Err(why) if for_map => self.say(why),
             Err(_) => {}
         }
         self.hear_week_here();
+    }
+
+    /// Takes where the user is now, and goes there if it's `for_map`, unless they've hardly moved.
+    fn move_here(&mut self, here: Point, for_map: bool) {
+        const MOVED_M: f64 = 1000.0;
+        self.location.found_ms = now_ms();
+        let has_moved = self.location.at.is_none_or(|was| geo::distance_bearing(was, here).0 > MOVED_M);
+        if !has_moved {
+            return;
+        }
+        (self.location.at, self.location.zones, self.location.outside) = (Some(here), Vec::new(), false);
+        self.find_zones();
+        if for_map {
+            self.go_here();
+        }
     }
 
     /// Drops a location found a while before the Mac slept: a laptop may have travelled since.

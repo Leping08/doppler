@@ -3,21 +3,20 @@
 //! The Level II files the app follows are some fifty for each scan. NOAA also has the lowest tilt's reflectivity as one file, at the
 //! same detail: 50 to 400 KB, about every seven minutes. What's fetched stays in memory. Only the time it's from is ever saved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rune::Color;
 
-use super::layout::{Look, PAD, line, say, that_fits};
+use super::layout::{Look, PAD, line, that_fits};
 use super::picture::{Align, Area, Mark, Picture, Words, argb, height, width};
-use super::{Drawn, clock};
+use super::{Drawn, MINUTE_MS, clock, only_words};
 use crate::basemap::{self, Layer};
-use crate::feed::tags;
 use crate::files;
 use crate::geo::{self, Camera, ORIGIN, PLACES, Site};
 use crate::level3::radials::Radials;
-use crate::level3::{BUCKET, stamp, starts};
+use crate::level3::{self, BUCKET, key, stamp, starts};
 use crate::net::{Client, Result};
 use crate::palette::{Moment, Product};
 use crate::places::Place;
@@ -31,7 +30,6 @@ const CODE: i16 = 153;
 const ROWS: usize = 720;
 const GATE_M: f32 = 250.0;
 
-const MINUTE_MS: i64 = 60_000;
 /// A picture older than this isn't shown at all.
 pub const GONE_MS: i64 = 30 * MINUTE_MS;
 /// Without a look for a new one in this long, something is wrong. There's one every fifteen minutes or so.
@@ -48,6 +46,10 @@ pub struct Held {
 
 static HELD: Mutex<BTreeMap<&str, Held>> = Mutex::new(BTreeMap::new());
 
+fn all_held() -> MutexGuard<'static, BTreeMap<&'static str, Held>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The radar that covers a place, if one does.
 fn over(place: &Place) -> Option<&'static Site> {
     let site = geo::nearest_site(place.at());
@@ -62,24 +64,20 @@ pub fn renew(places: &[Place]) -> bool {
     let mut sites: Vec<&Site> = places.iter().filter_map(over).collect();
     sites.sort_by_key(|site| site.id);
     sites.dedup_by_key(|site| site.id);
-    HELD.lock().unwrap_or_else(PoisonError::into_inner).retain(|id, _| sites.iter().any(|site| site.id == *id));
+    all_held().retain(|id, _| sites.iter().any(|site| site.id == *id));
     let went: Vec<bool> = sites.iter().map(|site| renew_one(&client, site).inspect_err(|error| eprintln!("widget: {}: {error}", site.id)).is_ok()).collect();
     went.into_iter().all(|well| well)
 }
 
 fn renew_one(client: &Client, site: &'static Site) -> Result<()> {
     let asked_ms = now_ms();
-    let prefix = format!("{}_{PRODUCT}_", &site.id[1..]);
-    let since = stamp(asked_ms - GONE_MS)?;
-    let listing = client.text(&format!("{BUCKET}/?list-type=2&prefix={prefix}&start-after={prefix}{since}"))?;
-    let newest = tags(&listing, "Key").filter_map(|key| key.strip_prefix(&prefix)).filter(|time| starts(time).is_some()).max();
-    let held_ms = HELD.lock().unwrap_or_else(PoisonError::into_inner).get(site.id).map(|held| held.sweep.newest_ms);
-    let sweep = match newest {
-        Some(time) if held_ms.is_none_or(|held| starts(time).is_some_and(|ms| ms > held + MINUTE_MS)) => Some(sweep(&client.bytes(&format!("{BUCKET}/{prefix}{time}"))?, site)?),
-        // The radar may be down, which is no fault of the network's.
-        _ => None,
-    };
-    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    // Those too old to show aren't looked for.
+    let times: BTreeSet<String> = level3::times(&|url| client.bytes(url), site, PRODUCT, &stamp(asked_ms - GONE_MS)?)?;
+    let held_ms = all_held().get(site.id).map(|held| held.sweep.newest_ms);
+    // With none newer the radar may be down, which is no fault of the network's.
+    let newer = times.last().filter(|time| held_ms.is_none_or(|held| starts(time).is_some_and(|ms| ms > held + MINUTE_MS)));
+    let sweep = newer.map(|time| sweep(&client.bytes(&format!("{BUCKET}/{}", key(site, PRODUCT, time)))?, site)).transpose()?;
+    let mut held = all_held();
     if let Some(sweep) = sweep {
         note_time(site, sweep.newest_ms);
         held.insert(site.id, Held { sweep: Arc::new(sweep), checked_ms: asked_ms });
@@ -116,8 +114,8 @@ fn note_time(site: &Site, ms: i64) {
 
 /// `is_blank` is whether the home screen has no picture from before.
 pub fn draw(look: &Look, place: &Place, is_blank: bool, now_ms: i64) -> Drawn {
-    let Some(site) = over(place) else { return said(look, place, "No radar here covers this place.", None) };
-    let held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(site) = over(place) else { return only_words(look, place, "No radar here covers this place.") };
+    let held = all_held();
     let last_ms = times().get(site.id).copied().filter(|_| !is_blank);
     draw_held(look, place, site, held.get(site.id), last_ms, now_ms)
 }
@@ -125,10 +123,10 @@ pub fn draw(look: &Look, place: &Place, is_blank: bool, now_ms: i64) -> Drawn {
 /// `last_ms` is when the picture on the home screen is from, even if what it was drawn from is no longer held.
 pub fn draw_held(look: &Look, place: &Place, site: &Site, held: Option<&Held>, last_ms: Option<i64>, now_ms: i64) -> Drawn {
     let from = held.map(|held| held.sweep.newest_ms).or(last_ms);
-    let Some(from_ms) = from else { return said(look, place, "No radar picture yet.\n\nTap to see it live in Doppler.", None) };
+    let Some(from_ms) = from else { return only_words(look, place, "No radar picture yet.\n\nTap to see it live in Doppler.") };
     // A clock that has been set back would keep it for too long.
     if !(-5 * MINUTE_MS..GONE_MS).contains(&(now_ms - from_ms)) {
-        return said(look, place, &format!("The last radar picture, from {}, is too old to show.\n\nTap to see it live in Doppler.", clock(from_ms)), None);
+        return only_words(look, place, &format!("The last radar picture, from {}, is too old to show.\n\nTap to see it live in Doppler.", clock(from_ms)));
     }
     let gone_ms = from_ms + GONE_MS;
     // The home screen still has the picture that was drawn from it.
@@ -137,16 +135,13 @@ pub fn draw_held(look: &Look, place: &Place, site: &Site, held: Option<&Held>, l
     let mut picture = Picture::default();
     around(&mut picture, look, place, site, held, is_late);
     let time = clock(from_ms);
-    let spoken = if is_late { format!("{}. Not updated. Radar from {time}. Tap for live radar.", place.name) } else { format!("{}. Radar from {time}. Not live. Tap for live radar.", place.name) };
+    let spoken = if is_late {
+        format!("{}. Not updated. Radar from {time}. Tap for live radar.", place.name)
+    } else {
+        format!("{}. Radar from {time}. Not live. Tap for live radar.", place.name)
+    };
     let late_ms = (!is_late).then_some(held.checked_ms + LATE_MS);
     Drawn { picture, spoken, again_ms: late_ms.into_iter().chain([gone_ms]).min() }
-}
-
-fn said(look: &Look, place: &Place, words: &str, again_ms: Option<i64>) -> Drawn {
-    let mut picture = Picture::default();
-    picture.fill([0.0, 0.0, look.size[0], look.size[1]], 0.0, look.theme.widget());
-    say(&mut picture, look, &place.name, words);
-    Drawn { picture, spoken: format!("{}. {}", place.name, words.replace("\n\n", " ")), again_ms }
 }
 
 fn around(p: &mut Picture, look: &Look, place: &Place, site: &Site, held: &Held, is_late: bool) {
@@ -250,7 +245,14 @@ fn lines(p: &mut Picture, look: &Look, size: [f32; 2], camera: Camera) {
     let paint = look.theme.paint();
     let [ink, halo, road] = [paint.ink, paint.halo, paint.road].map(|c| Color::srgb(land_rgb(c)));
     let (parts, place, within) = (basemap::parts(), placing(camera, size), covered(camera, size));
-    let strokes = [(Layer::County, 1.0, ink.alpha(0.2)), (Layer::Road, 2.6, halo.alpha(0.3)), (Layer::Road, 1.1, road.alpha(0.55)), (Layer::Coast, 1.0, ink.alpha(0.2)), (Layer::State, 3.0, halo.alpha(0.32)), (Layer::State, 1.1, ink.alpha(0.42))];
+    let strokes = [
+        (Layer::County, 1.0, ink.alpha(0.2)),
+        (Layer::Road, 2.6, halo.alpha(0.3)),
+        (Layer::Road, 1.1, road.alpha(0.55)),
+        (Layer::Coast, 1.0, ink.alpha(0.2)),
+        (Layer::State, 3.0, halo.alpha(0.32)),
+        (Layer::State, 1.1, ink.alpha(0.42)),
+    ];
     for (layer, width, color) in strokes {
         let runs = joined(parts.lines(layer, within)).into_iter().map(|run| run.into_iter().map(&place).collect::<Vec<_>>()).collect::<Vec<_>>();
         if !runs.is_empty() {
@@ -289,7 +291,17 @@ fn names(p: &mut Picture, t: Theme, size: [f32; 2], camera: Camera, look: &Look,
             continue;
         }
         let color = t.ink().alpha(if town.population >= 200_000 { 0.96 } else { 0.82 });
-        p.write(Words { text: town.name.into(), at: [room[0], room[1]], wide: 2.0 * half, lines: 1, align: Align::Middle, size: words, weight: 600, color, halo: Some(t.name_halo()) });
+        p.write(Words {
+            text: town.name.into(),
+            at: [room[0], room[1]],
+            wide: 2.0 * half,
+            lines: 1,
+            align: Align::Middle,
+            size: words,
+            weight: 600,
+            color,
+            halo: Some(t.name_halo()),
+        });
         taken.push(room);
         if taken.len() == MOST {
             break;
@@ -301,13 +313,10 @@ fn names(p: &mut Picture, t: Theme, size: [f32; 2], camera: Camera, look: &Look,
 mod tests {
     use super::*;
     use crate::widgets::example;
+    use crate::widgets::tests::text;
 
     fn look() -> Look {
         Look { size: [348.0, 350.0], words: 1.0, theme: Theme::Dark, density: 1.0 }
-    }
-
-    fn text(drawn: &Drawn) -> String {
-        drawn.picture.marks.iter().filter_map(|mark| if let Mark::Words(words) = mark { Some(words.text.as_str()) } else { None }).collect::<Vec<_>>().join(" | ")
     }
 
     #[test]
@@ -315,7 +324,10 @@ mod tests {
         let site = geo::site("KATX").unwrap();
         let sweep = sweep(include_bytes!("../../assets/example-radar.bin"), site).unwrap();
         assert_eq!(Some(sweep.newest_ms), starts("2026_12_28_00_58_14"));
-        let near = (0..720).flat_map(|row| (4..400).map(move |gate| (gate as f64 * 250.0, row as f64 / 2.0))).filter_map(|(away, bearing)| sweep.sample(away, bearing, false)).collect::<Vec<f32>>();
+        let near = (0..720)
+            .flat_map(|row| (4..400).map(move |gate| (gate as f64 * 250.0, row as f64 / 2.0)))
+            .filter_map(|(away, bearing)| sweep.sample(away, bearing, false))
+            .collect::<Vec<f32>>();
         assert!(near.len() > 1000 && near.iter().all(|dbz| (-32.0..80.0).contains(dbz)), "{}", near.len());
         assert!(super::sweep(b"nonsense", site).is_err());
     }

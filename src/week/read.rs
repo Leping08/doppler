@@ -234,6 +234,70 @@ impl Forecast {
     }
 }
 
+/// What the service has for a spot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Spot {
+    Covered(Links),
+    None(Nowhere),
+}
+
+/// Why there's no forecast somewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Nowhere {
+    /// Outside the United States and its territories.
+    Abroad,
+    /// It has forecasts for boats there, but none of this kind.
+    AtSea,
+    /// It's in the country, and yet the service has none for it.
+    Missing,
+}
+
+/// Where a spot's forecasts are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Links {
+    pub halves: String,
+    pub hours: Option<String>,
+    #[serde(with = "jiff::fmt::serde::tz::optional")]
+    pub zone: Option<TimeZone>,
+}
+
+/// The half days, on the clock of the place's own time zone if that's known.
+pub fn forecast(json: &[u8], zone: Option<TimeZone>) -> Result<Forecast> {
+    let given = serde_json::from_slice::<Answer>(json)?.properties;
+    let made = given.update_time.or(given.generated_at).ok_or("a forecast that doesn't say when it was made")?;
+    let zone = zone.or_else(|| given.periods.iter().find_map(|half| clock_of(half.start_time.as_deref()?))).ok_or("a forecast on no known clock")?;
+    Ok(Forecast { made, zone, halves: periods(given.periods)? })
+}
+
+pub fn hours(json: &[u8]) -> Result<Vec<Period>> {
+    periods(serde_json::from_slice::<Answer>(json)?.properties.periods)
+}
+
+pub fn spot(json: &[u8]) -> Result<Spot> {
+    #[derive(Deserialize)]
+    struct Answer {
+        properties: Properties,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Properties {
+        r#type: Option<String>,
+        forecast: Option<String>,
+        forecast_hourly: Option<String>,
+        time_zone: Option<String>,
+    }
+    let given = serde_json::from_slice::<Answer>(json)?.properties;
+    // Only ever the service's own, whatever an answer says.
+    let own = |link: String| Some(link).filter(|link| link.starts_with(crate::zones::SERVICE));
+    let Some(halves) = given.forecast.and_then(own) else {
+        return Ok(Spot::None(if given.r#type.as_deref() == Some("marine") { Nowhere::AtSea } else { Nowhere::Missing }));
+    };
+    let zone = given.time_zone.and_then(|name| TimeZone::get(&name).ok());
+    Ok(Spot::Covered(Links { halves, hours: given.forecast_hourly.and_then(own), zone }))
+}
+
+// ---- as it's given
+
 #[derive(Deserialize)]
 struct Answer {
     properties: Properties,
@@ -341,7 +405,14 @@ fn without(words: &str, wind: bool, chance: bool) -> String {
         let speaks_of_wind = sentence.to_lowercase().contains("wind") && ["mph", "km/h"].iter().any(|unit| sentence.contains(unit));
         wind && speaks_of_wind || chance && sentence.starts_with("Chance of precipitation is")
     };
-    words.trim().trim_end_matches('.').split(". ").filter(|sentence| !sentence.is_empty() && !told(sentence)).map(|sentence| format!("{sentence}.")).collect::<Vec<_>>().join(" ")
+    words
+        .trim()
+        .trim_end_matches('.')
+        .split(". ")
+        .filter(|sentence| !sentence.is_empty() && !told(sentence))
+        .map(|sentence| format!("{sentence}."))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The periods that can be read, in order.
@@ -354,68 +425,6 @@ fn periods(given: Vec<Given>) -> Result<Vec<Period>> {
 /// The clock its times were written by, for a place whose time zone isn't known.
 fn clock_of(time: &str) -> Option<TimeZone> {
     Some(TimeZone::fixed(Pieces::parse(time).ok()?.to_numeric_offset()?))
-}
-
-/// The half days, on the clock of the place's own time zone if that's known.
-pub fn forecast(json: &[u8], zone: Option<TimeZone>) -> Result<Forecast> {
-    let given = serde_json::from_slice::<Answer>(json)?.properties;
-    let made = given.update_time.or(given.generated_at).ok_or("a forecast that doesn't say when it was made")?;
-    let zone = zone.or_else(|| given.periods.iter().find_map(|half| clock_of(half.start_time.as_deref()?))).ok_or("a forecast on no known clock")?;
-    Ok(Forecast { made, zone, halves: periods(given.periods)? })
-}
-
-pub fn hours(json: &[u8]) -> Result<Vec<Period>> {
-    periods(serde_json::from_slice::<Answer>(json)?.properties.periods)
-}
-
-/// What the service has for a spot.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Spot {
-    Covered(Links),
-    None(Nowhere),
-}
-
-/// Why there's no forecast somewhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Nowhere {
-    /// Outside the United States and its territories.
-    Abroad,
-    /// It has forecasts for boats there, but none of this kind.
-    AtSea,
-    /// It's in the country, and yet the service has none for it.
-    Missing,
-}
-
-/// Where a spot's forecasts are.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Links {
-    pub halves: String,
-    pub hours: Option<String>,
-    #[serde(with = "jiff::fmt::serde::tz::optional")]
-    pub zone: Option<TimeZone>,
-}
-
-pub fn spot(json: &[u8]) -> Result<Spot> {
-    #[derive(Deserialize)]
-    struct Answer {
-        properties: Properties,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Properties {
-        r#type: Option<String>,
-        forecast: Option<String>,
-        forecast_hourly: Option<String>,
-        time_zone: Option<String>,
-    }
-    let given = serde_json::from_slice::<Answer>(json)?.properties;
-    // Only ever the service's own, whatever an answer says.
-    let own = |link: String| Some(link).filter(|link| link.starts_with(crate::zones::SERVICE));
-    let Some(halves) = given.forecast.and_then(own) else {
-        return Ok(Spot::None(if given.r#type.as_deref() == Some("marine") { Nowhere::AtSea } else { Nowhere::Missing }));
-    };
-    let zone = given.time_zone.and_then(|name| TimeZone::get(&name).ok());
-    Ok(Spot::Covered(Links { halves, hours: given.forecast_hourly.and_then(own), zone }))
 }
 
 #[cfg(test)]
@@ -450,9 +459,13 @@ mod tests {
     fn a_real_forecast_becomes_seven_days_with_highs_and_lows() {
         let forecast = example::forecast();
         let days = forecast.days(example::now());
-        let expected = [("Sun 27", 44, 28), ("Mon 28", 45, 31), ("Tue 29", 44, 34), ("Wed 30", 47, 39), ("Thu 31", 50, 39), ("Fri 1", 51, 36), ("Sat 2", 42, 29)];
+        let expected =
+            [("Sun 27", 44, 28), ("Mon 28", 45, 31), ("Tue 29", 44, 34), ("Wed 30", 47, 39), ("Thu 31", 50, 39), ("Fri 1", 51, 36), ("Sat 2", 42, 29)];
         assert_eq!(told(&days), expected.map(|(date, high, low)| (date.to_owned(), Some(high), Some(low))));
-        assert_eq!(days.iter().map(|day| day.main().kind).collect::<Vec<_>>(), [Kind::Clear, Kind::MostlyCloudy, Kind::MostlyCloudy, Kind::Snow, Kind::Rain, Kind::Rain, Kind::Mixed]);
+        assert_eq!(
+            days.iter().map(|day| day.main().kind).collect::<Vec<_>>(),
+            [Kind::Clear, Kind::MostlyCloudy, Kind::MostlyCloudy, Kind::Snow, Kind::Rain, Kind::Rain, Kind::Mixed]
+        );
         assert_eq!(days.iter().map(|day| day.chance().unwrap()).collect::<Vec<_>>(), example::CHANCES);
         assert_eq!(forecast.made, time("2026-12-27T18:31:24Z"));
     }
@@ -468,7 +481,12 @@ mod tests {
 
     #[test]
     fn what_is_left_of_the_night_before_dawn_belongs_to_the_day_before() {
-        let forecast = made_of(&[("2026-12-28T02:00:00-07:00", false, 20), ("2026-12-28T06:00:00-07:00", true, 45), ("2026-12-28T18:00:00-07:00", false, 31), ("2026-12-29T06:00:00-07:00", true, 44)]);
+        let forecast = made_of(&[
+            ("2026-12-28T02:00:00-07:00", false, 20),
+            ("2026-12-28T06:00:00-07:00", true, 45),
+            ("2026-12-28T18:00:00-07:00", false, 31),
+            ("2026-12-29T06:00:00-07:00", true, 44),
+        ]);
         let days = forecast.days(time("2026-12-28T09:30:00Z"));
         assert_eq!(told(&days), [("Sun 27".into(), None, Some(20)), ("Mon 28".into(), Some(45), Some(31)), ("Tue 29".into(), Some(44), None)]);
     }
@@ -536,7 +554,11 @@ mod tests {
         assert_eq!(temperature(&read("50"), Some("F")), Some(10.0));
         assert_eq!(temperature(&read("10"), Some("C")), Some(10.0));
         assert_eq!(temperature(&read(r#"{"unitCode":"wmoUnit:degC","value":10}"#), None), Some(10.0));
-        assert!([temperature(&read("50"), None), temperature(&read("null"), Some("F")), temperature(&read(r#"{"unitCode":"wmoUnit:degC","value":null}"#), None)].iter().all(Option::is_none));
+        assert!(
+            [temperature(&read("50"), None), temperature(&read("null"), Some("F")), temperature(&read(r#"{"unitCode":"wmoUnit:degC","value":null}"#), None)]
+                .iter()
+                .all(Option::is_none)
+        );
 
         let near = |wind: Option<Wind>, least: f64, most: f64| wind.is_some_and(|wind| (wind.least - least).abs() < 0.01 && (wind.most - most).abs() < 0.01);
         assert!(near(speeds(&read(r#""5 to 10 mph""#)), 2.235, 4.470));
@@ -562,7 +584,13 @@ mod tests {
         let bare = r#"{"properties":{"generatedAt":"2026-12-27T18:31:24+00:00","periods":[{"startTime":"2026-12-28T06:00:00-07:00","endTime":"2026-12-28T18:00:00-07:00","isDaytime":true,"probabilityOfPrecipitation":{"value":null}}]}}"#;
         let half = forecast(bare.as_bytes(), None).unwrap().halves.remove(0);
         assert_eq!((half.temperature, half.chance, half.wind, half.kind), (None, None, None, Kind::Unknown));
-        for json in ["", "{}", r#"{"properties":{"updateTime":"2026-12-27T18:31:24+00:00","periods":[]}}"#, &bare.replace("generatedAt", "at"), &bare.replace("2026-12-28T18", "2026-12-28T01")] {
+        for json in [
+            "",
+            "{}",
+            r#"{"properties":{"updateTime":"2026-12-27T18:31:24+00:00","periods":[]}}"#,
+            &bare.replace("generatedAt", "at"),
+            &bare.replace("2026-12-28T18", "2026-12-28T01"),
+        ] {
             assert!(forecast(json.as_bytes(), None).is_err(), "{json}");
         }
         let period = bare.split_once("[").unwrap().1.trim_end_matches("]}}");

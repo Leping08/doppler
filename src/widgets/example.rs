@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::layout::Look;
 use super::radar::Held;
-use super::{Drawn, HOUR_MS, Kept, Kind, draw_forecast, radar, spot};
+use super::{Drawn, HOUR_MS, Kept, Kind, MINUTE_MS, draw_forecast, radar, want};
 use crate::geo::{Point, site};
 use crate::places::Place;
 use crate::theme::Theme;
@@ -12,8 +12,6 @@ use crate::units::Units;
 use crate::week::example;
 use crate::week::feed::{Kept as Fetched, Shelf};
 use crate::week::read::{Links, Spot};
-
-const MINUTE_MS: i64 = 60_000;
 
 /// One widget, where it is in the picture, and how long after its last update it's looked at.
 pub struct Example {
@@ -42,7 +40,7 @@ pub fn forecast(days_on: i64) -> Kept {
         spot: Some(Fetched::new(Spot::Covered(links), asked_ms, None)),
         halves: Some(Fetched::new(Arc::new(halves), asked_ms, None)),
         hours: Some(Fetched::new(Arc::new(example::hours()), asked_ms, None)),
-        ..Shelf::new(spot(&city()))
+        ..Shelf::new(want(&city()))
     };
     Kept { shelf, checked_ms: Some(asked_ms) }
 }

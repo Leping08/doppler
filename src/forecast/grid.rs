@@ -4,7 +4,7 @@ use crate::geo::Point;
 use crate::net::Result;
 
 /// As the models have it.
-const EARTH_M: f64 = 6_371_229.0;
+pub const EARTH_M: f64 = 6_371_229.0;
 
 /// Cells in rows. Row and column nought is the first in the file, wherever that is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,16 +40,6 @@ pub enum Shape {
     },
 }
 
-/// An angle as one from -180 up to 180 degrees.
-fn turn(degrees: f64) -> f64 {
-    (degrees + 180.0).rem_euclid(360.0) - 180.0
-}
-
-/// The tangent of the angle halfway to the pole: 1 at the equator and nought at the pole.
-fn shrink(lat: f64) -> f64 {
-    (45.0 - lat / 2.0).to_radians().tan()
-}
-
 impl Grid {
     pub fn len(&self) -> usize {
         self.cols * self.rows
@@ -59,8 +49,8 @@ impl Grid {
     pub fn lat_lon(cols: usize, rows: usize, from: [f64; 2], to: [f64; 2], west: bool) -> Result<Self> {
         let across = if west { -(from[1] - to[1]).rem_euclid(360.0) } else { (to[1] - from[1]).rem_euclid(360.0) };
         let (lat_step, lon_step) = ((to[0] - from[0]) / (rows - 1) as f64, across / (cols - 1) as f64);
-        let sound = [from[0], to[0]].iter().all(|lat| lat.abs() <= 90.0) && lat_step.abs() > 1e-4 && lon_step.abs() > 1e-4;
-        if !sound {
+        let is_sound = [from[0], to[0]].iter().all(|lat| lat.abs() <= 90.0) && lat_step.abs() > 1e-4 && lon_step.abs() > 1e-4;
+        if !is_sound {
             return Err(format!("a grid from {from:?} to {to:?}").into());
         }
         let wraps = (lon_step.abs() * cols as f64 - 360.0).abs() < lon_step.abs() * 0.1;
@@ -71,14 +61,13 @@ impl Grid {
     /// nought where they run west or south.
     pub fn lambert(cols: usize, rows: usize, from: [f64; 2], cell_m: [f64; 2], up_lon: f64, true_lats: [f64; 2], earth_m: f64) -> Result<Self> {
         let [first, second] = true_lats.map(f64::to_radians);
-        let sound = [from[0], true_lats[0], true_lats[1]].iter().all(|lat| (1.0..89.0).contains(lat)) && cell_m.iter().all(|m| (100.0..1e6).contains(&m.abs()));
-        if !sound {
+        let is_sound =
+            [from[0], true_lats[0], true_lats[1]].iter().all(|lat| (1.0..89.0).contains(lat)) && cell_m.iter().all(|m| (100.0..1e6).contains(&m.abs()));
+        if !is_sound {
             return Err(format!("a cone at {true_lats:?} from {from:?} with cells of {cell_m:?} m").into());
         }
-        let cone = match (first - second).abs() < 1e-9 {
-            true => first.sin(),
-            false => (first.cos() / second.cos()).ln() / (shrink(true_lats[0]) / shrink(true_lats[1])).ln(),
-        };
+        let cone =
+            if (first - second).abs() < 1e-9 { first.sin() } else { (first.cos() / second.cos()).ln() / (shrink(true_lats[0]) / shrink(true_lats[1])).ln() };
         let reach_m = earth_m * first.cos() / cone / shrink(true_lats[0]).powf(cone);
         let (out_m, around) = (reach_m * shrink(from[0]).powf(cone), (cone * turn(from[1] - up_lon)).to_radians());
         let reach = cell_m.map(|m| reach_m / m);
@@ -103,8 +92,8 @@ impl Grid {
                 ([pole[0] + reach[0] * out * around.sin(), pole[1] - reach[1] * out * around.cos()], false)
             }
         };
-        let inside = (wraps || (-0.5..cols - 0.5).contains(&col)) && (-0.5..rows - 0.5).contains(&row);
-        inside.then_some([col, row])
+        let is_inside = (wraps || (-0.5..cols - 0.5).contains(&col)) && (-0.5..rows - 0.5).contains(&row);
+        is_inside.then_some([col, row])
     }
 
     /// The place at a column and row, which needn't be whole.
@@ -169,6 +158,16 @@ impl Grid {
     }
 }
 
+/// An angle as one from -180 up to 180 degrees.
+fn turn(degrees: f64) -> f64 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// The tangent of the angle halfway to the pole: 1 at the equator and nought at the pole.
+fn shrink(lat: f64) -> f64 {
+    (45.0 - lat / 2.0).to_radians().tan()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,7 +198,13 @@ mod tests {
     #[test]
     fn the_national_blends_cells_are_where_eccodes_puts_them() {
         let grid = Grid::lambert(2345, 1597, [19.229, 233.7234], [2539.703; 2], 265.0, [25.0; 2], 6_371_200.0).unwrap();
-        for ([col, row], [lat, lon]) in [([0, 0], [19.229, -126.2766]), ([2344, 0], [20.331746, -69.208228]), ([0, 1596], [53.050563, -138.373268]), ([2344, 1596], [54.372791, -59.042190]), ([1200, 800], [40.673967, -97.547110])] {
+        for ([col, row], [lat, lon]) in [
+            ([0, 0], [19.229, -126.2766]),
+            ([2344, 0], [20.331746, -69.208228]),
+            ([0, 1596], [53.050563, -138.373268]),
+            ([2344, 1596], [54.372791, -59.042190]),
+            ([1200, 800], [40.673967, -97.547110]),
+        ] {
             let [x, y] = grid.place(Point::from_lat_lon(lat, lon)).unwrap_or_else(|| panic!("{col},{row} is on the grid"));
             assert!((x - col as f64).abs() < 0.01 && (y - row as f64).abs() < 0.01, "{col},{row} came out as {x},{y}");
         }
@@ -286,7 +291,10 @@ mod tests {
                 let at = |col: usize, row: usize| grid.at(col as f64, row as f64);
                 let [across, up] = [at(col + 1, row), at(col, row + 1)].map(|next| crate::geo::distance_bearing(at(col, row), next).0);
                 let [wide, tall] = grid.cell_m(col, row);
-                assert!((wide / across - 1.0).abs() < 2e-3 && (tall.abs() / up - 1.0).abs() < 2e-3, "{col},{row}: {wide} by {tall} rather than {across} by {up}");
+                assert!(
+                    (wide / across - 1.0).abs() < 2e-3 && (tall.abs() / up - 1.0).abs() < 2e-3,
+                    "{col},{row}: {wide} by {tall} rather than {across} by {up}"
+                );
                 assert_eq!(tall > 0.0, at(col, row + 1).lat() > at(col, row).lat());
                 assert!((grid.latitude(col, row).to_degrees() - at(col, row).lat()).abs() < 1e-6);
             }

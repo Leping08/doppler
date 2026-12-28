@@ -69,7 +69,9 @@ impl Parts {
     /// One layer's lines that reach into a box, each as its two ends.
     pub fn lines(&self, layer: Layer, within: [[f32; 2]; 2]) -> impl Iterator<Item = [[f32; 2]; 2]> {
         let cells = self.cells.iter().filter(move |cell| cell.layer == layer as u32 && meet([cell.min, cell.max], within));
-        let all = cells.flat_map(|cell| (cell.start..cell.start + cell.count).map(|i| bytemuck::pod_read_unaligned::<[[f32; 2]; 2]>(&self.segments[i as usize * 16..][..16])));
+        let all = cells.flat_map(|cell| {
+            (cell.start..cell.start + cell.count).map(|i| bytemuck::pod_read_unaligned::<[[f32; 2]; 2]>(&self.segments[i as usize * 16..][..16]))
+        });
         all.filter(move |[a, b]| meet([[0, 1].map(|i| a[i].min(b[i])), [0, 1].map(|i| a[i].max(b[i]))], within))
     }
 }

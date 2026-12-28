@@ -95,18 +95,12 @@ impl Camera {
 
     pub fn project(self, p: Point, size: [f32; 2]) -> [f32; 2] {
         let s = self.scale();
-        [
-            ((p.x - self.center.x) * s) as f32 + size[0] / 2.0,
-            ((p.y - self.center.y) * s) as f32 + size[1] / 2.0,
-        ]
+        [((p.x - self.center.x) * s) as f32 + size[0] / 2.0, ((p.y - self.center.y) * s) as f32 + size[1] / 2.0]
     }
 
     pub fn unproject(self, at: [f32; 2], size: [f32; 2]) -> Point {
         let s = self.scale();
-        Point {
-            x: self.center.x + (at[0] - size[0] / 2.0) as f64 / s,
-            y: self.center.y + (at[1] - size[1] / 2.0) as f64 / s,
-        }
+        Point { x: self.center.x + (at[0] - size[0] / 2.0) as f64 / s, y: self.center.y + (at[1] - size[1] / 2.0) as f64 / s }
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32) {
@@ -164,8 +158,7 @@ pub struct Flight {
 
 impl Flight {
     pub fn new(from: Camera, to: Camera, start: f64) -> Self {
-        let screens = (to.center.x - from.center.x).hypot(to.center.y - from.center.y) * from.scale().min(to.scale()) / 1000.0;
-        Self { from, to, start, seconds: 0.45 + (screens.min(4.0) + (to.zoom - from.zoom).abs().min(4.0)) * 0.09 }
+        Self { from, to, start, seconds: 0.45 + (screens_apart(from, to).min(4.0) + (to.zoom - from.zoom).abs().min(4.0)) * 0.09 }
     }
 
     /// The camera at `now`, and whether the flight has landed.
@@ -176,12 +169,15 @@ impl Flight {
         }
         let k = t * t * t * (t * (6.0 * t - 15.0) + 10.0);
         let mix = |a: f64, b: f64| a + (b - a) * k;
-        let travel = (self.to.center.x - self.from.center.x).hypot(self.to.center.y - self.from.center.y);
-        let screens = travel * self.from.scale().min(self.to.scale()) / 1000.0;
-        let arc = (screens.max(1.0).log2() * 0.7).min(2.5) * (PI * k).sin();
+        let arc = (screens_apart(self.from, self.to).max(1.0).log2() * 0.7).min(2.5) * (PI * k).sin();
         let zoom = (mix(self.from.zoom, self.to.zoom) - arc).max(MIN_ZOOM);
         (Camera { center: Point { x: mix(self.from.center.x, self.to.center.x), y: mix(self.from.center.y, self.to.center.y) }, zoom }, false)
     }
+}
+
+/// How far a flight goes, in screens of a thousand points at the wider of its zooms.
+fn screens_apart(from: Camera, to: Camera) -> f64 {
+    (to.center.x - from.center.x).hypot(to.center.y - from.center.y) * from.scale().min(to.scale()) / 1000.0
 }
 
 /// Who runs a radar, and so what it measures and how it's published.

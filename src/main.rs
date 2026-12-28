@@ -30,9 +30,9 @@ mod layers;
 mod level3;
 mod limits;
 mod location;
+mod measuring;
 #[cfg(target_os = "macos")]
 mod memory;
-mod measuring;
 mod menu;
 mod menus;
 mod mosaic;
@@ -49,6 +49,7 @@ mod picker;
 mod places;
 mod platform;
 mod playback;
+mod polling;
 mod prefs;
 mod radar;
 mod rainfall;
@@ -61,6 +62,7 @@ mod stations;
 mod sun;
 mod sweep;
 mod theme;
+mod threads;
 mod tiles;
 mod track;
 mod ui;
@@ -70,6 +72,7 @@ mod widgets;
 mod zones;
 
 use std::cell::Cell;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use rune::{App, AppHandle, AppSpec, Key, KeyEvent, PointerEvent, Titlebar, Tx};
@@ -90,6 +93,7 @@ use picker::Picker;
 use places::{Editing, Place};
 use platform::Locator;
 use playback::Playback;
+use polling::Show;
 use radar::Radar;
 use recovery::Machine;
 use rotation::Meter;
@@ -98,6 +102,7 @@ use units::Units;
 
 const FADE_SECONDS: f64 = 0.35;
 const NOTICE_SECONDS: f64 = 7.0;
+const SETTINGS_UNREADABLE: &str = "Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Link {
@@ -276,18 +281,18 @@ impl State {
             compare: None,
             over: None,
             layers: prefs.layers,
-            cells: Default::default(),
+            cells: cells::Cells::default(),
             satellite: satellite::Satellite::new(limits::HERE.saves_mobile_data),
-            stations: Default::default(),
-            fires: Default::default(),
-            hurricanes: Default::default(),
-            rainfall: Default::default(),
+            stations: stations::Stations::default(),
+            fires: fires::Fires::default(),
+            hurricanes: hurricanes::Hurricanes::default(),
+            rainfall: rainfall::Rainfall::default(),
             forecast: forecast::view::Forecast::kept(&prefs.forecast),
-            soundings: Default::default(),
-            week: Default::default(),
-            aside: Default::default(),
-            sun: Default::default(),
-            tiles: Default::default(),
+            soundings: sounding::Soundings::default(),
+            week: week::Week::default(),
+            aside: aside::Aside::default(),
+            sun: sun::Layer::default(),
+            tiles: tiles::Tiles::default(),
             nearby: None,
             chosen_for: None,
             appearance: prefs.appearance,
@@ -303,7 +308,7 @@ impl State {
             notifications: Notifications::kept(),
             location: Location::default(),
             // The clock starts at nought.
-            notice: kept.unreadable.then_some(("Couldn\u{2019}t read your settings, so they\u{2019}re back to the usual ones", NOTICE_SECONDS)),
+            notice: kept.unreadable.then_some((SETTINGS_UNREADABLE, NOTICE_SECONDS)),
             undrawn: false,
             kept,
             app: None,
@@ -330,32 +335,54 @@ impl State {
         }
     }
 
+    /// The feed behind what's on show.
+    pub fn shown_link(&self) -> Link {
+        if self.national { self.mosaics.link } else { self.radar.link }
+    }
+
+    // ---- the line at the top
+
     /// Puts a line at the top of the map for a few seconds.
     pub fn say(&mut self, notice: &'static str) {
         self.notice = Some((notice, self.now + NOTICE_SECONDS));
     }
 
     pub fn notice(&self) -> Option<&'static str> {
-        let empty = self.measure.as_ref().is_some_and(|m| m.from.is_none());
-        let picking = self.is_picking().then(|| ui::press("Click the map where the place is", "Tap the map where the place is"));
-        // On a computer the week's panel says it.
-        let picking = picking.or((ui::on_a_phone() && self.is_picking_week()).then_some("Tap the map where you want the next 7 days"));
-        let unset = !self.national && self.rotation.as_ref().is_some_and(|r| r.at.is_none());
-        let hint = empty.then(|| ui::press("Click two points to measure between them", "Tap two points to measure between them"));
-        let hint = hint.or(self.sectioning().and_then(|s| match (s.line.from, s.line.to) {
-            (None, _) => Some(ui::press("Click two points to slice the storm between them", "Tap two points to slice the storm between them")),
-            (_, None) => Some(ui::press("Click where the slice ends", "Tap where the slice ends")),
-            _ => None,
-        }));
-        let hint = hint.or(self.soundings.on.as_ref().filter(|on| on.at.is_none()).map(|_| ui::press("Click the map to see the air above that spot", "Tap the map to see the air above that spot")));
-        let undrawn = self.undrawn.then_some("The graphics card can\u{2019}t draw the map. Warnings and alerts still work");
-        self.notice.map(|n| n.0).or(undrawn).or(picking).or(hint).or(unset.then(|| ui::press("Click where inbound meets outbound to measure rotation", "Tap where inbound meets outbound to measure rotation")))
+        let said = self.notice.map(|(words, _)| words);
+        said.or(self.undrawn.then_some("The graphics card can\u{2019}t draw the map. Warnings and alerts still work"))
+            .or_else(|| self.place_hint())
+            .or_else(|| self.tool_hint())
     }
 
-    /// The feed behind what's on show.
-    pub fn shown_link(&self) -> Link {
-        if self.national { self.mosaics.link } else { self.radar.link }
+    /// What to click while a place is being chosen.
+    fn place_hint(&self) -> Option<&'static str> {
+        if self.is_picking() {
+            return Some(ui::press("Click the map where the place is", "Tap the map where the place is"));
+        }
+        // On a computer the week's panel says it.
+        (ui::on_a_phone() && self.is_picking_week()).then_some("Tap the map where you want the next 7 days")
     }
+
+    /// What to click for the tool in use, until it has all it needs.
+    fn tool_hint(&self) -> Option<&'static str> {
+        if self.measure.as_ref().is_some_and(|m| m.from.is_none()) {
+            return Some(ui::press("Click two points to measure between them", "Tap two points to measure between them"));
+        }
+        let slice = self.sectioning().map(|s| &s.line);
+        if slice.is_some_and(|line| line.from.is_none()) {
+            return Some(ui::press("Click two points to slice the storm between them", "Tap two points to slice the storm between them"));
+        }
+        if slice.is_some_and(|line| line.to.is_none()) {
+            return Some(ui::press("Click where the slice ends", "Tap where the slice ends"));
+        }
+        if self.soundings.on.as_ref().is_some_and(|on| on.at.is_none()) {
+            return Some(ui::press("Click the map to see the air above that spot", "Tap the map to see the air above that spot"));
+        }
+        let unset = self.metering().is_some_and(|meter| meter.at.is_none());
+        unset.then(|| ui::press("Click where inbound meets outbound to measure rotation", "Tap where inbound meets outbound to measure rotation"))
+    }
+
+    // ---- the pointer
 
     fn site_at(&self, at: [f32; 2]) -> Option<&'static Site> {
         // A forecast isn't any radar's, and in the satellite's view there's none to choose between.
@@ -392,6 +419,22 @@ impl State {
             return self.close_week();
         }
         let ground = self.camera.unproject(at, self.size);
+        if self.use_tool(at, ground) {
+            return;
+        }
+        if clicks == 2 {
+            let mut to = self.camera;
+            to.zoom_about(1.0, at, self.size);
+            return self.fly(to);
+        }
+        if !self.open_mark(at) && !self.open_area(ground) {
+            self.close_cards();
+            self.selected = None;
+        }
+    }
+
+    /// Gives a click to whatever is waiting for a spot on the map, and says whether anything was.
+    fn use_tool(&mut self, at: [f32; 2], ground: Point) -> bool {
         let snapped = self.snap(at);
         if self.is_picking() {
             // Never a radar's dot: a place saved miles off would be watched in the wrong spot.
@@ -403,43 +446,58 @@ impl State {
         } else if self.soundings.on.is_some() {
             self.sound(ground);
             ui::show_clear(self, ground);
-        } else if let Some(m) = self.ruling_mut() {
+        } else if let Some(line) = self.ruling_mut() {
             // With both points set, a click starts over from there.
-            *m = match m.to {
-                None => Measure { to: Some(snapped), ..std::mem::take(m) },
+            *line = match line.to {
+                None => Measure { to: Some(snapped), ..std::mem::take(line) },
                 Some(_) => Measure { from: Some(snapped), ..Measure::default() },
             };
-        } else if clicks == 2 {
-            let mut to = self.camera;
-            to.zoom_about(1.0, at, self.size);
-            self.fly(to);
-        } else if let Some(site) = self.site_at(at) {
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Opens the mark at a point, if there's one: a radar, a place, a storm cell, a hurricane or a fire.
+    fn open_mark(&mut self, at: [f32; 2]) -> bool {
+        if let Some(site) = self.site_at(at) {
             self.open_site(site);
         } else if let Some(index) = ui::place_at(self, at) {
             self.open = Some(Open::Places);
             self.visit(index);
-        } else if let Some(id) = ui::cell_at(self, at).map(|c| c.id.clone()) {
+        } else if let Some(id) = ui::cell_at(self, at).map(|cell| cell.id.clone()) {
             self.close_cards();
             self.cells.selected = Some(id);
-        } else if let Some(id) = ui::hurricane_at(self, at).map(|h| h.id.clone()) {
+        } else if let Some(id) = ui::hurricane_at(self, at).map(|hurricane| hurricane.id.clone()) {
             self.select_hurricane(id);
         } else if let Some(id) = ui::fire_at(self, at).map(|fire| fire.id.clone()) {
-            self.close_cards();
-            self.fires.selected = Some(id);
-        } else if let Some(key) = self.warning_at(ground, |w| !w.kind.is_other()) {
+            self.select_fire(id);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Opens whatever covers the ground at a point, if anything does: a warning, burned land or a hurricane's cone.
+    fn open_area(&mut self, ground: Point) -> bool {
+        if let Some(key) = self.warning_at(ground, |w| !w.kind.is_other()) {
             self.read_warning(key);
         } else if let Some(id) = ui::burned_at(self, ground).map(|fire| fire.id.clone()) {
-            self.close_cards();
-            self.fires.selected = Some(id);
-        } else if let Some(id) = ui::cone_at(self, ground).map(|h| h.id.clone()) {
+            self.select_fire(id);
+        } else if let Some(id) = ui::cone_at(self, ground).map(|hurricane| hurricane.id.clone()) {
             self.select_hurricane(id);
         } else if let Some(key) = self.warning_at(ground, |w| w.kind.is_other() && Some(&w.key) != self.selected.as_ref()) {
             // These can cover half the map, so anything smaller comes first, and a second click puts one away.
             self.read_warning(key);
         } else {
-            self.close_cards();
-            self.selected = None;
+            return false;
         }
+        true
+    }
+
+    fn select_fire(&mut self, id: String) {
+        self.close_cards();
+        self.fires.selected = Some(id);
     }
 
     /// The most pressing warning on the map at a point.
@@ -479,7 +537,31 @@ impl State {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let dt = (now - self.now).clamp(0.0, 0.05);
-        // Ages and expiry times count along while nothing else moves.
+        let ticked = self.tick(now);
+        let moving = self.moving.step(&mut self.camera, self.size, now, dt);
+        let was_national = self.national;
+        self.update_view();
+        let refitted = self.fit();
+        self.check_nearby();
+        self.keep_up(tx.window_visible());
+        self.steer_feeds();
+        let mixing = self.fade_national(dt);
+        let turned = self.play_loop() | self.play_on();
+        let resting = self.rest_clouds();
+        self.notice = self.notice.filter(|(_, ends)| now < *ends);
+        let fading = self.is_radar_fading() || self.are_tiles_fading();
+        let jumped = moving || refitted || turned;
+        if jumped {
+            tx.instant();
+        }
+        self.refresh_menu();
+        let animating = moving || fading || mixing || resting;
+        self.wake_again(animating, tx);
+        jumped || animating || ticked || was_national != self.national
+    }
+
+    /// Moves the clock on, and says whether a new second began: ages and expiry times count along while nothing else moves.
+    fn tick(&mut self, now: f64) -> bool {
         let ticked = now.floor() != self.now.floor();
         self.now = now;
         if ticked {
@@ -488,32 +570,25 @@ impl State {
             self.keep_prefs();
             self.tend_week();
         }
-        let moving = self.moving.step(&mut self.camera, self.size, now, dt);
-        let was_national = self.national;
-        self.update_view();
-        let refitted = self.fit();
-        self.check_nearby();
-        self.keep_up(tx.window_visible());
+        ticked
+    }
+
+    /// Tells the feeds that follow the view what it needs now.
+    fn steer_feeds(&mut self) {
         self.steer_satellite();
         self.steer_tiles();
         self.steer_forecast();
         self.steer_sounding();
-        let mixing = self.fade_national(dt);
-        let turned = self.play_loop() | self.play_on();
-        let resting = self.rest_clouds();
-        self.notice = self.notice.filter(|n| now < n.1);
-        let fading = self.radar_fading() || self.tiles_fading();
-        if moving || refitted || turned {
-            tx.instant();
+    }
+
+    /// Asks for the next poll: at once while something moves, or else when something is next due.
+    fn wake_again(&self, animating: bool, tx: &mut Tx) {
+        if animating {
+            return tx.wake_after(Duration::ZERO);
         }
-        self.refresh_menu();
-        if moving || fading || mixing || resting {
-            tx.wake_after(Duration::ZERO);
-        } else {
-            let due = [self.playback.next_frame, self.forecast.next_frame.filter(|at| *at > now), self.sounding_due()].into_iter().flatten();
-            tx.wake_at(due.fold(now.floor() + 1.0, f64::min));
-        }
-        moving || refitted || fading || mixing || resting || ticked || turned || was_national != self.national
+        let next_second = self.now.floor() + 1.0;
+        let due = [self.playback.next_frame, self.forecast.next_frame.filter(|at| *at > self.now), self.sounding_due()];
+        tx.wake_at(due.into_iter().flatten().fold(next_second, f64::min));
     }
 
     fn on_key(&mut self, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -533,89 +608,161 @@ impl State {
             return true;
         }
         match &e.key {
-            Key::Text(t) => match Command::for_key(t) {
-                Some(command) => self.run_or_explain(command, tx),
-                None => return false,
-            },
+            Key::Text(text) => {
+                let Some(command) = Command::for_key(text) else { return false };
+                self.run_or_explain(command, tx);
+            }
             Key::Left => self.run(Command::StepBack, tx),
             Key::Right => self.run(Command::StepForward, tx),
             Key::Up => self.run_or_explain(Command::HigherTilt, tx),
             Key::Down => self.run_or_explain(Command::LowerTilt, tx),
-            Key::Escape if self.picker.is_some() => self.picker = None,
-            Key::Escape if self.close_menu() => {}
-            Key::Escape if self.nearby_card().is_some() => self.close_nearby_card(),
-            Key::Escape if self.metering().is_some() => self.rotation = None,
-            Key::Escape if self.sectioning().is_some() => self.section = None,
-            Key::Escape if self.measure.is_some() => self.measure = None,
-            Key::Escape if self.soundings.on.is_some() => self.close_sounding(),
-            Key::Escape if self.editing.is_some() => self.editing = None,
-            Key::Escape if self.is_open(Open::Places) || self.is_open(Open::Week) => self.open = None,
-            Key::Escape if self.forecast.credit_open => self.forecast.credit_open = false,
-            Key::Escape if self.selected_fire().is_some() => self.fires.selected = None,
-            Key::Escape if self.selected_hurricane().is_some() => self.hurricanes.selected = None,
-            Key::Escape if self.is_replaced() => self.show_live(),
-            Key::Escape if self.selected_cell().is_some() => self.cells.selected = None,
-            Key::Escape if self.selected.is_some() => self.selected = None,
-            Key::Escape if self.list_open => self.list_open = false,
+            Key::Escape => return self.close_topmost(),
             _ => return false,
         }
         true
     }
+
+    /// Closes one thing, the topmost first, and says whether there was anything to close.
+    fn close_topmost(&mut self) -> bool {
+        if self.picker.is_some() {
+            self.picker = None;
+        } else if self.close_menu() {
+            return true;
+        } else if self.nearby_card().is_some() {
+            self.close_nearby_card();
+        } else if self.metering().is_some() {
+            self.rotation = None;
+        } else if self.sectioning().is_some() {
+            self.section = None;
+        } else if self.measure.is_some() {
+            self.measure = None;
+        } else if self.soundings.on.is_some() {
+            self.close_sounding();
+        } else if self.editing.is_some() {
+            self.editing = None;
+        } else if self.has_side_panel() {
+            self.open = None;
+        } else if self.forecast.credit_open {
+            self.forecast.credit_open = false;
+        } else if self.selected_fire().is_some() {
+            self.fires.selected = None;
+        } else if self.selected_hurricane().is_some() {
+            self.hurricanes.selected = None;
+        } else if self.is_replaced() {
+            self.show_live();
+        } else if self.selected_cell().is_some() {
+            self.cells.selected = None;
+        } else if self.selected.is_some() {
+            self.selected = None;
+        } else if self.list_open {
+            self.list_open = false;
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// There's nothing more to wait for, for a snapshot.
+    fn is_settled(&self) -> bool {
+        // Without a network there is nothing to wait for.
+        if !self.is_online() {
+            return true;
+        }
+        let has_radar = !self.layers.radar || (!self.national || !self.mosaics.list.is_empty()) && self.is_radar_settled();
+        self.warnings.link() == Link::Live
+            && has_radar
+            && Layer::ALL.into_iter().all(|layer| self.is_layer_settled(layer))
+            && self.rainfall.is_settled()
+            && self.is_forecast_settled()
+            && self.is_sounding_settled()
+            && self.is_week_settled()
+            && self.are_tiles_settled()
+    }
 }
 
+// ---- the feeds
+
 fn start_feeds(app: AppHandle<State>) {
-    let radar = app.clone();
-    let feed = feed::start(move |site, update| radar.update(move |s, _| {
-        s.hear_radar(site, update);
-        s.refresh_menu();
-    }));
-    let [storms_feed, others_feed] = [Source::Storms, Source::Others].map(|source| {
-        let warnings = app.clone();
-        alerts::start(source, move |asked_ms, list| {
-            warnings.update(move |s, _| {
-                if !s.staged {
-                    s.hear_alerts(source, asked_ms, list);
-                }
-            })
-        })
-    });
-    let national = app.clone();
-    let national_feed = mosaic::start(move |update| national.update(move |s, _| {
-        s.hear_national(update);
-        s.refresh_menu();
-    }));
-    let zoned = app.clone();
-    let zone_finder = zones::Finder::start(move |at, found, time_zone| {
-        zoned.update(move |s, _| {
-            if found.is_some() || time_zone.is_some() {
-                s.hear_time_zone(&at, time_zone.as_deref());
-            }
-            s.hear_zones(&at, found);
-        })
-    });
+    let radar = start_radar(&app);
+    let [storms, others] = [Source::Storms, Source::Others].map(|source| start_warnings(source, &app));
+    let national = start_national(&app);
+    let zone_finder = start_zone_finder(&app);
     Layer::ALL.into_iter().for_each(|layer| layer.start(&app));
     rainfall::start(&app);
     forecast::feed::start(&app);
     sounding::start(&app);
     week::start(&app);
     tiles::start(&app);
-    let located = app.clone();
-    let permitted = app.clone();
     let own = app.clone();
     app.update(move |s, _| {
-        s.location.locator = Some(Locator::new(move |found| located.update(move |s, _| s.hear_location(found))));
+        s.location.locator = Some(locator(&own));
         // A snapshot shows the permission its scene sets, and never posts.
-        s.notifications.notifier = (!rune::is_headless()).then(|| Notifier::new(move |p| permitted.update(move |s, _| s.hear_permission(p))));
+        s.notifications.notifier = (!rune::is_headless()).then(|| notifier(&own));
         s.check_alerts();
         s.zone_finder = Some(zone_finder);
         s.app = Some(own);
-        s.radar.feed = Some(feed);
-        (s.warnings.storms.feed, s.warnings.others.feed) = (Some(storms_feed), Some(others_feed));
-        s.mosaics.feed = Some(national_feed);
-        s.tell_national(mosaic::Show::of(s.mosaics.wanted));
+        s.radar.feed = Some(radar);
+        (s.warnings.storms.feed, s.warnings.others.feed) = (Some(storms), Some(others));
+        s.mosaics.feed = Some(national);
+        s.tell_national(Show::of(s.mosaics.wanted));
         s.ask();
     });
 }
+
+fn start_radar(app: &AppHandle<State>) -> feed::Feed {
+    let app = app.clone();
+    feed::start(move |site, update| {
+        app.update(move |s, _| {
+            s.hear_radar(site, update);
+            s.refresh_menu();
+        })
+    })
+}
+
+fn start_warnings(source: Source, app: &AppHandle<State>) -> Sender<alerts::Ask> {
+    let app = app.clone();
+    alerts::start(source, move |asked_ms, list| {
+        app.update(move |s, _| {
+            if !s.staged {
+                s.hear_alerts(source, asked_ms, list);
+            }
+        })
+    })
+}
+
+fn start_national(app: &AppHandle<State>) -> Sender<Show> {
+    let app = app.clone();
+    mosaic::start(move |update| {
+        app.update(move |s, _| {
+            s.hear_national(update);
+            s.refresh_menu();
+        })
+    })
+}
+
+fn start_zone_finder(app: &AppHandle<State>) -> zones::Finder {
+    let app = app.clone();
+    zones::Finder::start(move |at, found, time_zone| {
+        app.update(move |s, _| {
+            if found.is_some() || time_zone.is_some() {
+                s.hear_time_zone(&at, time_zone.as_deref());
+            }
+            s.hear_zones(&at, found);
+        })
+    })
+}
+
+fn locator(app: &AppHandle<State>) -> Locator {
+    let app = app.clone();
+    Locator::new(move |found| app.update(move |s, _| s.hear_location(found)))
+}
+
+fn notifier(app: &AppHandle<State>) -> Notifier {
+    let app = app.clone();
+    Notifier::new(move |permission| app.update(move |s, _| s.hear_permission(permission)))
+}
+
+// ---- the app
 
 #[cfg(target_os = "macos")]
 #[global_allocator]
@@ -634,6 +781,19 @@ fn main() {
     if std::env::args().any(|arg| arg == "--map-check") {
         return check::main();
     }
+    let app = app();
+    app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());
+    notify::on_click(app.handle());
+    platform::stay_prompt();
+    if platform::HAS_MENU_BAR {
+        menu::start(app.handle());
+    }
+    start_feeds(app.handle());
+    platform::run(app);
+}
+
+/// The app and its window, with nothing started yet.
+fn app() -> App<State> {
     let spec = AppSpec {
         // On a small screen, the controls at the bottom matter more than room between them and the top.
         min_size: Some((ui::LEAST_W, platform::that_fits((ui::LEAST_W, 560.0)).1)),
@@ -651,26 +811,7 @@ fn main() {
         .on_power(State::on_power)
         .on_network_change(State::on_network)
         .on_open_url(|s: &mut State, link: &str, _: &mut Tx| s.hear_link(link))
-        .settle_ready(Duration::from_secs(20), |s: &State| {
-            // Without a network there is nothing to wait for.
-            !s.online()
-                || s.warnings.link() == Link::Live
-                    && (!s.layers.radar || (!s.national || !s.mosaics.list.is_empty()) && s.radar_settled())
-                    && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
-                    && s.rainfall.settled()
-                    && s.forecast_settled()
-                    && s.sounding_settled()
-                    && s.week_settled()
-                    && s.tiles_settled()
-        });
+        .settle_ready(Duration::from_secs(20), State::is_settled);
     // Edit and Window. `menu` adds the rest.
-    let app = if platform::HAS_MENU_BAR { app.standard_menus() } else { app };
-    app.handle().set_color_scheme(prefs::Kept::load().saved.appearance.scheme());
-    notify::on_click(app.handle());
-    platform::stay_prompt();
-    if platform::HAS_MENU_BAR {
-        menu::start(app.handle());
-    }
-    start_feeds(app.handle());
-    platform::run(app);
+    if platform::HAS_MENU_BAR { app.standard_menus() } else { app }
 }

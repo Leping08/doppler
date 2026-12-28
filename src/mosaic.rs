@@ -6,13 +6,15 @@
 use std::io::{BufReader, Read};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use crate::feed::{HISTORY_SECONDS, parallel, tags};
 use crate::geo::Point;
 use crate::net::{Client, Result};
-use crate::recovery::{Connection, Woke};
+use crate::polling::Show;
+use crate::recovery::{Connection, Woke, now_ms};
+use crate::threads;
 
 pub const BUCKET: &str = "https://noaa-mrms-pds.s3.amazonaws.com";
 const PRODUCT: &str = "MergedBaseReflectivityQC_00.50";
@@ -66,30 +68,6 @@ pub enum Update {
     /// Every picture held, oldest first, and whether the past hour is all there.
     Pictures(Vec<Mosaic>, bool),
     Offline,
-}
-
-/// What the national feed should do.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Show {
-    On,
-    /// The view has left. Its pictures are dropped after a while.
-    Off,
-    /// No one is looking. Keep the pictures, but fetch no more.
-    Paused,
-    /// Time or the network was lost: try now, if it's on.
-    Again,
-}
-
-impl Show {
-    pub fn of(on: bool) -> Self {
-        if on { Self::On } else { Self::Off }
-    }
-
-    pub fn hear(&mut self, ask: Self) {
-        if ask != Self::Again {
-            *self = ask;
-        }
-    }
 }
 
 /// The mosaic covers the lower 48 states and their surroundings.
@@ -187,108 +165,126 @@ fn halved(codes: &[u8], cols: usize) -> Vec<u8> {
     half
 }
 
+// ---- the feed
+
 /// Starts the thread. Tell it when the national view is on show, and when it isn't.
 pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Show> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("mosaic".into()).spawn(move || run(&rx, publish)).expect("spawn the mosaic thread");
-    tx
+    threads::listen("mosaic", move |asks| Feed::new(asks).run(&publish))
 }
 
-fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let mut connection = Connection::new();
-    let mut held: Vec<Mosaic> = Vec::new();
-    let mut show = Show::Off;
-    loop {
-        let mut pause = LINGER;
-        if show == Show::On {
-            match refresh(&connection.client, &mut held, asks, &mut show, &publish) {
-                Ok(true) => {
-                    connection.reconnect();
-                    continue;
-                }
-                Ok(false) => {
-                    connection.worked();
-                    // The view may have left meanwhile.
-                    if show == Show::On {
-                        pause = POLL;
-                    }
-                }
-                Err(error) => {
-                    eprintln!("mosaic: {error}");
-                    publish(Update::Offline);
-                    pause = connection.failed();
-                }
+struct Feed {
+    asks: Receiver<Show>,
+    connection: Connection,
+    show: Show,
+    /// Oldest first.
+    held: Vec<Mosaic>,
+}
+
+impl Feed {
+    fn new(asks: Receiver<Show>) -> Self {
+        Self { asks, connection: Connection::new(), show: Show::Off, held: Vec::new() }
+    }
+
+    fn run(mut self, publish: &impl Fn(Update)) {
+        loop {
+            let Some(pause) = self.step(publish) else { continue };
+            match self.connection.wait(&self.asks, pause) {
+                Woke::Asked(asked) => asked.into_iter().for_each(|ask| self.hear(ask)),
+                Woke::Due => self.drop_unwatched(publish),
+                Woke::Slept => {}
+                Woke::Quit => return,
             }
-        }
-        match connection.wait(asks, pause) {
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask == Show::Again {
-                        connection.reconnect();
-                    }
-                    show.hear(ask);
-                }
-            }
-            Woke::Slept => {}
-            Woke::Due if show == Show::Off && !held.is_empty() => {
-                held.clear();
-                publish(Update::Pictures(Vec::new(), false));
-            }
-            Woke::Due => {}
-            Woke::Quit => return,
         }
     }
-}
 
-/// Fetches what the past hour lacks, the newest picture first, until the view leaves. Says whether
-/// it was asked to start again, on new connections.
-fn refresh(client: &Client, held: &mut Vec<Mosaic>, asks: &Receiver<Show>, show: &mut Show, publish: &impl Fn(Update)) -> Result<bool> {
-    let since = jiff::Timestamp::now().as_millisecond() - HISTORY_SECONDS * 1000;
-    let after = jiff::Timestamp::from_millisecond(since)?.strftime("%Y%m%d/MRMS_").to_string();
-    let after = format!("CONUS/{PRODUCT}/{after}{PRODUCT}_{}", jiff::Timestamp::from_millisecond(since)?.strftime("%Y%m%d-%H%M%S"));
-    let url = format!("{BUCKET}/?list-type=2&prefix=CONUS/{PRODUCT}/&start-after={after}");
-    let listing = client.text(&url)?;
-    let keys: Vec<(i64, String)> = tags(&listing, "Key").filter_map(|k| Some((time_of(k)?, k.to_owned()))).collect();
-    let times: Vec<i64> = keys.iter().map(|k| k.0).collect();
-    let newest = *times.last().ok_or("no recent national picture")?;
-    let keep = kept(&times);
-    held.retain(|m| keep.contains(&m.ms));
+    /// Catches up if it's on show, and says how long to wait before the next step: `None` if it was told something else
+    /// meanwhile, which can't wait.
+    fn step(&mut self, publish: &impl Fn(Update)) -> Option<Duration> {
+        if self.show != Show::On {
+            return Some(LINGER);
+        }
+        match self.refresh(publish) {
+            Ok(false) => None,
+            Ok(true) => {
+                self.connection.worked();
+                Some(POLL)
+            }
+            Err(error) => {
+                eprintln!("mosaic: {error}");
+                publish(Update::Offline);
+                Some(self.connection.failed())
+            }
+        }
+    }
 
-    let missing: Vec<&(i64, String)> = keys.iter().rev().filter(|k| keep.contains(&k.0) && held.iter().all(|m| m.ms != k.0)).collect();
-    // The newest goes alone, so that it shows at once.
-    let (first, rest) = missing.split_at(missing.first().is_some_and(|k| k.0 == newest) as usize);
-    for batch in first.chunks(1).chain(rest.chunks(WORKERS)) {
-        let fetch = |&&(ms, ref key): &&(i64, String)| {
-            let codes = codes(&client.bytes(&format!("{BUCKET}/{key}"))?, code)?;
-            let half = Grid::pack(COLS / 2, CELL_DEG * 2.0, &halved(&codes, COLS));
-            Ok(Mosaic { ms, full: Arc::new(Grid::pack(COLS, CELL_DEG, &codes)), half: Arc::new(half) })
-        };
-        let before = held.len();
-        for (key, picture) in batch.iter().zip(parallel(batch, fetch)) {
+    fn hear(&mut self, ask: Show) {
+        if ask == Show::Again {
+            self.connection.reconnect();
+        }
+        self.show.hear(ask);
+    }
+
+    fn drop_unwatched(&mut self, publish: &impl Fn(Update)) {
+        if self.show == Show::Off && !self.held.is_empty() {
+            self.held.clear();
+            publish(Update::Pictures(Vec::new(), false));
+        }
+    }
+
+    /// Fetches what the past hour lacks, the newest picture first. Says whether it got to the end, rather than being
+    /// told to stop or to start again.
+    fn refresh(&mut self, publish: &impl Fn(Update)) -> Result<bool> {
+        let url = listing(PRODUCT, now_ms() - HISTORY_SECONDS * 1000)?;
+        let files: Vec<File> = files(&self.connection.client.text(&url)?).collect();
+        let times: Vec<i64> = files.iter().map(|file| file.0).collect();
+        let newest = *times.last().ok_or("no recent national picture")?;
+        let keep = kept(&times);
+        self.held.retain(|m| keep.contains(&m.ms));
+
+        let missing: Vec<&File> = files.iter().rev().filter(|file| keep.contains(&file.0) && self.held.iter().all(|m| m.ms != file.0)).collect();
+        // The newest goes alone, so that it shows at once.
+        let (first, rest) = missing.split_at(missing.first().is_some_and(|file| file.0 == newest) as usize);
+        for batch in first.chunks(1).chain(rest.chunks(WORKERS)) {
+            if !self.fetch(batch, newest)? {
+                // None came: is the network still there?
+                self.connection.client.text(&url)?;
+            }
+            publish(Update::Pictures(self.held.clone(), false));
+            if !self.is_still_wanted() {
+                return Ok(false);
+            }
+        }
+        publish(Update::Pictures(self.held.clone(), true));
+        Ok(true)
+    }
+
+    /// Fetches a few pictures at once. Says whether any came, and fails if the newest was among them and didn't.
+    fn fetch(&mut self, batch: &[&File], newest: i64) -> Result<bool> {
+        let before = self.held.len();
+        for ((ms, key), picture) in batch.iter().zip(parallel(batch, |file| picture(&self.connection.client, file))) {
             match picture {
-                Ok(picture) => held.push(picture),
-                Err(error) if key.0 == newest => return Err(error),
+                Ok(picture) => self.held.push(picture),
+                Err(error) if *ms == newest => return Err(error),
                 // One bad past picture leaves a gap in the loop. The next refresh tries it again.
-                Err(error) => eprintln!("{}: {error}", key.1),
+                Err(error) => eprintln!("{key}: {error}"),
             }
         }
-        if held.len() == before {
-            // None came: is the network still there?
-            client.text(&url)?;
-        }
-        held.sort_by_key(|m| m.ms);
-        publish(Update::Pictures(held.clone(), false));
-        let mut again = false;
-        for ask in asks.try_iter() {
-            again |= ask == Show::Again;
-            show.hear(ask);
-        }
-        if again || *show != Show::On {
-            return Ok(again);
-        }
+        self.held.sort_by_key(|m| m.ms);
+        Ok(self.held.len() > before)
     }
-    publish(Update::Pictures(held.clone(), true));
-    Ok(false)
+
+    /// Takes what it has been told meanwhile.
+    fn is_still_wanted(&mut self) -> bool {
+        let asked: Vec<Show> = self.asks.try_iter().collect();
+        asked.iter().for_each(|ask| self.hear(*ask));
+        self.show == Show::On && !asked.contains(&Show::Again)
+    }
+}
+
+fn picture(client: &Client, (ms, key): &File) -> Result<Mosaic> {
+    let codes = codes(&client.bytes(&format!("{BUCKET}/{key}"))?, code)?;
+    let half = Grid::pack(COLS / 2, CELL_DEG * 2.0, &halved(&codes, COLS));
+    Ok(Mosaic { ms: *ms, full: Arc::new(Grid::pack(COLS, CELL_DEG, &codes)), half: Arc::new(half) })
 }
 
 /// The newest time, and the first in each slot. Slots follow the clock, so a new picture never
@@ -304,8 +300,23 @@ fn kept(times: &[i64]) -> Vec<i64> {
     kept
 }
 
+/// A file's time, in Unix milliseconds, and its key.
+pub type File = (i64, String);
+
+/// Where to list a product's files from some time on.
+pub fn listing(product: &str, since_ms: i64) -> Result<String> {
+    let since = jiff::Timestamp::from_millisecond(since_ms)?;
+    let (day, time) = (since.strftime("%Y%m%d"), since.strftime("%Y%m%d-%H%M%S"));
+    Ok(format!("{BUCKET}/?list-type=2&prefix=CONUS/{product}/&start-after=CONUS/{product}/{day}/MRMS_{product}_{time}"))
+}
+
+/// The files in a listing, without what isn't one.
+pub fn files(listing: &str) -> impl Iterator<Item = File> {
+    tags(listing, "Key").filter_map(|key| Some((time_of(key)?, key.to_owned())))
+}
+
 /// The time in `…_20261223-222201.grib2.gz`, in Unix milliseconds.
-pub fn time_of(key: &str) -> Option<i64> {
+fn time_of(key: &str) -> Option<i64> {
     let time = key.strip_suffix(".grib2.gz")?.rsplit('_').next()?;
     let time = jiff::civil::DateTime::strptime("%Y%m%d-%H%M%S", time).ok()?;
     Some(time.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond())
@@ -397,12 +408,14 @@ mod tests {
     fn packing_loses_nothing_and_keeps_only_what_varies() {
         // Not a whole number of tiles either way.
         let (cols, rows) = (5 * TILE + 7, 3 * TILE + 5);
-        let codes: Vec<u8> = (0..cols * rows).map(|at| match (at / cols, at % cols) {
-            (row, col) if row >= 3 * TILE && col >= 5 * TILE => (row * 7 + col * 13) as u8,
-            (row, col) if row == TILE && col == 2 * TILE + 3 => 255,
-            (_, col) if col < TILE => 1,
-            _ => 0,
-        }).collect();
+        let codes: Vec<u8> = (0..cols * rows)
+            .map(|at| match (at / cols, at % cols) {
+                (row, col) if row >= 3 * TILE && col >= 5 * TILE => (row * 7 + col * 13) as u8,
+                (row, col) if row == TILE && col == 2 * TILE + 3 => 255,
+                (_, col) if col < TILE => 1,
+                _ => 0,
+            })
+            .collect();
         let grid = Grid::pack(cols, 0.01, &codes);
         assert_eq!(grid.index.iter().filter(|&&entry| entry >= IN_SHEET).count(), 2);
         assert_eq!(grid.rows, rows);

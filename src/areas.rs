@@ -7,7 +7,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::sync::LazyLock;
 
-use crate::geo::Point;
+use crate::geo::{ORIGIN, Point};
+use crate::zones::FIRE;
 
 /// Made by `tools/build_basemap.py`, which says how it's laid out.
 static ZONES: &[u8] = include_bytes!("../assets/zones.bin");
@@ -15,6 +16,70 @@ static ZONES: &[u8] = include_bytes!("../assets/zones.bin");
 const GRID: f64 = (1 << 19) as f64;
 
 type Corner = [i32; 2];
+
+/// The ground under some zones, as one shape.
+#[derive(Debug, Default, PartialEq)]
+pub struct Area {
+    /// Its edges in no order, as offsets from the map's origin. A border that two of the zones share isn't one.
+    pub edges: Vec<[f32; 4]>,
+    /// The triangles that fill it.
+    pub fill: Vec<[f32; 2]>,
+    pub bounds: Option<(Point, Point)>,
+    /// How many of the zones aren't on the map, or have been drawn since it was made.
+    pub missing: usize,
+}
+
+impl Area {
+    pub fn of<'a>(zones: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut area = Self::default();
+        let mut edges: HashMap<[Corner; 2], bool> = HashMap::new();
+        for zone in zones.into_iter().collect::<BTreeSet<_>>() {
+            let Some(rings) = ATLAS.rings(zone) else {
+                area.missing += 1;
+                continue;
+            };
+            for ring in &rings {
+                for (&a, &b) in sides(ring) {
+                    // An edge that comes up twice has the area on both sides.
+                    edges.entry([a.min(b), a.max(b)]).and_modify(|once| *once = !*once).or_insert(true);
+                }
+            }
+            area.fill.extend(filled(&rings));
+        }
+        let mut edges: Vec<[Corner; 2]> = edges.into_iter().filter(|(_, once)| *once).map(|(edge, _)| edge).collect();
+        // In the same order each time, so that the same zones make the same area.
+        edges.sort_unstable();
+        area.add(edges.into_iter().map(|[a, b]| [point(a), point(b)]));
+        area
+    }
+
+    /// Adds a warning's own shape.
+    pub fn include(&mut self, ring: &[Point]) {
+        let flat: Vec<f64> = ring.iter().flat_map(|p| [p.x - ORIGIN.x, p.y - ORIGIN.y]).collect();
+        self.fill.extend(earcutr::earcut(&flat, &[], 2).unwrap_or_default().into_iter().map(|i| ring[i].local()));
+        self.add(sides(ring).map(|(a, b)| [*a, *b]));
+    }
+
+    fn add(&mut self, edges: impl Iterator<Item = [Point; 2]>) {
+        for [a, b] in edges {
+            let (lo, hi) = self.bounds.unwrap_or((a, a));
+            self.bounds =
+                Some((Point { x: lo.x.min(a.x).min(b.x), y: lo.y.min(a.y).min(b.y) }, Point { x: hi.x.max(a.x).max(b.x), y: hi.y.max(a.y).max(b.y) }));
+            self.edges.push([a.local()[0], a.local()[1], b.local()[0], b.local()[1]]);
+        }
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        let [x, y] = p.local();
+        let is_crossed = |[ax, ay, bx, by]: &&[f32; 4]| (*ay > y) != (*by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax;
+        self.edges.iter().filter(is_crossed).count() % 2 == 1
+    }
+}
+
+/// Each corner of a ring with the next, and the last with the first.
+pub fn sides<T>(ring: &[T]) -> impl Iterator<Item = (&T, &T)> {
+    ring.iter().zip(ring.iter().cycle().skip(1))
+}
 
 struct Atlas {
     bytes: Vec<u8>,
@@ -41,9 +106,10 @@ impl Atlas {
 
     /// The outlines of a zone, and of the holes in it.
     fn rings(&self, zone: &str) -> Option<Vec<Vec<Corner>>> {
-        let rings = rings_at(&self.bytes, &mut self.zones.get(zone)?.clone());
+        let mut at = *self.zones.get(zone)?;
+        let rings = rings_at(&self.bytes, &mut at);
         // The same ground as the forecast zone with its code.
-        if rings.is_empty() { self.rings(zone.strip_prefix(crate::zones::FIRE)?) } else { Some(rings) }
+        if rings.is_empty() { self.rings(zone.strip_prefix(FIRE)?) } else { Some(rings) }
     }
 }
 
@@ -65,70 +131,14 @@ fn rings_at(bytes: &[u8], at: &mut usize) -> Vec<Vec<Corner>> {
     let count = next();
     let mut ring = |_| {
         let mut corner = [0; 2];
-        (0..next()).map(|_| {
-            corner = [corner[0] + next(), corner[1] + next()];
-            corner
-        }).collect()
+        (0..next())
+            .map(|_| {
+                corner = [corner[0] + next(), corner[1] + next()];
+                corner
+            })
+            .collect()
     };
     (0..count).map(&mut ring).collect()
-}
-
-/// The ground under some zones, as one shape.
-#[derive(Debug, Default, PartialEq)]
-pub struct Area {
-    /// Its edges in no order, as offsets from the map's origin. A border that two of the zones share isn't one.
-    pub edges: Vec<[f32; 4]>,
-    /// The triangles that fill it.
-    pub fill: Vec<[f32; 2]>,
-    pub bounds: Option<(Point, Point)>,
-    /// How many of the zones aren't on the map, or have been drawn since it was made.
-    pub missing: usize,
-}
-
-impl Area {
-    pub fn of<'a>(zones: impl IntoIterator<Item = &'a str>) -> Self {
-        let mut area = Self::default();
-        let mut edges: HashMap<[Corner; 2], bool> = HashMap::new();
-        for zone in zones.into_iter().collect::<BTreeSet<_>>() {
-            let Some(rings) = ATLAS.rings(zone) else {
-                area.missing += 1;
-                continue;
-            };
-            for ring in &rings {
-                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
-                    // An edge that comes up twice has the area on both sides.
-                    edges.entry([a.min(b), a.max(b)]).and_modify(|once| *once = !*once).or_insert(true);
-                }
-            }
-            area.fill.extend(filled(&rings));
-        }
-        let mut edges: Vec<[Corner; 2]> = edges.into_iter().filter(|(_, once)| *once).map(|(edge, _)| edge).collect();
-        // In the same order each time, so that the same zones make the same area.
-        edges.sort_unstable();
-        area.add(edges.into_iter().map(|[a, b]| [point(a), point(b)]));
-        area
-    }
-
-    /// Adds a warning's own shape.
-    pub fn include(&mut self, ring: &[Point]) {
-        let flat: Vec<f64> = ring.iter().flat_map(|p| [p.x - crate::geo::ORIGIN.x, p.y - crate::geo::ORIGIN.y]).collect();
-        self.fill.extend(earcutr::earcut(&flat, &[], 2).unwrap_or_default().into_iter().map(|i| ring[i].local()));
-        self.add(ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| [*a, *b]));
-    }
-
-    fn add(&mut self, edges: impl Iterator<Item = [Point; 2]>) {
-        for [a, b] in edges {
-            let (lo, hi) = self.bounds.unwrap_or((a, a));
-            self.bounds = Some((Point { x: lo.x.min(a.x).min(b.x), y: lo.y.min(a.y).min(b.y) }, Point { x: hi.x.max(a.x).max(b.x), y: hi.y.max(a.y).max(b.y) }));
-            self.edges.push([a.local()[0], a.local()[1], b.local()[0], b.local()[1]]);
-        }
-    }
-
-    pub fn contains(&self, p: Point) -> bool {
-        let [x, y] = p.local();
-        let crossed = |[ax, ay, bx, by]: &&[f32; 4]| (*ay > y) != (*by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax;
-        self.edges.iter().filter(crossed).count() % 2 == 1
-    }
 }
 
 fn point([x, y]: Corner) -> Point {
@@ -149,10 +159,13 @@ fn filled(rings: &[Vec<Corner>]) -> Vec<[f32; 2]> {
         let corners: Vec<Corner> = part.iter().flat_map(|ring| ring.iter().copied()).collect();
         // Small numbers, which the arithmetic keeps exact.
         let flat: Vec<f64> = corners.iter().flat_map(|c| [(c[0] - corners[0][0]) as f64, (c[1] - corners[0][1]) as f64]).collect();
-        let holes: Vec<usize> = part[..part.len() - 1].iter().scan(0, |at, ring| {
-            *at += ring.len();
-            Some(*at)
-        }).collect();
+        let holes: Vec<usize> = part[..part.len() - 1]
+            .iter()
+            .scan(0, |at, ring| {
+                *at += ring.len();
+                Some(*at)
+            })
+            .collect();
         fill.extend(earcutr::earcut(&flat, &holes, 2).unwrap_or_default().into_iter().map(|i| point(corners[i]).local()));
     }
     fill
@@ -160,11 +173,11 @@ fn filled(rings: &[Vec<Corner>]) -> Vec<[f32; 2]> {
 
 fn is_inside(p: Corner, ring: &[Corner]) -> bool {
     let [x, y] = p.map(f64::from);
-    let crossed = |(a, b): &(&Corner, &Corner)| {
+    let is_crossed = |(a, b): &(&Corner, &Corner)| {
         let ([ax, ay], [bx, by]) = (a.map(f64::from), b.map(f64::from));
         (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax
     };
-    ring.iter().zip(ring.iter().cycle().skip(1)).filter(crossed).count() % 2 == 1
+    sides(ring).filter(is_crossed).count() % 2 == 1
 }
 
 #[cfg(test)]
@@ -212,7 +225,8 @@ mod tests {
 
     /// How much ground, in square units of the map.
     fn size(area: &Area) -> [f64; 2] {
-        let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| ((b[0] - a[0]) as f64 * (c[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (c[0] - a[0]) as f64).abs() / 2.0;
+        let cross =
+            |a: [f32; 2], b: [f32; 2], c: [f32; 2]| ((b[0] - a[0]) as f64 * (c[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (c[0] - a[0]) as f64).abs() / 2.0;
         let (lo, hi) = area.bounds.unwrap();
         // The part of a grid of points that's inside, against the triangles.
         const N: usize = 90;

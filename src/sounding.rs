@@ -20,9 +20,9 @@ use crate::forecast::view::Forecast;
 use crate::geo::Point;
 use crate::recovery::now_ms;
 use block::{Block, Column};
-use feed::{Gone, Tell, Update};
+use feed::{Ask, Gone, Update};
 use profile::Lift;
-use source::{Ask, Choice, choices};
+use source::{Choice, Want, choices};
 
 /// Patches kept, of about a third of a megabyte each.
 const MOST_HELD: usize = 24;
@@ -84,6 +84,27 @@ pub struct Sounding {
     status: Option<Status>,
 }
 
+impl Sounding {
+    /// Shows a spot of a patch, unless that's what shows already.
+    fn show(&mut self, choice: Choice, block: &Block, at: Point) -> Status {
+        if self.shown.as_ref().is_none_or(|shown| shown.choice != choice) {
+            self.shown = block.column(at).map(|column| Shown::new(choice, column));
+        }
+        if self.shown.is_some() { Status::Current } else { Status::Nothing }
+    }
+
+    /// When a moment will have rested long enough. A click is answered right away. The timeline has to come to rest.
+    fn rest(&mut self, moment: Moment, now: f64) -> f64 {
+        let due = match self.due {
+            Some((before, due)) if before == moment => due,
+            Some(_) => now + SETTLE_SECONDS,
+            None => now,
+        };
+        self.due = Some((moment, due));
+        due
+    }
+}
+
 /// How the feed's last try went.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 enum Line {
@@ -93,27 +114,49 @@ enum Line {
     ShutOut,
 }
 
+impl Line {
+    fn status(self, playing: bool) -> Status {
+        match self {
+            Line::Offline => Status::Offline,
+            Line::ShutOut => Status::ShutOut,
+            Line::Open if playing => Status::Playing,
+            Line::Open => Status::Loading,
+        }
+    }
+}
+
+enum Fetch {
+    Now(Want),
+    /// Whatever is under way goes on, and nothing else starts.
+    AsBefore,
+    Nothing,
+}
+
 #[derive(Default)]
 pub struct Soundings {
     pub on: Option<Sounding>,
     /// The newest last.
-    held: Vec<(Ask, Arc<Block>)>,
+    held: Vec<(Want, Arc<Block>)>,
     /// Files that can't be had, and when to try them again.
-    gone: Vec<(Ask, Gone, i64)>,
+    gone: Vec<(Want, Gone, i64)>,
     line: Line,
-    feed: Option<Sender<Tell>>,
+    feed: Option<Sender<Ask>>,
     /// What the feed was last told to fetch.
-    told: Option<Ask>,
+    told: Option<Want>,
     /// A snapshot's made-up profile stands in for the feed's.
     staged: bool,
 }
 
 impl Soundings {
-    fn tell(&mut self, ask: Option<Ask>) {
-        if self.told != ask {
-            self.told = ask;
+    pub fn shown(&self) -> Option<&Shown> {
+        self.on.as_ref()?.shown.as_ref()
+    }
+
+    fn tell(&mut self, want: Option<Want>) {
+        if self.told != want {
+            self.told = want;
             if let Some(feed) = &self.feed {
-                feed.send(Tell::Want(ask)).ok();
+                feed.send(Ask::Show(want)).ok();
             }
         }
     }
@@ -129,14 +172,14 @@ impl Soundings {
             Update::Here(..) | Update::Gone(..) => Line::Open,
         };
         let done = match update {
-            Update::Here(ask, block) => {
-                self.held.push((ask, block));
+            Update::Here(want, block) => {
+                self.held.push((want, block));
                 self.held.drain(..self.held.len().saturating_sub(MOST_HELD));
-                ask
+                want
             }
-            Update::Gone(ask, why) => {
-                self.gone.push((ask, why, now_ms + GONE_MS));
-                ask
+            Update::Gone(want, why) => {
+                self.gone.push((want, why, now_ms + GONE_MS));
+                want
             }
             _ => return,
         };
@@ -188,56 +231,41 @@ impl State {
             on.status = Some(status);
         }
         match fetch {
-            Fetch::Now(ask) => self.soundings.tell(Some(ask)),
+            Fetch::Now(want) => self.soundings.tell(Some(want)),
             Fetch::Nothing => self.soundings.tell(None),
             Fetch::AsBefore => {}
         }
     }
 
     fn sounding_wants(&mut self, now_ms: i64) -> (Fetch, Status) {
-        let (online, looking, playing) = (self.online(), self.in_sight(), self.forecast.is_playing());
+        let (online, looking, playing) = (self.is_online(), self.is_in_sight(), self.forecast.is_playing());
         let step = self.forecast.step(now_ms);
-        let Some(on) = &mut self.soundings.on else { return (Fetch::Nothing, Status::Unplaced) };
+        let Soundings { on: Some(on), held, gone, line, .. } = &mut self.soundings else { return (Fetch::Nothing, Status::Unplaced) };
         let Some(at) = on.at else { return (Fetch::Nothing, Status::Unplaced) };
         let Some(step) = step else { return (Fetch::Nothing, Status::NoHour) };
         let side = side_of(on, &self.forecast);
         let map = MODELS[self.forecast.model_in(side)].id();
         let run = self.forecast.run_meant(side, &step);
-        let all = choices(map, run, step.ms, at, now_ms);
+        gone.retain(|(.., until_ms)| *until_ms > now_ms);
+        let choice = match first_not_gone(&choices(map, run, step.ms, at, now_ms), gone) {
+            Ok(choice) => choice,
+            Err(status) => return (Fetch::Nothing, status),
+        };
         let moment = (step.ms, run.map(|run| run.ms));
-        self.soundings.gone.retain(|gone| gone.2 > now_ms);
-        let gone = |choice: &&Choice| self.soundings.gone.iter().find(|gone| gone.0 == choice.ask).map(|gone| gone.1);
-        let Some(choice) = all.iter().find(|choice| gone(choice).is_none()) else {
-            let damaged = all.iter().any(|choice| gone(&choice) == Some(Gone::Damaged));
-            return (Fetch::Nothing, if damaged { Status::Damaged } else { Status::NotOut });
-        };
-        if let Some(block) = self.soundings.held.iter().find(|held| held.0 == choice.ask).map(|held| held.1.clone()) {
+        if let Some((_, block)) = held.iter().find(|(want, _)| *want == choice.want) {
             on.due = Some((moment, self.now));
-            if on.shown.as_ref().is_none_or(|shown| shown.choice != *choice) {
-                on.shown = block.column(at).map(|column| Shown::new(*choice, column));
-            }
             // One still on its way comes in all the same.
-            return (Fetch::AsBefore, if on.shown.is_some() { Status::Current } else { Status::Nothing });
+            return (Fetch::AsBefore, on.show(choice, block, at));
         }
-        // A click is answered right away. The timeline has to come to rest.
-        let due = match on.due {
-            Some((before, due)) if before == moment => due,
-            Some(_) => self.now + SETTLE_SECONDS,
-            None => self.now,
-        };
-        on.due = Some((moment, due));
-        let status = match self.soundings.line {
-            _ if !online => Status::Offline,
-            Line::Offline => Status::Offline,
-            Line::ShutOut => Status::ShutOut,
-            Line::Open if playing => Status::Playing,
-            Line::Open => Status::Loading,
-        };
-        match () {
-            _ if !online || !looking => (Fetch::Nothing, status),
-            _ if playing || self.now < due => (Fetch::AsBefore, status),
-            _ => (Fetch::Now(choice.ask), status),
+        let due = on.rest(moment, self.now);
+        let status = if online { line.status(playing) } else { Status::Offline };
+        if !online || !looking {
+            return (Fetch::Nothing, status);
         }
+        if playing || self.now < due {
+            return (Fetch::AsBefore, status);
+        }
+        (Fetch::Now(choice.want), status)
     }
 
     /// The half of the map whose model it goes by.
@@ -261,12 +289,12 @@ impl State {
 
     pub fn sounding_again(&self) {
         if let Some(feed) = &self.soundings.feed {
-            feed.send(Tell::Again).ok();
+            feed.send(Ask::Again).ok();
         }
     }
 
     /// There's nothing more to wait for.
-    pub fn sounding_settled(&self) -> bool {
+    pub fn is_sounding_settled(&self) -> bool {
         self.soundings.on.is_none() || !matches!(self.sounding_status(), Status::Loading | Status::NoHour)
     }
 
@@ -289,11 +317,14 @@ fn side_of(on: &Sounding, forecast: &Forecast) -> Side {
     on.side.filter(|side| forecast.sides().contains(side)).unwrap_or(forecast.focus())
 }
 
-enum Fetch {
-    Now(Ask),
-    /// Whatever is under way goes on, and nothing else starts.
-    AsBefore,
-    Nothing,
+/// The best choice whose file may still be had, or why there's none.
+fn first_not_gone(choices: &[Choice], gone: &[(Want, Gone, i64)]) -> Result<Choice, Status> {
+    let why = |choice: &Choice| gone.iter().find(|(want, ..)| *want == choice.want).map(|(_, why, _)| *why);
+    if let Some(choice) = choices.iter().find(|choice| why(choice).is_none()) {
+        return Ok(*choice);
+    }
+    let is_damaged = choices.iter().any(|choice| why(choice) == Some(Gone::Damaged));
+    Err(if is_damaged { Status::Damaged } else { Status::NotOut })
 }
 
 pub fn start(app: &rune::AppHandle<State>) {
@@ -319,27 +350,29 @@ mod tests {
     }
 
     /// The HRRR's run of three hours ago, whose next hours are out, and what the feed is told.
-    fn over_a_forecast() -> (State, Receiver<Tell>, i64) {
+    fn over_a_forecast() -> (State, Receiver<Ask>, i64) {
         let mut s = State::new();
         let now = now_ms();
         let run = Run::new(now.div_euclid(HOUR_MS) * HOUR_MS - 3 * HOUR_MS);
         s.show_example_forecast(0, run, (0..=18).map(Lead::hours).collect(), Vec::new());
-        let (tx, tells) = channel();
-        s.soundings.feed = Some(tx);
+        let (feed, asks) = channel();
+        s.soundings.feed = Some(feed);
         s.toggle_sounding();
-        (s, tells, now)
+        (s, asks, now)
     }
 
-    fn asked(tells: &Receiver<Tell>) -> Vec<Option<u16>> {
-        tells.try_iter().map(|tell| match tell {
-            Tell::Want(ask) => ask.map(|ask| ask.hour),
-            Tell::Again => panic!("nothing was lost"),
-        }).collect()
+    fn asked(asks: &Receiver<Ask>) -> Vec<Option<u16>> {
+        asks.try_iter()
+            .map(|ask| match ask {
+                Ask::Show(want) => want.map(|want| want.hour),
+                Ask::Again => panic!("nothing was lost"),
+            })
+            .collect()
     }
 
     fn answer(s: &mut State, now: i64) {
-        let ask = s.soundings.told.expect("something was asked for");
-        s.soundings.hear(Update::Here(ask, Arc::new(Block::made_up(ask.corner, &Example::Stormy.profile()))), now);
+        let want = s.soundings.told.expect("something was asked for");
+        s.soundings.hear(Update::Here(want, Arc::new(Block::made_up(want.corner, &Example::Stormy.profile()))), now);
         s.steer_sounding_at(now);
     }
 
@@ -353,15 +386,15 @@ mod tests {
     }
 
     fn hour_shown(s: &State) -> Option<u16> {
-        Some(s.soundings.on.as_ref()?.shown.as_ref()?.choice.ask.hour)
+        Some(s.soundings.shown()?.choice.want.hour)
     }
 
     #[test]
     fn a_click_is_answered_at_once_and_the_timeline_only_once_it_rests() {
-        let (mut s, tells, now) = over_a_forecast();
+        let (mut s, asks, now) = over_a_forecast();
         assert_eq!(s.sounding_status(), Status::Unplaced);
         s.sound(norman());
-        assert_eq!((asked(&tells), s.sounding_status()), (vec![Some(4)], Status::Loading));
+        assert_eq!((asked(&asks), s.sounding_status()), (vec![Some(4)], Status::Loading));
         answer(&mut s, now);
         assert_eq!((hour_shown(&s), s.sounding_status(), s.sounding_due()), (Some(4), Status::Current, None));
         for _ in 0..3 {
@@ -370,23 +403,23 @@ mod tests {
             s.steer_sounding_at(now);
         }
         assert_eq!((hour_shown(&s), s.sounding_status()), (Some(4), Status::Loading), "the last one stays until the next is here");
-        assert!(asked(&tells).is_empty() && s.sounding_due().is_some());
+        assert!(asked(&asks).is_empty() && s.sounding_due().is_some());
         s.now += SETTLE_SECONDS;
         s.steer_sounding_at(now);
-        assert_eq!(asked(&tells), [Some(7)], "the hours in between are never asked for");
+        assert_eq!(asked(&asks), [Some(7)], "the hours in between are never asked for");
         answer(&mut s, now);
         assert_eq!(hour_shown(&s), Some(7));
     }
 
     #[test]
     fn nothing_is_fetched_while_it_plays_and_hours_at_hand_show_as_it_passes() {
-        let (mut s, tells, now) = over_a_forecast();
+        let (mut s, asks, now) = over_a_forecast();
         s.sound(norman());
         answer(&mut s, now);
         s.step_forecast(1);
         rest(&mut s, now);
         answer(&mut s, now);
-        assert_eq!(asked(&tells).len(), 2);
+        assert_eq!(asked(&asks).len(), 2);
         s.step_forecast(-1);
         s.forecast.next_frame = Some(f64::MAX);
         let mut shown = Vec::new();
@@ -399,12 +432,12 @@ mod tests {
         }
         assert_eq!(shown[0], (Some(4), Status::Current));
         assert!(shown.contains(&(Some(5), Status::Current)) && shown[3] == (Some(5), Status::Playing), "{shown:?}");
-        assert!(asked(&tells).is_empty());
+        assert!(asked(&asks).is_empty());
     }
 
     #[test]
     fn nothing_is_fetched_twice() {
-        let (mut s, tells, now) = over_a_forecast();
+        let (mut s, asks, now) = over_a_forecast();
         s.sound(norman());
         answer(&mut s, now);
         for at in [Point::from_lat_lon(34.4, -96.9), norman(), Point::from_lat_lon(35.9, -97.9)] {
@@ -418,11 +451,11 @@ mod tests {
                 answer(&mut s, now);
             }
         }
-        assert_eq!(asked(&tells), [Some(4), Some(5)]);
+        assert_eq!(asked(&asks), [Some(4), Some(5)]);
         // What's kept has its limit.
         for hour in 0..60 {
-            let ask = Ask { maker: Maker::Gfs, run: Run::new(0), hour, corner: [0, 0] };
-            s.soundings.hear(Update::Here(ask, Arc::new(Block::made_up([0, 0], &Example::Icy.profile()))), now);
+            let want = Want { maker: Maker::Gfs, run: Run::new(0), hour, corner: [0, 0] };
+            s.soundings.hear(Update::Here(want, Arc::new(Block::made_up([0, 0], &Example::Icy.profile()))), now);
         }
         assert_eq!(s.soundings.held.len(), MOST_HELD);
     }
@@ -431,18 +464,18 @@ mod tests {
     fn closing_it_any_way_leaves_nothing_behind_and_ends_the_fetching() {
         let ways: [fn(&mut State); 5] = [State::toggle_sounding, State::close_sounding, |s| _ = s.drop_forecast(), State::toggle_measure, State::pick_place];
         for (i, close) in ways.into_iter().enumerate() {
-            let (mut s, tells, now) = over_a_forecast();
+            let (mut s, asks, now) = over_a_forecast();
             s.sound(norman());
             answer(&mut s, now);
             s.sound(Point::from_lat_lon(40.0, -90.0));
-            asked(&tells);
+            asked(&asks);
             close(&mut s);
             assert!(s.soundings.on.is_none() && s.soundings.held.is_empty() && s.soundings.told.is_none(), "{i}");
-            assert_eq!(asked(&tells), [None], "{i}");
+            assert_eq!(asked(&asks), [None], "{i}");
             // One that was already on its way.
-            let ask = Ask { maker: Maker::Rap, run: Run::new(0), hour: 1, corner: [40, -90] };
-            s.hear_sounding(Update::Here(ask, Arc::new(Block::made_up([40, -90], &Example::Icy.profile()))));
-            assert!(s.soundings.held.is_empty() && s.sounding_settled(), "{i}");
+            let want = Want { maker: Maker::Rap, run: Run::new(0), hour: 1, corner: [40, -90] };
+            s.hear_sounding(Update::Here(want, Arc::new(Block::made_up([40, -90], &Example::Icy.profile()))));
+            assert!(s.soundings.held.is_empty() && s.is_sounding_settled(), "{i}");
         }
     }
 
@@ -460,14 +493,14 @@ mod tests {
 
     #[test]
     fn a_missing_file_gives_way_to_the_next_and_none_at_all_says_so() {
-        let (mut s, _tells, now) = over_a_forecast();
+        let (mut s, _asks, now) = over_a_forecast();
         // An hour that won't have passed by the end.
         s.step_forecast(3);
         s.sound(norman());
         let mut makers = Vec::new();
-        while let Some(ask) = s.soundings.told {
-            makers.push((ask.maker, ask.run.ms));
-            s.soundings.hear(Update::Gone(ask, Gone::Missing), now);
+        while let Some(want) = s.soundings.told {
+            makers.push((want.maker, want.run.ms));
+            s.soundings.hear(Update::Gone(want, Gone::Missing), now);
             s.steer_sounding_at(now);
             assert!(makers.len() < 10, "it goes round in circles");
         }
@@ -476,14 +509,14 @@ mod tests {
         assert_eq!((s.sounding_status(), hour_shown(&s)), (Status::NotOut, None));
         // Another run may come due meanwhile, but none of these is asked for again so soon.
         s.steer_sounding_at(now + GONE_MS / 2);
-        assert!(s.soundings.told.is_none_or(|ask| !makers.contains(&(ask.maker, ask.run.ms))));
+        assert!(s.soundings.told.is_none_or(|want| !makers.contains(&(want.maker, want.run.ms))));
         s.steer_sounding_at(now + GONE_MS + 1);
         assert!(s.soundings.told.is_some(), "it may be out by now");
     }
 
     #[test]
     fn a_lost_connection_says_so_and_keeps_the_last_one() {
-        let (mut s, _tells, now) = over_a_forecast();
+        let (mut s, _asks, now) = over_a_forecast();
         s.sound(norman());
         s.soundings.hear(Update::Offline, now);
         s.steer_sounding_at(now);
@@ -499,65 +532,65 @@ mod tests {
 
     #[test]
     fn a_spot_the_model_has_nothing_for_says_so() {
-        let (mut s, _tells, now) = over_a_forecast();
+        let (mut s, _asks, now) = over_a_forecast();
         s.sound(norman());
-        let ask = s.soundings.told.unwrap();
-        s.soundings.hear(Update::Here(ask, Arc::new(Block::made_up([60, 10], &Example::Icy.profile()))), now);
+        let want = s.soundings.told.unwrap();
+        s.soundings.hear(Update::Here(want, Arc::new(Block::made_up([60, 10], &Example::Icy.profile()))), now);
         s.steer_sounding_at(now);
         assert_eq!((s.sounding_status(), hour_shown(&s)), (Status::Nothing, None));
     }
 
     /// The same with the runs before it out too, and one of them on show.
-    fn over_an_older_run(back: i64) -> (State, Receiver<Tell>, i64, i64) {
-        let (mut s, tells, now) = over_a_forecast();
+    fn over_an_older_run(back: i64) -> (State, Receiver<Ask>, i64, i64) {
+        let (mut s, asks, now) = over_a_forecast();
         let newest = s.forecast.newest(Side::Left).unwrap().ms;
         let runs = (0..12).map(|back| Run::new(newest - back * HOUR_MS)).map(|run| crate::forecast::feed::Listed { run, leads: MODELS[0].leads(run) });
         s.step_forecast(1);
         s.show_example_runs(runs.collect());
         s.step_run(-back as i32);
         assert_eq!(s.forecast.older_run(now), Some(newest - back * HOUR_MS));
-        (s, tells, now, newest)
+        (s, asks, now, newest)
     }
 
     #[test]
     fn a_sounding_is_from_the_older_run_on_show_or_says_why_not() {
-        let (mut s, _tells, now, newest) = over_an_older_run(2);
+        let (mut s, _asks, now, newest) = over_an_older_run(2);
         let at = s.forecast_ms().unwrap();
         s.sound(norman());
-        let ask = s.soundings.told.unwrap();
-        assert_eq!((ask.maker, ask.run.ms, ask.valid_ms()), (Maker::Rap, newest - 2 * HOUR_MS, at));
+        let want = s.soundings.told.unwrap();
+        assert_eq!((want.maker, want.run.ms, want.valid_ms()), (Maker::Rap, newest - 2 * HOUR_MS, at));
         answer(&mut s, now);
         assert_eq!(s.sounding_status(), Status::Current);
         // It goes on following it back.
         s.step_run(-1);
         rest(&mut s, now);
-        let ask = s.soundings.told.unwrap();
-        assert_eq!((ask.run.ms, ask.valid_ms()), (newest - 3 * HOUR_MS, at));
+        let want = s.soundings.told.unwrap();
+        assert_eq!((want.run.ms, want.valid_ms()), (newest - 3 * HOUR_MS, at));
         // Where that run's file is gone, another's says that it's not the one on the map.
-        s.soundings.hear(Update::Gone(ask, Gone::Missing), now);
+        s.soundings.hear(Update::Gone(want, Gone::Missing), now);
         s.steer_sounding_at(now);
         answer(&mut s, now);
-        let choice = s.soundings.on.as_ref().unwrap().shown.as_ref().unwrap().choice;
-        assert!(choice.ask.run.ms != newest - 3 * HOUR_MS && choice.older == source::Older::NotOut);
+        let choice = s.soundings.shown().unwrap().choice;
+        assert!(choice.want.run.ms != newest - 3 * HOUR_MS && choice.older == source::Older::NotOut);
     }
 
     #[test]
     fn no_sounding_is_fetched_while_the_runs_play_or_are_stepped_through() {
-        let (mut s, tells, now, newest) = over_an_older_run(1);
+        let (mut s, asks, now, newest) = over_an_older_run(1);
         s.sound(norman());
         answer(&mut s, now);
-        asked(&tells);
+        asked(&asks);
         for _ in 0..4 {
             s.step_run(-1);
             s.now += 0.1;
             s.steer_sounding_at(now);
         }
-        assert!(asked(&tells).is_empty() && s.sounding_status() == Status::Loading);
+        assert!(asked(&asks).is_empty() && s.sounding_status() == Status::Loading);
         s.now += SETTLE_SECONDS;
         s.steer_sounding_at(now);
         assert_eq!(s.soundings.told.unwrap().run.ms, newest - 5 * HOUR_MS, "only the one it rests on");
         answer(&mut s, now);
-        asked(&tells);
+        asked(&asks);
         s.set_ending(crate::playback::Ending::Stop);
         s.play_runs();
         for _ in 0..12 {
@@ -565,7 +598,7 @@ mod tests {
             s.play_on();
             if s.forecast.is_playing() {
                 s.steer_sounding_at(now);
-                assert!(asked(&tells).is_empty());
+                assert!(asked(&asks).is_empty());
             }
         }
         assert!(!s.forecast.is_playing(), "it's through them all");

@@ -68,7 +68,8 @@ fn remarks(kind: Kind, partial: bool, dark: Dark, origin: Origin) -> impl Iterat
 /// about it.
 pub fn dock(s: &State) -> El {
     let (words, trouble) = about(s);
-    let words = text(words).key("about-clouds").font(SMALL).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
+    let words =
+        text(words).key("about-clouds").font(SMALL).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
     dock::bar(s, "Satellite clouds", taken(s), menus::shows(s), row().gap(20.0).items_center().children(scale(s)).child(words))
 }
 
@@ -78,7 +79,7 @@ fn taken(s: &State) -> Option<El> {
     const OLD_SECONDS: i64 = 30 * 60;
     let Some(Status::Shown { ms, .. }) = s.satellite_status() else { return None };
     let age = (crate::recovery::now_ms() - ms).max(0) / 1000;
-    let color = if s.at_newest() && age < OLD_SECONDS { s.theme.soft() } else { s.theme.amber() };
+    let color = if s.is_at_newest() && age < OLD_SECONDS { s.theme.soft() } else { s.theme.amber() };
     Some(dock::time_button(s, ms, ago(age), color))
 }
 
@@ -86,11 +87,12 @@ fn taken(s: &State) -> Option<El> {
 pub fn about(s: &State) -> (String, bool) {
     let kind = s.layers.clouds;
     match s.satellite_status() {
-        Some(Status::Shown { .. }) if !s.online() => ("Offline. These are the last that came.".to_owned(), true),
-        Some(Status::Shown { .. }) if s.clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
+        Some(Status::Shown { .. }) if !s.is_online() => ("Offline. These are the last that came.".to_owned(), true),
+        Some(Status::Shown { .. }) if s.are_clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
         Some(Status::Shown { dark: Dark::All, .. }) if !kind.has_night() => ("Too dark for visible clouds. Infrared shows them at night.".to_owned(), true),
         Some(Status::Shown { partial, dark, origin, between, .. }) => {
-            let remarks = between.then_some("Estimated between pictures").into_iter().chain(remarks(kind, partial, dark, origin)).collect::<Vec<_>>().join(" \u{b7} ");
+            let remarks =
+                between.then_some("Estimated between pictures").into_iter().chain(remarks(kind, partial, dark, origin)).collect::<Vec<_>>().join(" \u{b7} ");
             (if remarks.is_empty() { meaning(kind).to_owned() } else { remarks }, dark == Dark::All)
         }
         _ => note(s).unwrap_or_default(),
@@ -135,7 +137,14 @@ pub fn scale(s: &State) -> Option<El> {
     let mut scale = el().w(KEY_W).h(KEY_H - 8.0).child(bar);
     for (at, mark) in kind.marks(s.units) {
         let x = (at - from) / (to - from) * KEY_W;
-        scale = scale.child(row().key(mark.clone()).absolute(x - 30.0, 16.0).w(60.0).justify_center().child(text(mark).font(TextStyle { size: sized(TICK).size.min(12.0), ..TICK }).color(t.soft())));
+        scale = scale.child(
+            row()
+                .key(mark.clone())
+                .absolute(x - 30.0, 16.0)
+                .w(60.0)
+                .justify_center()
+                .child(text(mark).font(TextStyle { size: sized(TICK).size.min(12.0), ..TICK }).color(t.soft())),
+        );
     }
     if let Some(along) = s.cloud_at_pointer().and_then(|code| kind.along_key(code)) {
         let marker = el().w(3.0).h(14.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());

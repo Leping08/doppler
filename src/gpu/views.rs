@@ -61,7 +61,12 @@ impl Views {
     }
 
     fn another(&self) -> (Buffer, BindGroup) {
-        let descriptor = BufferDescriptor { label: Some("view"), size: (self.step * DRAWINGS) as u64, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false };
+        let descriptor = BufferDescriptor {
+            label: Some("view"),
+            size: (self.step * DRAWINGS) as u64,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        };
         let buffer = self.device.create_buffer(&descriptor);
         let part = BufferBinding { buffer: &buffer, offset: 0, size: BufferSize::new(MOST as u64) };
         let entries = [BindGroupEntry { binding: 0, resource: BindingResource::Buffer(part) }];

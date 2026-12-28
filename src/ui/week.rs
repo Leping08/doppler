@@ -40,11 +40,13 @@ fn told(s: &State) -> Option<Told<'_>> {
 impl Told<'_> {
     /// Its day of the week. What's left of today once the day is over is only the night.
     fn name(&self, day: &Day, long: bool) -> String {
-        match () {
-            _ if day.date < self.today || day.date == self.today && day.day.is_none() => "Tonight".into(),
-            _ if day.date == self.today => "Today".into(),
-            _ => day.date.strftime(if long { "%A" } else { "%a" }).to_string(),
+        if day.date < self.today || day.date == self.today && day.day.is_none() {
+            return "Tonight".into();
         }
+        if day.date == self.today {
+            return "Today".into();
+        }
+        day.date.strftime(if long { "%A" } else { "%a" }).to_string()
     }
 
     /// Such as "3 PM", on the clock there.
@@ -84,11 +86,13 @@ fn made(s: &State, told: &Told) -> Option<(String, bool)> {
     let zone = if there.offset() == here.to_offset(told.now) { "" } else { " there" };
     let is_today = halves.made.to_zoned(there.time_zone().clone()).date() == there.date();
     let when = format!("made {}{}{zone}", if is_today { "at " } else { "" }, units::clock(halves.made, &there));
-    Some(match () {
-        _ if told.on.trouble == Some(Trouble::Offline) || !s.online() && s.week.staged.is_none() => (format!("Can\u{2019}t update this forecast. It was {when}."), true),
-        _ if told.on.is_old(told.now) => (format!("This is an old forecast, {when}."), true),
-        _ => (format!("National Weather Service, {when}"), false),
-    })
+    if told.on.trouble == Some(Trouble::Offline) || !s.is_online() && s.week.staged.is_none() {
+        return Some((format!("Can\u{2019}t update this forecast. It was {when}."), true));
+    }
+    if told.on.is_old(told.now) {
+        return Some((format!("This is an old forecast, {when}."), true));
+    }
+    Some((format!("National Weather Service, {when}"), false))
 }
 
 /// What to say in place of the days when there are none.
@@ -104,7 +108,7 @@ fn instead(s: &State, told: &Told) -> Option<(&'static str, bool)> {
         Some(Trouble::Nowhere(Nowhere::AtSea)) => ("There\u{2019}s no seven-day forecast out at sea.", false),
         Some(Trouble::Nowhere(Nowhere::Missing)) => ("The National Weather Service has no forecast for this spot.", false),
         Some(Trouble::Offline) => ("Can\u{2019}t reach the National Weather Service. Trying again.", true),
-        None if !s.online() && s.week.staged.is_none() => ("You\u{2019}re offline. This will load when you\u{2019}re back.", true),
+        None if !s.is_online() && s.week.staged.is_none() => ("You\u{2019}re offline. This will load when you\u{2019}re back.", true),
         None if told.on.halves.is_some() => ("This forecast has run out. Waiting for a new one.", true),
         None => ("Getting the forecast", false),
     })
@@ -144,26 +148,32 @@ fn compass_words(from: &str) -> &'static str {
 
 /// The day and the night in words, with their wind and their chance of rain.
 fn halves(s: &State, told: &Told, day: &Day) -> Vec<El> {
+    let is_today = day.date <= told.today;
+    [day.day, day.night].into_iter().flatten().map(|period| half(s, period, is_today)).collect()
+}
+
+fn half(s: &State, period: &Period, is_today: bool) -> El {
     let t = s.theme;
-    let today = day.date <= told.today;
-    let half = |period: &Period| {
-        let (name, extreme) = match (period.by_day, today) {
-            (true, true) => ("Today", "High"),
-            (true, false) => ("Day", "High"),
-            (false, true) => ("Tonight", "Low"),
-            (false, false) => ("Night", "Low"),
-        };
-        let degrees = period.temperature.map(|celsius| text(format!("{extreme} {}", s.units.temperature(celsius))).font(face(13.0, 560.0)).color(t.ink()));
-        let head = row().w_full().gap(8.0).items_center().child(picture(t, period.kind, period.by_day, grow(18.0))).child(text(name).font(face(13.0, 620.0)).color(t.ink())).child(spacer()).children(degrees);
-        let words = if period.words.is_empty() { &period.short } else { &period.words };
-        let mut half = col().key(name).w_full().gap(3.0).child(head).child(text(unbroken(words)).font(face(12.5, 450.0)).color(t.prose()).wrap().w_full());
-        let chance = period.chance.filter(|chance| *chance >= 5).and_then(|percent| chance(Some(percent)));
-        for line in [chance.map(|chance| format!("{chance} chance of {}", falls(period))), wind(s, period)].into_iter().flatten() {
-            half = half.child(text(line).font(face(12.0, 450.0)).color(t.soft()).wrap().w_full());
-        }
-        half
+    let (name, extreme) = match (period.by_day, is_today) {
+        (true, true) => ("Today", "High"),
+        (true, false) => ("Day", "High"),
+        (false, true) => ("Tonight", "Low"),
+        (false, false) => ("Night", "Low"),
     };
-    [day.day, day.night].into_iter().flatten().map(half).collect()
+    let degrees = period.temperature.map(|celsius| text(format!("{extreme} {}", s.units.temperature(celsius))).font(face(13.0, 560.0)).color(t.ink()));
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(picture(t, period.kind, period.by_day, grow(18.0)))
+        .child(text(name).font(face(13.0, 620.0)).color(t.ink()))
+        .child(spacer())
+        .children(degrees);
+    let words = if period.words.is_empty() { &period.short } else { &period.words };
+    let half = col().key(name).w_full().gap(3.0).child(head).child(text(unbroken(words)).font(face(12.5, 450.0)).color(t.prose()).wrap().w_full());
+    let chance = period.chance.filter(|chance| *chance >= 5).and_then(|percent| chance(Some(percent)));
+    let more = [chance.map(|chance| format!("{chance} chance of {}", falls(period))), wind(s, period)];
+    half.children(more.into_iter().flatten().map(|line| text(line).font(face(12.0, 450.0)).color(t.soft()).wrap().w_full()).collect::<Vec<_>>())
 }
 
 /// Keeps a last short word such as "39." from having a line to itself.
@@ -173,12 +183,14 @@ fn unbroken(words: &str) -> String {
 
 fn falls(period: &Period) -> &'static str {
     let words = period.words.to_lowercase();
+    let (says_rain, says_snow) = (words.contains("rain"), words.contains("snow"));
     match period.kind {
-        Kind::Snow if !words.contains("rain") => "snow",
+        Kind::Snow if !says_rain => "snow",
         Kind::Snow | Kind::Mixed => "rain or snow",
         Kind::FreezingRain => "freezing rain",
         Kind::Storms => "storms",
-        _ if words.contains("snow") => if words.contains("rain") { "rain or snow" } else { "snow" },
+        _ if says_rain && says_snow => "rain or snow",
+        _ if says_snow => "snow",
         _ => "rain",
     }
 }
@@ -224,7 +236,9 @@ fn line(s: &State, told: &Told, day: &Day, range: Option<[f64; 2]>, w: f32) -> E
     let (low, high) = (degrees(day.low()), degrees(day.high()));
     let percent = chance(day.chance()).unwrap_or_default();
     let said = [("high ", &high, ""), ("low ", &low, ""), ("", &percent, " chance of rain or snow")].into_iter().filter(|(_, number, _)| !number.is_empty());
-    let spoken = said.fold(format!("{}, {}", told.name(day, true), main.kind.words(main.by_day)), |spoken, (before, number, after)| format!("{spoken}, {before}{number}{after}"));
+    let spoken = said.fold(format!("{}, {}", told.name(day, true), main.kind.words(main.by_day)), |spoken, (before, number, after)| {
+        format!("{spoken}, {before}{number}{after}")
+    });
     // The columns of words grow with the words, and then a small screen may not have room for them all.
     let fit = (w / (grow(46.0) + 166.0 * face(1.0, 0.0).size)).min(1.0);
     let column = |points: f32| row().w(points * face(1.0, 0.0).size * fit);
@@ -267,7 +281,9 @@ fn bar(t: Theme, day: &Day, range: Option<[f64; 2]>, w: f32) -> El {
     let Some([least, most]) = range else { return track };
     let along = |celsius: f64| ((celsius - least) / (most - least).max(1.0)) as f32 * w;
     match (day.low(), day.high()) {
-        (Some(low), Some(high)) => track.child(el().absolute(along(low.min(high)).min(w - H), 0.0).w((along(high) - along(low)).abs().max(H)).h(H).radius(H / 2.0).fill(t.soft())),
+        (Some(low), Some(high)) => {
+            track.child(el().absolute(along(low.min(high)).min(w - H), 0.0).w((along(high) - along(low)).abs().max(H)).h(H).radius(H / 2.0).fill(t.soft()))
+        }
         (Some(one), None) | (None, Some(one)) => track.child(dot(DOT, t.soft()).absolute((along(one) - DOT / 2.0).clamp(0.0, w - DOT), (H - DOT) / 2.0)),
         (None, None) => track,
     }

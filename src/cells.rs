@@ -8,17 +8,17 @@
 mod product;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use rune::AppHandle;
 
-use crate::feed::{HISTORY_SECONDS, parallel, tags};
+use crate::feed::{Get, HISTORY_SECONDS, parallel};
 use crate::geo::{Point, Site};
-use crate::level3::{BUCKET, stamp, starts};
+use crate::level3::{BUCKET, key, stamp, starts, times};
 use crate::net::{Result, is_refusal};
 use crate::recovery::{Connection, Woke, now_ms};
-use crate::{Link, State};
+use crate::{Link, State, threads};
 
 const POLL: Duration = Duration::from_secs(20);
 const WORKERS: usize = 4;
@@ -126,6 +126,25 @@ pub struct Cells {
     pub selected: Option<String>,
 }
 
+impl Cells {
+    fn showing_past(&self, shown_ms: i64) -> Showing<'_> {
+        let before = self.volumes.iter().rfind(|v| v.ms <= shown_ms + SLACK_MS);
+        match before.filter(|v| shown_ms - v.ms < GAP_MS) {
+            Some(volume) => Showing::Volume(volume),
+            None if !self.complete && self.link != Some(Link::Offline) => Showing::Loading,
+            None => Showing::Missing(shown_ms),
+        }
+    }
+
+    fn showing_now(&self, now_ms: i64) -> Showing<'_> {
+        match self.volumes.last() {
+            Some(volume) if now_ms - volume.ms < GONE_MS => Showing::Volume(volume),
+            _ if self.link.is_none() => Showing::Loading,
+            last => Showing::Unavailable(last.map(|v| v.ms)),
+        }
+    }
+}
+
 /// What the layer has for the time on show.
 #[derive(Debug, PartialEq)]
 pub enum Showing<'a> {
@@ -178,7 +197,7 @@ impl State {
     /// same ID isn't taken for it. A past time can still show it.
     pub fn forget_lost_cell(&mut self) {
         let kept = |id: &String| self.cells.volumes.last().is_none_or(|v| v.cells.iter().any(|c| c.id == *id));
-        if self.at_newest() && !self.cells.selected.as_ref().is_none_or(kept) {
+        if self.is_at_newest() && !self.cells.selected.as_ref().is_none_or(kept) {
             self.cells.selected = None;
         }
     }
@@ -199,19 +218,8 @@ impl State {
         if self.cells.site.is_some_and(|s| !std::ptr::eq(s, self.site)) {
             return Some(Showing::Loading);
         }
-        let volumes = &self.cells.volumes;
-        Some(match self.shown_ms().filter(|_| !self.at_newest()) {
-            Some(shown) => match volumes.iter().rfind(|v| v.ms <= shown + SLACK_MS).filter(|v| shown - v.ms < GAP_MS) {
-                Some(volume) => Showing::Volume(volume),
-                None if !self.cells.complete && self.cells.link != Some(Link::Offline) => Showing::Loading,
-                None => Showing::Missing(shown),
-            },
-            None => match volumes.last() {
-                Some(volume) if now_ms - volume.ms < GONE_MS => Showing::Volume(volume),
-                _ if self.cells.link.is_none() => Showing::Loading,
-                last => Showing::Unavailable(last.map(|v| v.ms)),
-            },
-        })
+        let past = self.shown_ms().filter(|_| !self.is_at_newest());
+        Some(past.map_or_else(|| self.cells.showing_now(now_ms), |shown| self.cells.showing_past(shown)))
     }
 
     pub fn shown_cells(&self) -> &[Cell] {
@@ -222,8 +230,8 @@ impl State {
     }
 
     /// The cells on show are the newest there are, and old.
-    pub fn cells_are_old(&self, volume: &Volume) -> bool {
-        self.at_newest() && now_ms() - volume.ms > OLD_MS
+    pub fn are_cells_old(&self, volume: &Volume) -> bool {
+        self.is_at_newest() && now_ms() - volume.ms > OLD_MS
     }
 
     pub fn selected_cell(&self) -> Option<&Cell> {
@@ -232,7 +240,7 @@ impl State {
     }
 
     /// Whether every cell is loaded, or known not to be coming.
-    pub fn cells_settled(&self) -> bool {
+    pub fn are_cells_settled(&self) -> bool {
         !self.layers.cells || self.is_satellite_view() || self.national || self.staged || self.cells.complete || self.cells.link == Some(Link::Offline)
     }
 
@@ -274,54 +282,70 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, rx) = mpsc::channel();
     let heard = app.clone();
     let publish = move |site: &'static Site, update: Update| heard.update(move |s, _| s.hear_cells(site, update));
-    std::thread::Builder::new().name("cells".into()).spawn(move || run(&rx, publish)).expect("spawn the cells thread");
-    app.update(move |s, _| s.cells.feed = Some(tx));
+    let feed = threads::listen("cells", move |asks| Following::new().run(&asks, &publish));
+    app.update(move |s, _| s.cells.feed = Some(feed));
 }
 
-fn run(asks: &Receiver<Ask>, publish: impl Fn(&'static Site, Update)) {
-    const REST: Duration = Duration::from_secs(3600);
-    let mut connection = Connection::new();
-    let mut feed: Option<Feed> = None;
-    let mut resting = true;
-    loop {
-        let pause = match feed.as_mut().filter(|_| !resting) {
-            Some(feed) => match feed.step(&|url| connection.client.bytes(url), now_ms()) {
-                Ok(more) => {
-                    connection.worked();
-                    publish(feed.site, Update::Volumes(feed.held.values().cloned().collect(), !more));
-                    if more { Duration::ZERO } else { POLL }
-                }
-                Err(error) => {
-                    eprintln!("{}: storm cells: {error}", feed.site.id);
-                    publish(feed.site, Update::Offline);
-                    connection.failed()
-                }
-            },
-            None => REST,
-        };
-        let asked = match connection.wait(asks, pause) {
-            Woke::Asked(asked) => asked,
-            Woke::Due | Woke::Slept => continue,
-            Woke::Quit => return,
-        };
-        for ask in asked {
-            match ask {
-                Ask::Again => connection.reconnect(),
-                Ask::Follow(site) => {
-                    resting = site.is_none();
-                    if let Some(site) = site.filter(|&s| feed.as_ref().is_none_or(|f| !std::ptr::eq(f.site, s))) {
-                        feed = Some(Feed::new(site));
-                    }
+/// Follows the radar on show, or rests.
+struct Following {
+    /// The last radar followed, kept while resting.
+    feed: Option<Feed>,
+    resting: bool,
+    connection: Connection,
+}
+
+impl Following {
+    fn new() -> Self {
+        Self { feed: None, resting: true, connection: Connection::new() }
+    }
+
+    fn run(mut self, asks: &Receiver<Ask>, publish: &impl Fn(&'static Site, Update)) {
+        loop {
+            let pause = self.step(publish);
+            match self.connection.wait(asks, pause) {
+                Woke::Asked(asked) => asked.into_iter().for_each(|ask| self.hear(ask)),
+                Woke::Due | Woke::Slept => {}
+                Woke::Quit => return,
+            }
+        }
+    }
+
+    /// Fetches what's next, unless it's resting, and says how long to wait before the step after.
+    fn step(&mut self, publish: &impl Fn(&'static Site, Update)) -> Duration {
+        const REST: Duration = Duration::from_secs(3600);
+        let Some(feed) = self.feed.as_mut().filter(|_| !self.resting) else { return REST };
+        match feed.step(&|url| self.connection.client.bytes(url), now_ms()) {
+            Ok(more) => {
+                self.connection.worked();
+                publish(feed.site, Update::Volumes(feed.held.values().cloned().collect(), !more));
+                if more { Duration::ZERO } else { POLL }
+            }
+            Err(error) => {
+                eprintln!("{}: storm cells: {error}", feed.site.id);
+                publish(feed.site, Update::Offline);
+                self.connection.failed()
+            }
+        }
+    }
+
+    fn hear(&mut self, ask: Ask) {
+        match ask {
+            Ask::Again => self.connection.reconnect(),
+            Ask::Follow(None) => self.resting = true,
+            Ask::Follow(Some(site)) => {
+                self.resting = false;
+                if self.feed.as_ref().is_none_or(|feed| !std::ptr::eq(feed.site, site)) {
+                    self.feed = Some(Feed::new(site));
                 }
             }
         }
     }
 }
 
-type Get<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync);
+/// A volume's file of storms, and that of its circulations if there is one.
+type Files = (Vec<u8>, Option<Vec<u8>>);
 
 /// One radar's volumes from the past hour, by the time in their names.
 struct Feed {
@@ -338,14 +362,6 @@ impl Feed {
         Self { site, held: BTreeMap::new(), queue: Vec::new(), failed: HashMap::new() }
     }
 
-    fn url(&self, product: &str, time: &str) -> String {
-        format!("{BUCKET}/{}", self.key(product, time))
-    }
-
-    fn key(&self, product: &str, time: &str) -> String {
-        format!("{}_{product}_{time}", &self.site.id[1..])
-    }
-
     /// Looks for new volumes, or fetches some of those found. Says whether there are more to fetch.
     fn step(&mut self, get: Get<'_>, now_ms: i64) -> Result<bool> {
         if self.queue.is_empty() {
@@ -354,60 +370,68 @@ impl Feed {
         // The newest goes alone, so that it shows at once.
         let count = if self.held.is_empty() { 1 } else { WORKERS };
         let batch = self.queue.split_off(self.queue.len().saturating_sub(count));
-        let fetch = |(time, rotating): &(String, bool)| {
-            let storms = get(&self.url("NST", time))?;
-            let circulations = match rotating.then(|| get(&self.url("NMD", time))) {
-                Some(Err(error)) if !is_refusal(&*error) => return Err(error),
-                found => found.and_then(Result::ok),
-            };
-            Ok((storms, circulations))
-        };
+        let fetched = parallel(&batch, |(time, rotating)| self.fetch(get, time, *rotating));
         let mut lost = None;
-        for ((time, _), files) in batch.iter().zip(parallel(&batch, fetch)) {
-            let read = match files {
-                Ok((storms, circulations)) => Volume::read(&storms, circulations.as_deref(), self.site),
+        for ((time, _), files) in batch.iter().zip(fetched) {
+            match files {
+                Ok(files) => self.keep(time, &files),
                 Err(error) => {
                     // A bad connection says nothing about the file, which is asked for until it comes.
                     if is_refusal(&*error) {
-                        *self.failed.entry(time.clone()).or_default() += 1;
+                        self.count_failure(time);
                     }
                     lost = Some(error);
-                    continue;
-                }
-            };
-            match read {
-                Ok(volume) if starts(time).is_some_and(|ms| (ms - volume.ms).abs() < 60_000) => {
-                    if !volume.checked {
-                        *self.failed.entry(time.clone()).or_default() += 1;
-                    }
-                    self.held.insert(time.clone(), volume);
-                }
-                // It won't read any better next time.
-                other => {
-                    let why = other.map_or_else(|error| error.to_string(), |_| "a file from another time".to_owned());
-                    eprintln!("{}: {why}", self.key("NST", time));
-                    self.failed.insert(time.clone(), TRIES);
                 }
             }
         }
-        match lost {
-            Some(error) => {
-                self.queue.clear();
-                Err(error)
-            }
-            None => Ok(!self.queue.is_empty()),
+        if let Some(error) = lost {
+            self.queue.clear();
+            return Err(error);
         }
+        Ok(!self.queue.is_empty())
+    }
+
+    fn fetch(&self, get: Get<'_>, time: &str, rotating: bool) -> Result<Files> {
+        let file = |product: &str| get(&format!("{BUCKET}/{}", key(self.site, product, time)));
+        let storms = file("NST")?;
+        let circulations = match rotating.then(|| file("NMD")) {
+            Some(Err(error)) if !is_refusal(&*error) => return Err(error),
+            found => found.and_then(Result::ok),
+        };
+        Ok((storms, circulations))
+    }
+
+    /// Reads a volume's files and holds what's in them.
+    fn keep(&mut self, time: &str, (storms, circulations): &Files) {
+        match self.read(time, storms, circulations.as_deref()) {
+            Ok(volume) => {
+                if !volume.checked {
+                    self.count_failure(time);
+                }
+                self.held.insert(time.to_owned(), volume);
+            }
+            // It won't read any better next time.
+            Err(error) => {
+                eprintln!("{}: {error}", key(self.site, "NST", time));
+                self.failed.insert(time.to_owned(), TRIES);
+            }
+        }
+    }
+
+    fn read(&self, time: &str, storms: &[u8], circulations: Option<&[u8]>) -> Result<Volume> {
+        let volume = Volume::read(storms, circulations, self.site)?;
+        let belongs = starts(time).is_some_and(|ms| (ms - volume.ms).abs() < 60_000);
+        if belongs { Ok(volume) } else { Err("a file from another time".into()) }
+    }
+
+    fn count_failure(&mut self, time: &str) {
+        *self.failed.entry(time.to_owned()).or_default() += 1;
     }
 
     /// Lists the past hour's volumes, and queues the ones not held yet or whose circulations are missing.
     fn look(&mut self, get: Get<'_>, now_ms: i64) -> Result<()> {
         let since = stamp(now_ms - LOOK_MS)?;
-        let list = |product: &&str| {
-            let (prefix, after) = (self.key(product, ""), self.key(product, &since));
-            let listing = String::from_utf8(get(&format!("{BUCKET}/?list-type=2&prefix={prefix}&start-after={after}"))?)?;
-            Ok(tags(&listing, "Key").filter_map(|k| k.strip_prefix(&prefix)).filter(|t| starts(t).is_some()).map(str::to_owned).collect::<Vec<_>>())
-        };
-        let mut lists = parallel(&["NST", "NMD"], list).into_iter();
+        let mut lists = parallel(&["NST", "NMD"], |product| times::<Vec<_>>(get, self.site, product, &since)).into_iter();
         let (Some(storms), Some(circulations)) = (lists.next(), lists.next()) else { return Ok(()) };
         // Without the second list the storms are still worth showing.
         let (storms, circulations) = (storms?, circulations.unwrap_or_default());
@@ -425,10 +449,11 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::Layer;
     use crate::geo::{self, Camera};
+    use crate::layers::Layer;
     use crate::motion::Motion;
     use std::sync::Mutex;
+    use std::sync::mpsc;
 
     const MINUTE: i64 = 60_000;
 
@@ -575,12 +600,12 @@ mod tests {
 
     #[test]
     fn the_feed_is_told_only_of_changes_and_rests_when_not_needed() {
-        let (tx, rx) = mpsc::channel();
+        let (feed, asks) = mpsc::channel();
         let mut s = State::new();
-        (s.site, s.cells.feed) = (site(), Some(tx));
+        (s.site, s.cells.feed) = (site(), Some(feed));
         let told = |s: &mut State, resting| {
             s.follow_cells(resting);
-            rx.try_iter().map(|a| if let Ask::Follow(site) = a { site.map(|s| s.id) } else { panic!() }).collect::<Vec<_>>()
+            asks.try_iter().map(|a| if let Ask::Follow(site) = a { site.map(|s| s.id) } else { panic!() }).collect::<Vec<_>>()
         };
         assert_eq!(told(&mut s, false), []);
         s.layers.cells = true;
@@ -620,7 +645,8 @@ mod tests {
             let ms = NOW - minutes_ago * MINUTE;
             let time = jiff::Timestamp::from_millisecond(ms).unwrap().strftime("%Y_%m_%d_%H_%M_%S").to_string();
             for product in products {
-                let file: &[u8] = if *product == "NST" { include_bytes!("../assets/example-storms.bin") } else { include_bytes!("../assets/example-rotation.bin") };
+                let file: &[u8] =
+                    if *product == "NST" { include_bytes!("../assets/example-storms.bin") } else { include_bytes!("../assets/example-rotation.bin") };
                 self.files.insert(format!("TLX_{product}_{time}"), stamped(file, ms));
             }
         }

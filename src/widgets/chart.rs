@@ -61,8 +61,6 @@ pub fn draw(p: &mut Picture, look: &Look, told: &Told) {
         if width(told.name, name) + width(SPAN, small) + 14.0 <= look.wide() {
             line(p, SPAN, [left, from_top, right, under - 4.0], Align::Right, small, 400, t.soft());
         }
-    }
-    if has_head {
         foot(p, look, told, [left, feet, right, feet + height(small)]);
     } else {
         // Whose it is goes beside the time, since there's no other room for it.
@@ -74,48 +72,65 @@ pub fn draw(p: &mut Picture, look: &Look, told: &Told) {
     // Room for half a figure at each end.
     let clock = Clock { hours, left: left + look.sized(11.0), right: right - look.sized(11.0) };
     let middle = top + (axis - 4.0 - top) * 0.52;
-    let all = || hours.iter().filter_map(|hour| hour.temperature);
-    let (low, high) = (all().fold(f64::MAX, f64::min), all().fold(f64::MIN, f64::max));
-    // A few degrees aren't made to look like many.
-    let (floor, span) = if high - low < 6.0 { ((high + low) / 2.0 - 3.0, 6.0) } else { (low, high - low) };
-    let temperature = Plot {
-        title: "Temperature",
-        color: t.warmth(),
-        top,
-        bottom: middle - 4.0,
-        up: hours.iter().map(|hour| hour.temperature.map(|c| ((c - floor) / span) as f32)).collect(),
-        figures: hours.iter().map(|hour| hour.temperature.map_or_else(String::new, |c| degrees(told.units, c))).collect(),
-        filled: false,
-    };
-    let rain = Plot {
-        title: "Chance of rain or snow",
-        color: t.accent(),
-        top: middle,
-        bottom: axis - 4.0,
-        up: hours.iter().map(|hour| hour.chance.map(|chance| chance as f32 / 100.0)).collect(),
-        figures: hours.iter().map(|hour| share(hour.chance)).collect(),
-        filled: true,
-    };
+    let plots = [temperature(look, told, hours, [top, middle - 4.0]), rain(look, hours, [middle, axis - 4.0])];
     let marked = marked(told, &clock, look);
     for &i in &marked {
         let x = clock.x(i);
         let color = t.ink().alpha(if starts_a_day(told, &hours[i]) { 0.22 } else { 0.08 });
-        for plot in [&temperature, &rain] {
+        for plot in &plots {
             p.line(vec![[x, plot.top + height(small) + 2.0], [x, plot.bottom]], 1.0, color);
         }
     }
-    for plot in [temperature, rain] {
+    for plot in &plots {
         plot.draw(p, look, &clock, &marked);
     }
-    for i in marked {
-        let (x, half) = (clock.x(i), look.sized(24.0));
-        let there = told.forecast.there(hours[i].starts);
-        // Midnight is told by the day it begins, so that no one takes tomorrow for today.
-        let (words, weight, color) = if starts_a_day(told, &hours[i]) { (there.strftime("%a").to_string(), 700, t.ink()) } else { (there.strftime("%-I %p").to_string(), 400, t.soft()) };
-        line(p, words, [x - half, axis, x + half, axis + height(small)], Align::Middle, look.sized(11.5), weight, color);
-    }
+    times(p, look, told, &clock, &marked, axis);
     if told.is_old {
         p.fade(from.., FADED);
+    }
+}
+
+fn temperature(look: &Look, told: &Told, hours: &[Period], [top, bottom]: [f32; 2]) -> Plot {
+    let all = || hours.iter().filter_map(|hour| hour.temperature);
+    let (low, high) = (all().fold(f64::MAX, f64::min), all().fold(f64::MIN, f64::max));
+    // A few degrees aren't made to look like many.
+    let (floor, span) = if high - low < 6.0 { ((high + low) / 2.0 - 3.0, 6.0) } else { (low, high - low) };
+    Plot {
+        title: "Temperature",
+        color: look.theme.warmth(),
+        top,
+        bottom,
+        up: hours.iter().map(|hour| hour.temperature.map(|c| ((c - floor) / span) as f32)).collect(),
+        figures: hours.iter().map(|hour| hour.temperature.map_or_else(String::new, |c| degrees(told.units, c))).collect(),
+        filled: false,
+    }
+}
+
+fn rain(look: &Look, hours: &[Period], [top, bottom]: [f32; 2]) -> Plot {
+    Plot {
+        title: "Chance of rain or snow",
+        color: look.theme.accent(),
+        top,
+        bottom,
+        up: hours.iter().map(|hour| hour.chance.map(|chance| chance as f32 / 100.0)).collect(),
+        figures: hours.iter().map(|hour| share(hour.chance)).collect(),
+        filled: true,
+    }
+}
+
+/// The time under each hour that's written out.
+fn times(p: &mut Picture, look: &Look, told: &Told, clock: &Clock, marked: &[usize], axis: f32) {
+    let (t, small) = (look.theme, look.sized(12.0));
+    for &i in marked {
+        let (x, half) = (clock.x(i), look.sized(24.0));
+        let there = told.forecast.there(clock.hours[i].starts);
+        // Midnight is told by the day it begins, so that no one takes tomorrow for today.
+        let (words, weight, color) = if starts_a_day(told, &clock.hours[i]) {
+            (there.strftime("%a").to_string(), 700, t.ink())
+        } else {
+            (there.strftime("%-I %p").to_string(), 400, t.soft())
+        };
+        line(p, words, [x - half, axis, x + half, axis + height(small)], Align::Middle, look.sized(11.5), weight, color);
     }
 }
 

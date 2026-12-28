@@ -2,12 +2,15 @@
 //! times at a place and a dial around that place with its bearings.
 
 use super::*;
-use crate::sun::{Clock, Day, HORIZON, Look, Spot, Sun};
+use crate::sun::{Clock, Day, HORIZON, Look, Spot, Sun, TWILIGHT};
 
 const W: f32 = 256.0;
 const PAD: f32 = 12.0;
 const HEAD_H: f32 = 24.0;
 const ROW_H: f32 = 18.0;
+/// The room a name on the line takes.
+const NAME_W: f32 = 104.0;
+const NAME_H: f32 = 22.0;
 /// The room a cross-section needs beside the card.
 const SECTION_W: f32 = 420.0;
 
@@ -74,67 +77,36 @@ fn height(up: f64) -> String {
 fn light(up: f64) -> &'static str {
     match up {
         HORIZON.. => "Day",
-        -6.0.. => "Twilight",
+        TWILIGHT.. => "Twilight",
         _ => "Night",
     }
 }
 
-fn card_h(told: &Told) -> f32 {
-    (HEAD_H + told.rows.len() as f32 * ROW_H) * grown() + 2.0 * PAD - 4.0
-}
-
-/// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
-/// would otherwise lie over.
-fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
-    let left = if phone::is_on() { phone::header_at(s, Side::Left)[0] } else { side::corner(s, W)? };
-    let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
-    let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
-    let right = beside_panels(s);
-    (s.layers.sun_card && left + W + beside <= right && s.nearby_card().is_none()).then(|| [left, above_dock(s, height + notes_h(s))])
-}
-
-/// The card's right edge while it's up, for what goes beside it.
-pub fn right(s: &State) -> Option<f32> {
-    Some(card_at(s, card_h(&told(s)?))?[0] + W)
-}
-
-pub fn card(s: &State) -> Option<El> {
-    let (t, told) = (s.theme, told(s)?);
-    let [left, top] = card_at(s, card_h(&told))?;
-    let head = row()
-        .w_full()
-        .h(HEAD_H * grown())
-        .gap(8.0)
-        .child(text(told.spot.name.clone()).font(sized(STRONG)).color(t.ink()).shrink().truncate())
-        .child(spacer())
-        .child(text(light(told.look.height)).font(sized(SMALL)).color(t.soft()));
-    let line = |r: &Row| {
-        let name = row().w(68.0 * grown()).gap(6.0).items_center().child(text(r.name).font(sized(SMALL)).color(t.soft())).children(r.color.map(|c| dot(6.0, c)));
-        let bearing = r.bearing.map(|b| text(format!("{} {:.0}\u{b0}", geo::compass(b), b.round() % 360.0)).font(sized(SMALL)).color(t.soft()));
-        row().key(r.name).w_full().h(ROW_H * grown()).items_center().child(name).child(text(r.value.clone()).font(sized(SMALL)).color(t.ink())).child(spacer()).children(bearing)
-    };
-    let label = format!("The sun at {}", if told.spot.middle { "the middle of the view" } else { &told.spot.name });
-    let words = col().role("group").label(label).w(W).h(card_h(&told)).px(PAD).pt(PAD - 3.0).child(head).children(told.rows.iter().map(line).collect::<Vec<_>>());
-    let card = solid(glass(t, words)).key("sun-card").on_wheel(|_: &mut State, _, _| true);
-    Some(el().key("sun-place").absolute(left, top).frame_motion(Anim::INSTANT).child(card))
-}
-
-// ---- on the map
+// ---- the marks
 
 /// The dial, the line's names, and where the sun is overhead. Each marks where it is as `taken`.
 pub fn marks(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let layer = el().key("sun").absolute(0.0, 0.0).w_full().h_full().inert();
     let (Some(sun), Some(told)) = (s.sun(), told(s)) else { return layer };
+    let h = card_h(&told);
+    let card = card_at(s, h).map(|[x, y]| [x, y, x + W, y + h]);
     let layer = layer.children(s.layers.sun_ring.then(|| dial(s, &told, taken)));
-    let layer = layer.children(names(s, sun, card_at(s, card_h(&told)).map(|[x, y]| [x, y, x + W, y + card_h(&told)]), taken));
+    let layer = layer.children(names(s, sun, card, taken));
+    layer.children(overhead(s, sun, taken))
+}
+
+/// Marks where the sun is straight overhead, if that's in view.
+fn overhead(s: &State, sun: Sun, taken: &mut Vec<[f32; 4]>) -> Option<El> {
+    let t = s.theme;
     let [x, y] = s.camera.project(sun.overhead(), s.size);
-    let seen = (0.0..s.size[0]).contains(&x) && (0.0..s.size[1]).contains(&y);
-    layer.children(seen.then(|| {
-        taken.push([x - 14.0, y - 14.0, x + 14.0, y + 32.0]);
-        let mark = canvas(Shape::new().stroke_svg(SUN, 3.2, LineCap::Round, s.theme.surface()).stroke_svg(SUN, 1.4, LineCap::Round, s.theme.sunrise())).size(14.0, 14.0);
-        let name = text("Sun overhead").font(NAMES).color(s.theme.ink()).text_stroke(1.6, s.theme.name_halo());
-        col().key("overhead").absolute(x - 60.0, y - 7.0).w(120.0).gap(3.0).items_center().frame_motion(Anim::INSTANT).child(mark).child(name)
-    }))
+    if !card::on_map(s, [x, y]) {
+        return None;
+    }
+    taken.push([x - 14.0, y - 14.0, x + 14.0, y + 32.0]);
+    let shape = Shape::new().stroke_svg(SUN, 3.2, LineCap::Round, t.surface()).stroke_svg(SUN, 1.4, LineCap::Round, t.sunrise());
+    let name = text("Sun overhead").font(NAMES).color(t.ink()).text_stroke(1.6, t.name_halo());
+    let place = col().key("overhead").absolute(x - 60.0, y - 7.0).w(120.0).gap(3.0).items_center().frame_motion(Anim::INSTANT);
+    Some(place.child(canvas(shape).size(14.0, 14.0)).child(name))
 }
 
 /// The sky as seen from the place, with the horizon as its rim and straight up in the middle: the sun's
@@ -177,28 +149,13 @@ fn dial(s: &State, told: &Told, taken: &mut Vec<[f32; 4]>) -> El {
 
 /// Names the line where it has room, with the sun on its day side and the moon on its night side.
 fn names(s: &State, sun: Sun, card: Option<[f32; 4]>, taken: &mut Vec<[f32; 4]>) -> Vec<El> {
-    const NAME_W: f32 = 104.0;
-    const NAME_H: f32 = 22.0;
-    /// Down the map, from where it's looked for first.
-    const ROWS: [f32; 9] = [0.36, 0.28, 0.44, 0.2, 0.52, 0.6, 0.14, 0.68, 0.76];
     let t = s.theme;
     let hidden = panels(s, card);
     let icon = |path: &str, color: Color| canvas(Shape::new().stroke_svg(path, 1.3, LineCap::Round, color)).size(14.0, 14.0);
-    let mut out = Vec::new();
+    let mut names = Vec::new();
     for (setting, name, color) in [(false, "Sunrise", t.sunrise()), (true, "Sunset", t.sunset())] {
-        let place = ROWS.iter().find_map(|down| {
-            let y = s.size[1] * down;
-            let lat = s.camera.unproject([0.0, y], s.size).lat();
-            let lon = sun.edges(lat)?[setting as usize];
-            // The map may run past the 180th meridian.
-            [lon, lon - 360.0, lon + 360.0].into_iter().find_map(|lon| {
-                let x = s.camera.project(geo::Point::from_lat_lon(lat, lon), s.size)[0];
-                let room = [x - NAME_W / 2.0, y - NAME_H / 2.0, x + NAME_W / 2.0, y + NAME_H / 2.0];
-                let free = room[0] > 4.0 && room[2] < s.size[0] - 4.0 && !hidden.iter().chain(taken.iter()).any(|r| overlap(room, *r));
-                free.then_some(room)
-            })
-        });
-        let Some(room) = place else { continue };
+        let is_free = |room: [f32; 4]| !hidden.iter().chain(taken.iter()).any(|r| overlap(room, *r));
+        let Some(room) = name_room(s, sun, setting, is_free) else { continue };
         taken.push(room);
         // The sun sets on land to the west while it's still day there, and rises on land to the east.
         let (day, night) = (icon(SUN, color), icon(MOON, t.soft()));
@@ -206,10 +163,29 @@ fn names(s: &State, sun: Sun, card: Option<[f32; 4]>, taken: &mut Vec<[f32; 4]>)
         let words = text(name).font(NAMES).color(t.ink());
         let pill = row().h(NAME_H).px(7.0).gap(5.0).items_center().radius(NAME_H / 2.0).fill(t.surface().alpha(0.82)).border(1.0, color.alpha(0.55));
         let pill = pill.child(west).child(words).child(east);
-        let place = row().key(name).absolute(room[0].round(), room[1].round()).w(NAME_W).justify_center().frame_motion(Anim::INSTANT).transition(Transition::none());
-        out.push(place.child(pill));
+        let place =
+            row().key(name).absolute(room[0].round(), room[1].round()).w(NAME_W).justify_center().frame_motion(Anim::INSTANT).transition(Transition::none());
+        names.push(place.child(pill));
     }
-    out
+    names
+}
+
+/// Where along the line there's room for its name.
+fn name_room(s: &State, sun: Sun, setting: bool, is_free: impl Fn([f32; 4]) -> bool) -> Option<[f32; 4]> {
+    /// Down the map, from where it's looked for first.
+    const ROWS: [f32; 9] = [0.36, 0.28, 0.44, 0.2, 0.52, 0.6, 0.14, 0.68, 0.76];
+    ROWS.iter().find_map(|down| {
+        let y = s.size[1] * down;
+        let lat = s.camera.unproject([0.0, y], s.size).lat();
+        let [rising_lon, setting_lon] = sun.edges(lat)?;
+        let lon = if setting { setting_lon } else { rising_lon };
+        // The map may run past the 180th meridian.
+        let rooms = [lon, lon - 360.0, lon + 360.0].map(|lon| {
+            let x = s.camera.project(geo::Point::from_lat_lon(lat, lon), s.size)[0];
+            [x - NAME_W / 2.0, y - NAME_H / 2.0, x + NAME_W / 2.0, y + NAME_H / 2.0]
+        });
+        rooms.into_iter().find(|room| room[0] > 4.0 && room[2] < s.size[0] - 4.0 && is_free(*room))
+    })
 }
 
 /// What lies over the map, in its own points. The halves of a split map share one answer.
@@ -226,19 +202,75 @@ fn panels(s: &State, card: Option<[f32; 4]>) -> Vec<[f32; 4]> {
     over
 }
 
+// ---- the card
+
+fn card_h(told: &Told) -> f32 {
+    (HEAD_H + told.rows.len() as f32 * ROW_H) * grown() + 2.0 * PAD - 4.0
+}
+
+/// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
+/// would otherwise lie over.
+fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
+    let left = if phone::is_on() { phone::header_at(s, Side::Left)[0] } else { side::corner(s, W)? };
+    let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
+    let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
+    let right = beside_panels(s);
+    (s.layers.sun_card && left + W + beside <= right && s.nearby_card().is_none()).then(|| [left, above_dock(s, height + notes_h(s))])
+}
+
+/// The card's right edge while it's up, for what goes beside it.
+pub fn right(s: &State) -> Option<f32> {
+    Some(card_at(s, card_h(&told(s)?))?[0] + W)
+}
+
+pub fn card(s: &State) -> Option<El> {
+    let (t, told) = (s.theme, told(s)?);
+    let [left, top] = card_at(s, card_h(&told))?;
+    let head = row()
+        .w_full()
+        .h(HEAD_H * grown())
+        .gap(8.0)
+        .child(text(told.spot.name.clone()).font(sized(STRONG)).color(t.ink()).shrink().truncate())
+        .child(spacer())
+        .child(text(light(told.look.height)).font(sized(SMALL)).color(t.soft()));
+    let line = |r: &Row| {
+        let name =
+            row().w(68.0 * grown()).gap(6.0).items_center().child(text(r.name).font(sized(SMALL)).color(t.soft())).children(r.color.map(|c| dot(6.0, c)));
+        let bearing = r.bearing.map(|b| text(format!("{} {:.0}\u{b0}", geo::compass(b), b.round() % 360.0)).font(sized(SMALL)).color(t.soft()));
+        row()
+            .key(r.name)
+            .w_full()
+            .h(ROW_H * grown())
+            .items_center()
+            .child(name)
+            .child(text(r.value.clone()).font(sized(SMALL)).color(t.ink()))
+            .child(spacer())
+            .children(bearing)
+    };
+    let label = format!("The sun at {}", if told.spot.middle { "the middle of the view" } else { &told.spot.name });
+    let words =
+        col().role("group").label(label).w(W).h(card_h(&told)).px(PAD).pt(PAD - 3.0).child(head).children(told.rows.iter().map(line).collect::<Vec<_>>());
+    let card = solid(glass(t, words)).key("sun-card").on_wheel(|_: &mut State, _, _| true);
+    Some(el().key("sun-place").absolute(left, top).frame_motion(Anim::INSTANT).child(card))
+}
+
 // ---- states for headless snapshots
 
 /// The sun and its card over a saved place at a set time, in a view so many metres from middle to edge.
 fn stage(s: &mut State, utc: &str, name: &str, (lat, lon): (f64, f64), zone: Option<&str>, radius_m: f64) {
     let at = geo::Point::from_lat_lon(lat, lon);
     (s.layers.sun, s.layers.sun_card, s.size) = (true, true, [1280.0, 820.0]);
-    s.sun.staged_ms = utc.parse().ok().map(jiff::Timestamp::as_millisecond);
+    set_time(s, utc);
     s.site = geo::nearest_site(at);
     s.camera = geo::Camera::around(at, radius_m, s.size);
     s.places = if name.is_empty() { Vec::new() } else { vec![Place::new(name, at)] };
     if let Some(zone) = zone {
         s.hear_time_zone(&crate::zones::coordinates(at), Some(zone));
     }
+}
+
+fn set_time(s: &mut State, utc: &str) {
+    s.sun.staged_ms = utc.parse().ok().map(jiff::Timestamp::as_millisecond);
 }
 
 const OKLAHOMA_CITY: (f64, f64) = (35.4676, -97.5164);
@@ -289,7 +321,7 @@ pub fn scene_overhead(s: &mut State) {
 pub fn scene_storm(s: &mut State) {
     scenes::example_rotation(s);
     s.layers.sun = true;
-    s.sun.staged_ms = "2026-12-21T06:00:00Z".parse().ok().map(jiff::Timestamp::as_millisecond);
+    set_time(s, "2026-12-21T06:00:00Z");
 }
 
 /// With every panel open that could be in its way.

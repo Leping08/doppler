@@ -74,7 +74,13 @@ impl State {
         }
         let gripping = self.ruling()?.grip.is_some();
         let over = self.pointer.and_then(|at| self.end_at(at)).is_some();
-        Some(if gripping { Cursor::Grabbing } else if over { Cursor::Grab } else { Cursor::Crosshair })
+        Some(if gripping {
+            Cursor::Grabbing
+        } else if over {
+            Cursor::Grab
+        } else {
+            Cursor::Crosshair
+        })
     }
 
     /// Drags an end of the measurement or cross-section, or a new one out from the first point. Anything else is

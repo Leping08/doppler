@@ -4,9 +4,17 @@ use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use ureq::Body;
+use ureq::http::{HeaderMap, Response, StatusCode};
+
 use crate::platform;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// The most a file is taken to be, unless whoever asks knows better.
+const MOST_BYTES: u64 = 32 << 20;
+/// How long a large file may take on a slow connection.
+const LARGE_FILE_PATIENCE: Duration = Duration::from_secs(60);
 
 /// The server was reached, and won't give what was asked for: asking again soon won't help.
 pub fn is_refusal(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
@@ -51,7 +59,11 @@ pub struct Client {
     name: &'static str,
 }
 
-const NAME: &str = if platform::IS_PHONE { concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (phone radar viewer)") } else { concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)") };
+const NAME: &str = if platform::IS_PHONE {
+    concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (phone radar viewer)")
+} else {
+    concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)")
+};
 
 /// Held while a request that others wait for is under way.
 struct Turn(bool);
@@ -114,77 +126,38 @@ impl Client {
         Turn(false)
     }
 
-    /// Part of a file: `len` bytes from a place in it, or fewer if it ends first.
-    pub fn range(&self, url: &str, from: u64, len: usize) -> Result<Vec<u8>> {
-        let _turn = self.turn();
-        let last = from + (len as u64).max(1) - 1;
-        let mut answer = self.agent.get(url).header("Range", format!("bytes={from}-{last}")).call()?;
-        let place = answer.headers().get("Content-Range").and_then(|v| v.to_str().ok()).unwrap_or_default();
-        // A server may ignore the range and send the whole file.
-        if answer.status().as_u16() != 206 || !place.starts_with(&format!("bytes {from}-")) {
-            return Err("the server didn't send the part asked for".into());
-        }
-        Ok(answer.body_mut().with_config().limit(len as u64 + 1).read_to_vec()?)
-    }
-
-    /// Part of a file, from one byte up to another or to its end, of at most `most` bytes. It's given up as soon as
-    /// `wanted` says no.
-    pub fn range_while(&self, url: &str, from: u64, to: Option<u64>, most: u64, mut wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
-        let _turn = self.turn();
-        let to_end = from.saturating_add(most);
-        let last = to.unwrap_or(to_end).saturating_sub(1);
-        if last < from || last >= to_end {
-            return Err(format!("a part of a file from {from} to {last}").into());
-        }
-        let mut answer = self.agent.get(url).header("Range", format!("bytes={from}-{last}")).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
-        let place = answer.headers().get("Content-Range").and_then(|v| v.to_str().ok()).unwrap_or_default();
-        // A server may ignore the range and send the whole file.
-        if answer.status().as_u16() != 206 || !place.starts_with(&format!("bytes {from}-")) {
-            return Err("the server didn't send the part asked for".into());
-        }
-        let mut body = answer.body_mut().with_config().limit(most + 1).reader();
-        let (mut bytes, mut chunk) = (Vec::with_capacity(to.map_or(0, |to| (to - from) as usize)), vec![0; 64 << 10]);
-        while wanted() {
-            match body.read(&mut chunk)? {
-                0 if to.is_some_and(|to| bytes.len() as u64 != to - from) => return Err("a part of a file that was cut off".into()),
-                0 => return Ok(Some(bytes)),
-                n => bytes.extend_from_slice(&chunk[..n]),
-            }
-        }
-        Ok(None)
+    pub fn text(&self, url: &str) -> Result<String> {
+        Ok(String::from_utf8(self.bytes(url)?)?)
     }
 
     pub fn bytes(&self, url: &str) -> Result<Vec<u8>> {
-        let _turn = self.turn();
-        Ok(self.agent.get(url).call()?.body_mut().with_config().limit(32 << 20).read_to_vec()?)
+        Ok(self.answer(url, MOST_BYTES)?.1)
     }
 
     /// An answer of at most `most` bytes, with its headers.
-    pub fn answer(&self, url: &str, most: u64) -> Result<(ureq::http::HeaderMap, Vec<u8>)> {
+    pub fn answer(&self, url: &str, most: u64) -> Result<(HeaderMap, Vec<u8>)> {
         let _turn = self.turn();
-        let mut answer = self.agent.get(url).call()?;
-        let body = answer.body_mut().with_config().limit(most).read_to_vec()?;
-        Ok((answer.headers().clone(), body))
+        let mut reply = self.agent.get(url).call()?;
+        let body = read(&mut reply, most)?;
+        Ok((reply.headers().clone(), body))
     }
+
+    pub fn post(&self, url: &str, json: &str) -> Result<Vec<u8>> {
+        let _turn = self.turn();
+        read(&mut self.agent.post(url).header("Content-Type", "application/json").send(json)?, 1 << 20)
+    }
+
+    // ---- files that may be the same as last time
 
     /// The file and its tag, or `None` if it's still the one tagged.
     pub fn bytes_unless(&self, url: &str, tag: Option<&str>) -> Result<Option<(Vec<u8>, Option<String>)>> {
-        let _turn = self.turn();
-        let mut ask = self.agent.get(url);
-        if let Some(tag) = tag {
-            ask = ask.header("If-None-Match", tag);
-        }
-        let mut answer = ask.call()?;
-        if answer.status().as_u16() == 304 {
-            return Ok(None);
-        }
-        let tag = answer.headers().get("ETag").and_then(|t| t.to_str().ok()).map(str::to_owned);
-        Ok(Some((answer.body_mut().with_config().limit(32 << 20).read_to_vec()?, tag)))
+        let answer = self.fetch(url, tag)?;
+        Ok(answer.bytes.map(|bytes| (bytes, answer.tag)))
     }
 
     /// As [`Self::bytes_unless`], with what the server says about keeping it.
     pub fn fetch(&self, url: &str, tag: Option<&str>) -> Result<Answer> {
-        self.fetch_at_most(url, tag, 32 << 20)
+        self.fetch_at_most(url, tag, MOST_BYTES)
     }
 
     /// The same for a file that's never larger than this many bytes.
@@ -194,56 +167,91 @@ impl Client {
         if let Some(tag) = tag {
             ask = ask.header("If-None-Match", tag);
         }
-        let mut answer = ask.call()?;
-        let header = |name: &str| answer.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let (tag, (fresh_seconds, private)) = (header("ETag"), keeping(&header("Cache-Control").unwrap_or_default()));
-        let bytes = match answer.status().as_u16() {
-            304 => None,
-            _ => Some(answer.body_mut().with_config().limit(most).read_to_vec()?),
-        };
+        let mut reply = ask.call()?;
+        let (fresh_seconds, private) = keeping(header(&reply, "Cache-Control").unwrap_or_default());
+        let tag = header(&reply, "ETag").map(str::to_owned);
+        let bytes = if reply.status() == StatusCode::NOT_MODIFIED { None } else { Some(read(&mut reply, most)?) };
         Ok(Answer { bytes, tag, fresh_seconds, private })
     }
 
-    pub fn post(&self, url: &str, json: &str) -> Result<Vec<u8>> {
+    // ---- parts of files
+
+    /// Part of a file: `len` bytes from a place in it, or fewer if it ends first.
+    pub fn range(&self, url: &str, from: u64, len: usize) -> Result<Vec<u8>> {
         let _turn = self.turn();
-        Ok(self.agent.post(url).header("Content-Type", "application/json").send(json)?.body_mut().with_config().limit(1 << 20).read_to_vec()?)
+        let last = from + (len as u64).max(1) - 1;
+        let mut reply = self.agent.get(url).header("Range", format!("bytes={from}-{last}")).call()?;
+        check_part(&reply, from)?;
+        read(&mut reply, len as u64 + 1)
     }
 
-    /// A large file, which may take a minute, given up as soon as `wanted` says no.
-    pub fn bytes_while(&self, url: &str, mut wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
+    /// Part of a file, from one byte up to another or to its end, of at most `most` bytes. It's given up as soon as
+    /// `wanted` says no.
+    pub fn range_while(&self, url: &str, from: u64, to: Option<u64>, most: u64, wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
         let _turn = self.turn();
-        let mut response = self.agent.get(url).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
-        let mut body = response.body_mut().with_config().limit(32 << 20).reader();
-        let (mut bytes, mut chunk) = (Vec::new(), vec![0; 64 << 10]);
-        while wanted() {
-            match body.read(&mut chunk)? {
-                0 => return Ok(Some(bytes)),
-                n => bytes.extend_from_slice(&chunk[..n]),
-            }
+        let to_end = from.saturating_add(most);
+        let last = to.unwrap_or(to_end).saturating_sub(1);
+        if last < from || last >= to_end {
+            return Err(format!("a part of a file from {from} to {last}").into());
         }
-        Ok(None)
+        let ask = self.agent.get(url).header("Range", format!("bytes={from}-{last}"));
+        let mut reply = ask.config().timeout_global(Some(LARGE_FILE_PATIENCE)).build().call()?;
+        check_part(&reply, from)?;
+        let expected = to.map(|to| (to - from) as usize);
+        let part = read_while(&mut reply, most + 1, expected.unwrap_or(0), wanted)?;
+        if part.as_ref().zip(expected).is_some_and(|(bytes, expected)| bytes.len() != expected) {
+            return Err("a part of a file that was cut off".into());
+        }
+        Ok(part)
+    }
+
+    // ---- what may stop being wanted on its way
+
+    /// A large file, which may take a minute, given up as soon as `wanted` says no.
+    pub fn bytes_while(&self, url: &str, wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
+        let _turn = self.turn();
+        let mut reply = self.agent.get(url).config().timeout_global(Some(LARGE_FILE_PATIENCE)).build().call()?;
+        read_while(&mut reply, MOST_BYTES, 0, wanted)
     }
 
     /// The status and what came with it, for a service that explains itself on a page. It takes at most `most` bytes, and gives up
     /// as soon as `wanted` says no.
-    pub fn reply_while(&self, url: &str, most: u64, mut wanted: impl FnMut() -> bool) -> Result<Option<(u16, Vec<u8>)>> {
+    pub fn reply_while(&self, url: &str, most: u64, wanted: impl FnMut() -> bool) -> Result<Option<(u16, Vec<u8>)>> {
         let _turn = self.turn();
-        let mut response = self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(45))).build().call()?;
-        let status = response.status().as_u16();
-        let mut body = response.body_mut().with_config().limit(most).reader();
-        let (mut bytes, mut chunk) = (Vec::new(), vec![0; 16 << 10]);
-        while wanted() {
-            match body.read(&mut chunk)? {
-                0 => return Ok(Some((status, bytes))),
-                n => bytes.extend_from_slice(&chunk[..n]),
-            }
-        }
-        Ok(None)
+        let mut reply = self.agent.get(url).config().http_status_as_error(false).timeout_global(Some(Duration::from_secs(45))).build().call()?;
+        let status = reply.status().as_u16();
+        Ok(read_while(&mut reply, most, 0, wanted)?.map(|bytes| (status, bytes)))
     }
+}
 
-    pub fn text(&self, url: &str) -> Result<String> {
-        Ok(String::from_utf8(self.bytes(url)?)?)
+fn read(reply: &mut Response<Body>, most: u64) -> Result<Vec<u8>> {
+    Ok(reply.body_mut().with_config().limit(most).read_to_vec()?)
+}
+
+/// Reads for as long as it's `wanted`, into a list that starts with room for so many bytes.
+fn read_while(reply: &mut Response<Body>, most: u64, room: usize, mut wanted: impl FnMut() -> bool) -> Result<Option<Vec<u8>>> {
+    let mut body = reply.body_mut().with_config().limit(most).reader();
+    let (mut bytes, mut chunk) = (Vec::with_capacity(room), vec![0; 64 << 10]);
+    while wanted() {
+        match body.read(&mut chunk)? {
+            0 => return Ok(Some(bytes)),
+            length => bytes.extend_from_slice(&chunk[..length]),
+        }
     }
+    Ok(None)
+}
+
+fn header<'a>(reply: &'a Response<Body>, name: &str) -> Option<&'a str> {
+    reply.headers().get(name)?.to_str().ok()
+}
+
+/// A server may ignore the range and send the whole file.
+fn check_part(reply: &Response<Body>, from: u64) -> Result<()> {
+    let place = header(reply, "Content-Range").unwrap_or_default();
+    if reply.status() != StatusCode::PARTIAL_CONTENT || !place.starts_with(&format!("bytes {from}-")) {
+        return Err("the server didn't send the part asked for".into());
+    }
+    Ok(())
 }
 
 /// How long a Cache-Control header lets a file be used without asking again, and whether it forbids
@@ -294,7 +302,8 @@ mod tests {
         let url = format!("http://{}/", server.local_addr().unwrap());
         let heard = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let asked: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map(|line| line.unwrap().to_lowercase()).take_while(|line| !line.is_empty()).collect();
+            let asked: Vec<String> =
+                BufReader::new(stream.try_clone().unwrap()).lines().map(|line| line.unwrap().to_lowercase()).take_while(|line| !line.is_empty()).collect();
             let mut body = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
             body.write_all(b"warnings").unwrap();
             let body = body.finish().unwrap();

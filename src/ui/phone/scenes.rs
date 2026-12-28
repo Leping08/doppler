@@ -191,12 +191,12 @@ pub const SCENES: &[Scene] = &[
         s.open = Some(Open::More);
     }),
     ("phone-go-to", |s| {
-        super::super::places::scene(s);
+        places::scene(s);
         on_the_phone(s);
         (s.editing, s.open) = (None, Some(Open::GoTo));
     }),
     ("phone-places", |s| {
-        super::super::places::scene(s);
+        places::scene(s);
         on_the_phone(s);
         s.editing = None;
     }),
@@ -297,13 +297,14 @@ pub fn the_phones_own(s: &State) -> El {
     let black = Color::srgb(0x000000);
     let r = phone.corner;
     // What's outside a quarter circle, at each corner.
-    let curve: Vec<[f32; 2]> = (0..=16).map(|i| (i as f32 / 16.0 * std::f32::consts::FRAC_PI_2).sin_cos()).map(|(sin, cos)| [r - r * sin, r - r * cos]).collect();
+    let curve: Vec<[f32; 2]> =
+        (0..=16).map(|i| (i as f32 / 16.0 * std::f32::consts::FRAC_PI_2).sin_cos()).map(|(sin, cos)| [r - r * sin, r - r * cos]).collect();
     let corner = |x: f32, y: f32| {
         let flip = |p: [f32; 2]| [if x > 0.0 { r - p[0] } else { p[0] }, if y > 0.0 { r - p[1] } else { p[1] }];
         let outline: Vec<_> = std::iter::once([0.0, 0.0]).chain(curve.iter().copied()).map(flip).collect();
         canvas(Shape::new().fill(outline, black)).absolute(x, y).size(r, r)
     };
-    let mut marks = el().key("the-phones-own").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut marks = over_map("the-phones-own");
     marks = marks.child(el().absolute((w - 108.0) / 2.0, h - 14.0).size(108.0, 4.0).radius(2.0).fill(ink.alpha(0.85)));
     marks = marks.child(corner(0.0, 0.0)).child(corner(w - r, 0.0)).child(corner(0.0, h - r)).child(corner(w - r, h - r));
     let [middle, reach] = phone.camera;
@@ -312,5 +313,8 @@ pub fn the_phones_own(s: &State) -> El {
         return marks.child(hole.absolute(middle - reach, h / 2.0 - reach));
     }
     let small = |words: &str| text(words.to_owned()).font(TextStyle::new(14.0, 600.0)).color(ink).text_stroke(1.4, s.theme.name_halo());
-    marks.child(hole.absolute(w / 2.0 - reach, middle - reach)).child(small("2:08").absolute(28.0, middle - 9.0)).child(small("5G  82%").absolute(w - 84.0, middle - 9.0))
+    marks
+        .child(hole.absolute(w / 2.0 - reach, middle - reach))
+        .child(small("2:08").absolute(28.0, middle - 9.0))
+        .child(small("5G  82%").absolute(w - 84.0, middle - 9.0))
 }

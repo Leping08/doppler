@@ -3,15 +3,15 @@
 
 use jiff::Timestamp;
 use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::shapefile::{Row, shapes, table, unzip};
-use super::{Ahead, Coast, Forecast, Kind, Was};
+use super::{Ahead, Coast, Forecast, HOUR_MS, Kind, Was};
 use crate::geo::Point;
 use crate::net::Result;
 use crate::stations::KNOT;
 
-const HOUR_MS: i64 = 3_600_000;
 /// The most there have ever been at once is well under this.
 const MOST_STORMS: usize = 20;
 /// Cones have up to about 2,500 points.
@@ -36,9 +36,17 @@ pub struct Listed {
     pub advisory: String,
     pub issued_ms: i64,
     /// Where its forecast is. The last word on a storm may come without one.
-    pub forecast: Option<String>,
-    /// Where its past track is, and a stamp that changes with it.
-    pub past: Option<(String, String)>,
+    pub forecast: Option<Source>,
+    /// Where its past track is.
+    pub past: Option<Source>,
+}
+
+/// Where a file is, and what else changes when the file does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub url: String,
+    /// Empty for a forecast: each has an address of its own.
+    stamp: String,
 }
 
 /// Every storm on the list, and how many more there are that can't be read. A list that isn't one is an error, never
@@ -66,6 +74,7 @@ fn listed(storm: &Value) -> Option<Listed> {
     let motion = number(&storm["movementDir"], 0.0, 360.0).zip(number(&storm["movementSpeed"], 0.0, 150.0));
     let file = |product: &Value| Some(text(&product["zipFile"])).filter(|url| url.starts_with(FILES) && url.ends_with(".zip"));
     let past = &storm["bestTrackGIS"];
+    let past_stamp = || text(&past["fileUpdateTime"]) + &text(&past["issuance"]);
     Some(Listed {
         name: plain(&text(&storm["name"])),
         kind: Kind::of(&text(&storm["classification"])),
@@ -75,8 +84,8 @@ fn listed(storm: &Value) -> Option<Listed> {
         motion: motion.map(|(bearing, knots)| (bearing, knots * KNOT)),
         advisory: numbered(&text(&storm["publicAdvisory"]["advNum"])),
         issued_ms: issued.as_millisecond(),
-        forecast: file(&storm["forecastTrack"]),
-        past: file(past).map(|url| (url, text(&past["fileUpdateTime"]) + &text(&past["issuance"]))),
+        forecast: file(&storm["forecastTrack"]).map(|url| Source { url, stamp: String::new() }),
+        past: file(past).map(|url| Source { url, stamp: past_stamp() }),
         id,
     })
 }
@@ -110,7 +119,17 @@ fn numbered(advisory: &str) -> String {
 fn place(lat: f64, lon: f64) -> Option<Point> {
     const EAST: f64 = 110.0;
     let on_earth = lat.is_finite() && lon.is_finite() && lat.abs() < 85.0 && lon.abs() <= 360.0;
-    on_earth.then(|| Point::from_lat_lon(lat, if lon > EAST { lon - 360.0 } else if lon <= EAST - 360.0 { lon + 360.0 } else { lon }))
+    if !on_earth {
+        return None;
+    }
+    let turns = if lon > EAST {
+        -1.0
+    } else if lon <= EAST - 360.0 {
+        1.0
+    } else {
+        0.0
+    };
+    Some(Point::from_lat_lon(lat, lon + turns * 360.0))
 }
 
 /// Reads an advisory's zip of shapefiles.
@@ -118,41 +137,48 @@ pub fn forecast(zip: &[u8]) -> Result<Forecast> {
     let rows = table(&unzip(zip, "_5day_pts.dbf")?.ok_or("an advisory without a forecast")?)?;
     let first = rows.first().ok_or("an advisory without a forecast")?;
     let issued_ms = issued(first.text("ADVDATE")).ok_or("an advisory from an unknown time")?;
-    let ahead = |row: &Row| {
-        let hours = row.number("TAU").filter(|h| (0.0..=240.0).contains(h))?;
-        // The first says where the storm is as the advisory is issued. The hours of the others are only a guide: they
-        // count from up to six hours before.
-        let ms = if hours == 0.0 { issued_ms } else { valid(row.text("VALIDTIME"), issued_ms + hours as i64 * HOUR_MS)? };
-        let wind = row.number("MAXWIND").filter(|w| (0.0..=250.0).contains(w))? * KNOT;
-        Some(Ahead { ms, at: place(row.number("LAT")?, row.number("LON")?)?, wind, tropical: !row.text("STORMSRC").starts_with("Post") })
-    };
-    let mut points: Vec<Ahead> = rows.iter().take(40).filter_map(ahead).collect();
+    let mut points: Vec<Ahead> = rows.iter().take(40).filter_map(|row| ahead(row, issued_ms)).collect();
     points.sort_by_key(|p| p.ms);
     if points.is_empty() {
         return Err("an advisory without a forecast".into());
     }
-    let cone = unzip(zip, "_5day_pgn.shp")?.map(|shp| shapes(&shp)).transpose()?.unwrap_or_default();
-    // One area with one edge. Without it there's still a track.
-    let mut cone = cone.into_iter().flatten().next().map(|ring| line(&ring)).unwrap_or_default();
-    if cone.first() == cone.last() {
-        cone.pop();
-    }
+    let cone = cone(zip)?;
     let flat: Vec<f64> = cone.iter().flat_map(|p| [p.x, p.y]).collect();
     let inside = earcutr::earcut(&flat, &[], 2).unwrap_or_default().into_iter().map(|i| i as u32).collect();
     Ok(Forecast { title: plain(first.text("STORMNAME")), advisory: numbered(first.text("ADVISNUM")), issued_ms, points, cone, inside, coasts: coasts(zip)? })
 }
 
+/// Reads one point of a forecast.
+fn ahead(row: &Row, issued_ms: i64) -> Option<Ahead> {
+    let hours = row.number("TAU").filter(|h| (0.0..=240.0).contains(h))?;
+    // The first says where the storm is as the advisory is issued. The hours of the others are only a guide: they
+    // count from up to six hours before.
+    let ms = if hours == 0.0 { issued_ms } else { valid(row.text("VALIDTIME"), issued_ms + hours as i64 * HOUR_MS)? };
+    let wind = row.number("MAXWIND").filter(|w| (0.0..=250.0).contains(w))? * KNOT;
+    Some(Ahead { ms, at: position(row)?, wind, tropical: !row.text("STORMSRC").starts_with("Post") })
+}
+
+/// The edge of the cone, each point once. It's one area with one edge, and without it there's still a track.
+fn cone(zip: &[u8]) -> Result<Vec<Point>> {
+    let areas = unzip(zip, "_5day_pgn.shp")?.map(|shp| shapes(&shp)).transpose()?.unwrap_or_default();
+    let mut edge = areas.into_iter().flatten().next().map(|ring| line(&ring)).unwrap_or_default();
+    if edge.first() == edge.last() {
+        edge.pop();
+    }
+    Ok(edge)
+}
+
 /// The stretches of coast under a watch or warning. Most advisories have none, and then no file of them either.
 fn coasts(zip: &[u8]) -> Result<Vec<(Coast, Vec<Point>)>> {
     let (Some(rows), Some(lines)) = (unzip(zip, "_ww_wwlin.dbf")?, unzip(zip, "_ww_wwlin.shp")?) else { return Ok(Vec::new()) };
-    let mut out = Vec::new();
+    let mut coasts = Vec::new();
     for (row, parts) in table(&rows)?.iter().zip(shapes(&lines)?) {
         let Some(coast) = Coast::of(row.text("TCWW")) else { continue };
-        out.extend(parts.iter().map(|part| line(part)).filter(|line| !line.is_empty()).map(|line| (coast, line)));
+        coasts.extend(parts.iter().map(|part| line(part)).filter(|line| !line.is_empty()).map(|line| (coast, line)));
     }
     // Watches first, so that warnings are drawn over them.
-    out.sort_by_key(|(coast, _)| std::cmp::Reverse(*coast));
-    Ok(out)
+    coasts.sort_by_key(|(coast, _)| std::cmp::Reverse(*coast));
+    Ok(coasts)
 }
 
 /// Its points on the map, thinned out if there are far more than there should be.
@@ -164,17 +190,26 @@ fn line(points: &[[f64; 2]]) -> Vec<Point> {
 /// Reads where a storm has been from its zip of shapefiles, oldest first.
 pub fn past(zip: &[u8]) -> Result<Vec<Was>> {
     let rows = table(&unzip(zip, "_pts.dbf")?.ok_or("a past track without points")?)?;
-    let was = |row: &Row| {
-        // The year, month, day and hour as one number.
-        let time = row.number("DTG").filter(|t| (1.0e9..1.0e10).contains(t))? as i64;
-        let part = |over: i64, of: i64| (time / over % of) as i8;
-        let at = DateTime::new((time / 1_000_000) as i16, part(10_000, 100), part(100, 100), part(1, 100), 0, 0, 0).ok()?;
-        let ms = at.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond();
-        Some(Was { ms, at: place(row.number("LAT")?, row.number("LON")?)?, wind: row.number("INTENSITY").unwrap_or(0.0).clamp(0.0, 250.0) * KNOT })
-    };
     let mut points: Vec<Was> = rows.iter().take(1000).filter_map(was).collect();
     points.sort_by_key(|p| p.ms);
     Ok(points)
+}
+
+/// Reads one point of a past track.
+fn was(row: &Row) -> Option<Was> {
+    // The year, month, day and hour as one number.
+    let time = row.number("DTG").filter(|t| (1.0e9..1.0e10).contains(t))? as i64;
+    let part = |over: i64| (time / over % 100) as i8;
+    let ms = utc_ms(DateTime::new((time / 1_000_000) as i16, part(10_000), part(100), part(1), 0, 0, 0).ok()?)?;
+    Some(Was { ms, at: position(row)?, wind: row.number("INTENSITY").unwrap_or(0.0).clamp(0.0, 250.0) * KNOT })
+}
+
+fn position(row: &Row) -> Option<Point> {
+    place(row.number("LAT")?, row.number("LON")?)
+}
+
+fn utc_ms(at: DateTime) -> Option<i64> {
+    Some(at.to_zoned(TimeZone::UTC).ok()?.timestamp().as_millisecond())
 }
 
 /// Reads a time such as "1100 AM EDT Mon Sep 23 2024", in Unix milliseconds.
@@ -201,7 +236,7 @@ fn issued(date: &str) -> Option<i64> {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let month = MONTHS.iter().position(|m| *m == month)? as i8 + 1;
     let at = DateTime::new(year.parse().ok()?, month, day.parse().ok()?, hour as i8, minute as i8, 0, 0).ok()?;
-    Some(at.to_zoned(jiff::tz::TimeZone::UTC).ok()?.timestamp().as_millisecond() + behind * HOUR_MS)
+    Some(utc_ms(at)? + behind * HOUR_MS)
 }
 
 /// The time nearest `about_ms` that a day of the month and an hour such as "23/1200" can mean, in UTC.
@@ -209,9 +244,9 @@ fn valid(day_hour: &str, about_ms: i64) -> Option<i64> {
     const LOOK_HOURS: i64 = 24;
     let (day, hour) = day_hour.split_once('/')?;
     let (day, hour) = (day.parse::<i8>().ok()?, hour.parse::<i16>().ok()? / 100);
-    let hours = (-LOOK_HOURS..=LOOK_HOURS).map(|away| (about_ms.div_euclid(HOUR_MS) + away) * HOUR_MS);
-    hours.into_iter().find(|ms| {
-        let time = Timestamp::from_millisecond(*ms).map(|t| t.to_zoned(jiff::tz::TimeZone::UTC));
+    let mut hours = (-LOOK_HOURS..=LOOK_HOURS).map(|away| (about_ms.div_euclid(HOUR_MS) + away) * HOUR_MS);
+    hours.find(|ms| {
+        let time = Timestamp::from_millisecond(*ms).map(|t| t.to_zoned(TimeZone::UTC));
         time.is_ok_and(|t| t.day() == day && t.hour() as i16 == hour)
     })
 }
@@ -241,7 +276,7 @@ mod tests {
         let franklin = &storms[1];
         assert_eq!((franklin.wind, franklin.pressure, franklin.motion), (45.0 * KNOT, Some(1002.0), Some((335.0, 5.0 * KNOT))));
         assert_eq!((franklin.at, franklin.issued_ms), (Point::from_lat_lon(14.5, -70.2), ms("2023-08-22T03:00:00Z")));
-        assert_eq!(franklin.forecast.as_deref(), Some("https://www.nhc.noaa.gov/gis/forecast/archive/al082023_5day_006.zip"));
+        assert_eq!(franklin.forecast.as_ref().map(|f| f.url.as_str()), Some("https://www.nhc.noaa.gov/gis/forecast/archive/al082023_5day_006.zip"));
         assert_eq!(storms[3].forecast, None, "the last word on Hilary came without one");
         assert!(storms.iter().all(|s| s.past.is_some()));
     }
@@ -249,7 +284,8 @@ mod tests {
     #[test]
     fn only_an_empty_list_says_there_are_no_storms() {
         assert_eq!(list(br#"{"activeStorms": []}"#).unwrap(), (vec![], 0));
-        for not_one in ["", "{}", "[]", "null", r#"{"activeStorms": null}"#, r#"{"activeStorms": {}}"#, "<html>Page not found</html>", r#"{"activeStorms": ["#] {
+        for not_one in ["", "{}", "[]", "null", r#"{"activeStorms": null}"#, r#"{"activeStorms": {}}"#, "<html>Page not found</html>", r#"{"activeStorms": ["#]
+        {
             assert!(list(not_one.as_bytes()).is_err(), "{not_one}");
         }
     }
@@ -262,7 +298,9 @@ mod tests {
 
     #[test]
     fn files_are_only_taken_from_the_center() {
-        for url in ["http://www.nhc.noaa.gov/gis/a.zip", "https://www.nhc.noaa.gov.example.com/gis/a.zip", "file:///etc/passwd", "https://www.nhc.noaa.gov/gis/a.exe"] {
+        for url in
+            ["http://www.nhc.noaa.gov/gis/a.zip", "https://www.nhc.noaa.gov.example.com/gis/a.zip", "file:///etc/passwd", "https://www.nhc.noaa.gov/gis/a.exe"]
+        {
             let json = format!(
                 r#"{{"activeStorms": [{{"id": "al012027", "name": "Ana", "classification": "TS", "intensity": 40, "latitudeNumeric": 20, "longitudeNumeric": -60,
                 "lastUpdate": "2027-08-22T03:00:00.000Z", "forecastTrack": {{"zipFile": "{url}"}}, "bestTrackGIS": {{"zipFile": "{url}"}}}}]}}"#

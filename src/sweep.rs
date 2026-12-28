@@ -8,13 +8,18 @@ use nexrad_data::volume::{File, Record};
 use nexrad_decode::messages::digital_radar_data::{self, GenericDataBlock};
 use nexrad_decode::messages::{Message, MessageContents};
 
+use crate::dealias;
 use crate::geo::EARTH_M;
 use crate::net::Result;
-use crate::dealias;
 use crate::palette::Moment;
 
 /// The 4/3-earth radius the standard beam height equation uses.
 pub const BEAM_EARTH_M: f64 = EARTH_M * 4.0 / 3.0;
+/// Tilts this close are the same one: patterns differ by hundredths of a degree.
+const SAME_TILT_DEG: f32 = 0.15;
+/// Two-byte codes are kept whole: one byte for the code within a fold of this many, clear of the two flags, and one for
+/// the fold.
+const SPAN: u16 = 254;
 
 /// How the bins of a sweep map to range and value. A change starts a new sweep.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,7 +169,11 @@ impl Sweep {
         }
         let det = ss * cc - sc * sc;
         // An even spread round the circle gives a quarter of n squared.
-        (n > 2000.0 && det > 0.06 * n * n).then(|| Wind { east: ((vs * cc - vc * sc) / det) as f32, north: ((vc * ss - vs * sc) / det) as f32, gates: n as f32 })
+        (n > 2000.0 && det > 0.06 * n * n).then(|| Wind {
+            east: ((vs * cc - vc * sc) / det) as f32,
+            north: ((vc * ss - vs * sc) / det) as f32,
+            gates: n as f32,
+        })
     }
 
     /// Whether its folds undo a wrap, which can be left as measured, rather than being part of the value.
@@ -179,7 +188,7 @@ impl Sweep {
         (self.codes[at] as f32 + folds * f.interval - f.offset) / f.scale
     }
 
-    pub fn complete(&self) -> bool {
+    pub fn is_complete(&self) -> bool {
         self.row_ms.iter().all(|&ms| ms > 0)
     }
 
@@ -243,9 +252,6 @@ impl Sweep {
         (self.codes[at] > 1).then(|| self.value(at, unfold))
     }
 }
-
-/// Tilts this close are the same one: patterns differ by hundredths of a degree.
-const SAME_TILT_DEG: f32 = 0.15;
 
 pub fn same_tilt(a: f32, b: f32) -> bool {
     (a - b).abs() < SAME_TILT_DEG
@@ -405,10 +411,6 @@ impl Builder {
         (Arc::make_mut(slot.as_mut().expect("just filled")), scan.start_ms)
     }
 }
-
-/// Two-byte codes are kept whole: one byte for the code within a fold of this many, clear of the two flags, and one for
-/// the fold.
-const SPAN: u16 = 254;
 
 /// A radial's codes, one byte each, and their folds if they take two.
 fn codes<'a>(block: &'a GenericDataBlock<'_>, format: &Format) -> (Cow<'a, [u8]>, Vec<i8>) {

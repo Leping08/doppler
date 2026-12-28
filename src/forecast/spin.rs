@@ -1,13 +1,12 @@
 //! How fast the air turns on the spot, worked out from its wind for models that don't give it: relative vorticity, which leaves
 //! out the turning of the earth itself. Against the clock is more than nought in both halves of the world.
 
-use super::grid::Grid;
+use super::grid::{EARTH_M, Grid};
 
 /// A turn's rate is kept in hundred-thousandths a second.
 const PER_SECOND: f64 = 1e5;
 /// How fast the earth turns, in radians a second.
 const EARTH_TURNS: f64 = 7.292_115e-5;
-const EARTH_M: f64 = 6_371_229.0;
 
 /// From the wind along the grid's rows and up its columns, in m/s: how much the one changes across the other, between the cells
 /// on either side.
@@ -23,7 +22,11 @@ pub fn of(grid: &Grid, east: &[f32], north: &[f32]) -> Vec<f32> {
             return at_pole(grid, east, row);
         }
         // At the grid's edge there's a cell on one side only.
-        let (left, right, columns) = if wraps { ((col + cols - 1) % cols, (col + 1) % cols, 2) } else { (col.saturating_sub(1), (col + 1).min(cols - 1), (col + 1).min(cols - 1) - col.saturating_sub(1)) };
+        let (left, right, columns) = if wraps {
+            ((col + cols - 1) % cols, (col + 1) % cols, 2)
+        } else {
+            (col.saturating_sub(1), (col + 1).min(cols - 1), (col + 1).min(cols - 1) - col.saturating_sub(1))
+        };
         let (before, after) = (row.saturating_sub(1), (row + 1).min(rows - 1));
         let turning = (up(right, row) - up(left, row)) / columns as f64 - (along(col, after) - along(col, before)) / (after - before) as f64;
         turning / (cells[i][0] as f64 * cells[i][1] as f64) * PER_SECOND
@@ -165,7 +168,9 @@ mod tests {
         values[100 * 1799 + 100] = f32::NAN;
         let smooth = averaged(&grid, values.clone());
         // One cell in nine by nine.
-        assert!((smooth[500 * 1799 + 900] - 3.0).abs() < 1e-3 && (smooth[504 * 1799 + 896] - 3.0).abs() < 1e-3 && (smooth[505 * 1799 + 900] - 2.0).abs() < 1e-3);
+        assert!(
+            (smooth[500 * 1799 + 900] - 3.0).abs() < 1e-3 && (smooth[504 * 1799 + 896] - 3.0).abs() < 1e-3 && (smooth[505 * 1799 + 900] - 2.0).abs() < 1e-3
+        );
         assert!((smooth[0] - 2.0).abs() < 1e-5 && smooth[100 * 1799 + 100].is_nan() && (smooth[100 * 1799 + 101] - 2.0).abs() < 1e-5);
         let coarse = world();
         let values: Vec<f32> = (0..coarse.len()).map(|i| i as f32).collect();

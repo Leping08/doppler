@@ -54,7 +54,7 @@ pub fn covering(s: &State, period: Period, total: Option<&Total>) -> (String, Co
         }
         (Some(total), _) => (span(period, total.end_ms, &jiff::Zoned::now()), t.ink()),
         (None, Link::Connecting) => (format!("Loading {} hours of rainfall", period.hours()), t.soft()),
-        (None, Link::Offline) if !s.online() => ("Rainfall unavailable: offline".to_owned(), t.amber()),
+        (None, Link::Offline) if !s.is_online() => ("Rainfall unavailable: offline".to_owned(), t.amber()),
         (None, Link::Offline) => ("Rainfall unavailable. Trying again.".to_owned(), t.amber()),
         (None, Link::Live) => ("No totals published in the past day".to_owned(), t.amber()),
     }

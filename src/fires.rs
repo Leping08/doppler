@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use rune::AppHandle;
@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::State;
 use crate::geo::{Camera, ORIGIN, Point, on_map};
-use crate::mosaic::Show;
 use crate::net::{Client, Result};
-use crate::recovery::{Connection, Woke, now_ms};
+use crate::polling::{self, Poll, Show};
+use crate::recovery::{Connection, now_ms};
 
 const SERVICE: &str = "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services";
 /// Wildfires and groups of them that no one has called out, contained or controlled, largest first.
@@ -127,22 +127,6 @@ impl Burned {
     }
 }
 
-#[derive(Default)]
-pub struct Fires {
-    /// Largest first, so that those with marks at any zoom are the first so many.
-    pub list: Arc<Vec<Fire>>,
-    pub burned: Arc<Vec<Burned>>,
-    pub selected: Option<String>,
-    /// When the service last answered, in Unix milliseconds.
-    pub heard_ms: Option<i64>,
-    /// The last try failed.
-    failed: bool,
-    pub outlines: Outlines,
-    /// A snapshot's made-up fires stand in for the feed's.
-    staged: bool,
-    feed: Option<Sender<Show>>,
-}
-
 /// How the last try for the burned areas went. Without them a fire mustn't pass for one that has none.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Outlines {
@@ -161,16 +145,37 @@ pub enum Trouble {
     OldSince(i64),
 }
 
+#[derive(Default)]
+pub struct Fires {
+    /// Largest first, so that those with marks at any zoom are the first so many.
+    pub list: Arc<Vec<Fire>>,
+    pub burned: Arc<Vec<Burned>>,
+    pub outlines: Outlines,
+    /// The ID of the fire whose card is open.
+    pub selected: Option<String>,
+    /// When the service last answered, in Unix milliseconds.
+    pub heard_ms: Option<i64>,
+    /// The last try failed.
+    failed: bool,
+    /// A snapshot's made-up fires stand in for the feed's.
+    staged: bool,
+    feed: Option<Sender<Show>>,
+}
+
 impl Fires {
-    pub fn settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.failed || self.heard_ms.is_some() && self.outlines != Outlines::Loading
     }
 
     pub fn trouble(&self, now_ms: i64) -> Option<Trouble> {
         match self.heard_ms {
             None => Some(if self.failed { Trouble::Unavailable } else { Trouble::Loading }),
-            Some(ms) => ((now_ms - ms).abs() > OVERDUE_MS).then_some(Trouble::OldSince(ms)),
+            Some(ms) => self.is_overdue(now_ms).then_some(Trouble::OldSince(ms)),
         }
+    }
+
+    fn is_overdue(&self, now_ms: i64) -> bool {
+        self.heard_ms.is_some_and(|at| (now_ms - at).abs() > OVERDUE_MS)
     }
 
     pub fn tell(&mut self, show: Show) {
@@ -199,45 +204,22 @@ impl Fires {
         }
         match update {
             Update::Fires(list) => {
+                self.mark_heard();
                 self.list = Arc::new(list);
-                (self.heard_ms, self.failed) = (Some(now_ms()), false);
             }
-            Update::Same => (self.heard_ms, self.failed) = (Some(now_ms()), false),
+            Update::Same => self.mark_heard(),
             Update::Offline => self.failed = true,
             Update::Burned(burned) => (self.burned, self.outlines) = (Arc::new(burned), Outlines::Here),
             Update::NoOutlines => self.outlines = Outlines::Failed,
         }
     }
 
-    /// Shows made-up fires, for a scene, as if it were now the time they were made up for.
-    pub fn stage(&mut self) {
-        const THEN_MS: i64 = 1_798_300_800_000;
-        let example: Value = serde_json::from_str(include_str!("../assets/example-fires.json")).expect("it's sound");
-        let mut list = current(read_fires(&example["incidents"]).expect("it's sound"), THEN_MS);
-        let mut burned = Vec::new();
-        read_outlines(&example["outlines"], &ids(&list), &mut burned).expect("it's sound");
-        let later = |ms: &mut Option<i64>| *ms = ms.map(|ms| ms + now_ms() - THEN_MS);
-        list.iter_mut().for_each(|fire| [&mut fire.found_ms, &mut fire.report_ms].into_iter().for_each(later));
-        burned.iter_mut().for_each(|burned| later(&mut burned.ms));
-        (self.list, self.burned, self.staged) = (Arc::new(list), Arc::new(burned), true);
-        (self.heard_ms, self.failed, self.outlines) = (Some(now_ms()), false, Outlines::Here);
-    }
-
-    /// The service has answered, and has none that count.
-    #[cfg(test)]
-    pub fn stage_none(&mut self) {
-        (self.list, self.burned) = Default::default();
-        (self.heard_ms, self.failed, self.outlines, self.staged) = (Some(now_ms()), false, Outlines::Here, true);
-    }
-
-    /// The service answered so long ago, or never has, and doesn't now.
-    pub fn stage_lost(&mut self, minutes_ago: Option<i64>) {
-        if minutes_ago.is_none() {
-            (self.list, self.burned) = Default::default();
-        }
-        (self.heard_ms, self.failed, self.staged) = (minutes_ago.map(|minutes| now_ms() - minutes * 60_000), true, true);
+    fn mark_heard(&mut self) {
+        (self.heard_ms, self.failed) = (Some(now_ms()), false);
     }
 }
+
+// ---- the feed
 
 enum Update {
     Fires(Vec<Fire>),
@@ -249,94 +231,63 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, asks) = mpsc::channel();
     let heard = app.clone();
-    let publish = move |update| heard.update(move |s, _| s.fires.hear(update));
-    std::thread::Builder::new().name("fires".into()).spawn(move || run(&asks, publish)).expect("spawn the fires thread");
+    let feed = polling::start::<Held>(move |update| heard.update(move |s, _| s.fires.hear(update)));
     app.update(move |s, _| {
-        s.fires.feed = Some(tx);
+        s.fires.feed = Some(feed);
         s.tend_fires();
     });
 }
 
-fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let mut connection = Connection::unnamed();
-    let mut show = Show::Off;
-    let mut known = Known::default();
-    loop {
-        // Turning the layer off and on again doesn't ask any sooner.
-        let left = known.answered.map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
-        let pause = match show {
-            Show::On if left.is_zero() => match known.renew(&connection.client, &publish) {
-                Ok(()) => {
-                    connection.worked();
-                    POLL
-                }
-                Err(error) => {
-                    eprintln!("fires: {error}");
-                    // From twenty seconds to five minutes. Nothing here is as pressing as the warnings.
-                    connection.failed() * 10
-                }
-            },
-            Show::On => left,
-            _ => POLL,
-        };
-        match connection.wait(asks, pause) {
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask == Show::Again {
-                        connection.reconnect();
-                        known.answered = None;
-                    }
-                    show.hear(ask);
-                }
-            }
-            Woke::Slept => known.answered = None,
-            Woke::Due => {}
-            Woke::Quit => return,
-        }
-    }
-}
-
-/// What the feed has from the service so far.
+/// The newest list of fires, and when the ground they've burned was last had.
 #[derive(Default)]
-struct Known {
-    /// When it last had an answer to everything it asked.
-    answered: Option<Instant>,
-    outlined: Option<Instant>,
+struct Held {
     tag: Option<String>,
     fires: Vec<Fire>,
+    outlined: Option<Instant>,
 }
 
-impl Known {
-    fn renew(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<()> {
+impl Poll for Held {
+    type Update = Update;
+
+    const NAME: &'static str = "fires";
+    const EVERY: Duration = POLL;
+    /// From twenty seconds to five minutes.
+    const PATIENCE: u32 = 10;
+
+    fn connect() -> Connection {
+        Connection::unnamed()
+    }
+
+    fn poll(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<bool> {
         let before = ids(&self.fires);
-        match fetch_fires(client, &mut self.tag) {
-            Ok(Some(all)) => self.fires = all,
-            Ok(None) => {}
-            Err(error) => {
-                publish(Update::Offline);
-                return Err(error);
-            }
-        }
+        self.renew_fires(client).inspect_err(|_| publish(Update::Offline))?;
         // Even one that's unchanged grows old.
         let count = self.fires.len();
         self.fires = current(std::mem::take(&mut self.fires), now_ms());
         let ids = ids(&self.fires);
-        publish(if ids == before && count == ids.len() && self.outlined.is_some() { Update::Same } else { Update::Fires(self.fires.clone()) });
-        if !ids.is_subset(&before) || self.outlined.is_none_or(|at| at.elapsed() >= OUTLINES_EVERY) {
+        let same = ids == before && count == ids.len() && self.outlined.is_some();
+        publish(if same { Update::Same } else { Update::Fires(self.fires.clone()) });
+        if !ids.is_subset(&before) || self.are_outlines_due() {
             self.outlined = None;
-            match fetch_outlines(client, &ids) {
-                Ok(burned) => publish(Update::Burned(burned)),
-                Err(error) => {
-                    publish(Update::NoOutlines);
-                    return Err(error);
-                }
-            }
+            let burned = fetch_outlines(client, &ids).inspect_err(|_| publish(Update::NoOutlines))?;
+            publish(Update::Burned(burned));
             self.outlined = Some(Instant::now());
         }
-        self.answered = Some(Instant::now());
+        Ok(true)
+    }
+}
+
+impl Held {
+    fn renew_fires(&mut self, client: &Client) -> Result<()> {
+        if let Some(fires) = fetch_fires(client, &mut self.tag)? {
+            self.fires = fires;
+        }
         Ok(())
+    }
+
+    fn are_outlines_due(&self) -> bool {
+        self.outlined.is_none_or(|at| at.elapsed() >= OUTLINES_EVERY)
     }
 }
 
@@ -351,7 +302,8 @@ fn fetch_fires(client: &Client, tag: &mut Option<String>) -> Result<Option<Vec<F
     let mut new_tag = None;
     for from in (0..MOST_FIRES).step_by(PAGE) {
         let url = format!("{SERVICE}/{INCIDENTS}&resultRecordCount={PAGE}&resultOffset={from}");
-        let answer = client.fetch_at_most(&url, if from == 0 { tag.as_deref() } else { None }, MOST_BYTES)?;
+        let held = if from == 0 { tag.as_deref() } else { None };
+        let answer = client.fetch_at_most(&url, held, MOST_BYTES)?;
         let Some(bytes) = answer.bytes else { return Ok(None) };
         if from == 0 {
             new_tag = answer.tag;
@@ -374,7 +326,8 @@ fn fetch_outlines(client: &Client, fires: &HashSet<String>) -> Result<Vec<Burned
         return Ok(burned);
     }
     for from in (0..MOST_FIRES).step_by(PAGE) {
-        let bytes = client.fetch_at_most(&format!("{SERVICE}/{OUTLINES}&resultRecordCount={PAGE}&resultOffset={from}"), None, MOST_BYTES)?.bytes;
+        let url = format!("{SERVICE}/{OUTLINES}&resultRecordCount={PAGE}&resultOffset={from}");
+        let bytes = client.fetch_at_most(&url, None, MOST_BYTES)?.bytes;
         let page: Value = serde_json::from_slice(&bytes.unwrap_or_default())?;
         if !read_outlines(&page, fires, &mut burned)? || !has_more(&page) {
             break;
@@ -419,26 +372,30 @@ fn read_fire(feature: &Value) -> Option<Fire> {
         (None, Some(acres)) => Size::WhenFound(acres),
         (None, None) => Size::Unknown,
     };
-    let state = said["POOState"].as_str().and_then(|state| state.strip_prefix("US-")).filter(|state| state.len() == 2 && state.is_ascii());
-    let county = said["POOCounty"].as_str().map(tidy).filter(|county| !county.is_empty());
-    let place = match (county, state) {
-        // Louisiana has parishes and Alaska boroughs.
-        (Some(county), Some(state)) if matches!(state, "LA" | "AK") => format!("{county}, {state}"),
-        (Some(county), Some(state)) => format!("{county} County, {state}"),
-        (_, state) => state.unwrap_or_default().to_owned(),
-    };
     Some(Fire {
         id: id(&said["IrwinID"])?,
         name: said["IncidentName"].as_str().map(tidy).filter(|name| !name.is_empty())?,
         at: point(&feature["geometry"]["coordinates"])?,
         size,
         contained,
-        place,
+        place: place(said),
         found_ms: said["FireDiscoveryDateTime"].as_i64(),
         report_ms: said["ICS209ReportDateTime"].as_i64(),
         group: id(&said["CpxID"]),
         is_group: said["IncidentTypeCategory"] == "CX",
     })
+}
+
+/// Such as "Custer County, CO", or as much of that as is known.
+fn place(said: &Value) -> String {
+    let state = said["POOState"].as_str().and_then(|state| state.strip_prefix("US-")).filter(|state| state.len() == 2 && state.is_ascii());
+    let county = said["POOCounty"].as_str().map(tidy).filter(|county| !county.is_empty());
+    match (county, state) {
+        // Louisiana has parishes and Alaska boroughs.
+        (Some(county), Some(state)) if matches!(state, "LA" | "AK") => format!("{county}, {state}"),
+        (Some(county), Some(state)) => format!("{county} County, {state}"),
+        (_, state) => state.unwrap_or_default().to_owned(),
+    }
 }
 
 /// The fires that count as burning now, largest first: those heard of in the past two weeks, by a report or by being found,
@@ -540,8 +497,7 @@ fn ring(value: &Value) -> Option<Vec<Point>> {
 
 impl Burned {
     fn add(&mut self, outer: Vec<Point>, holes: Vec<Vec<Point>>) {
-        let mut starts = Vec::new();
-        let mut points = outer;
+        let (mut points, mut starts) = (outer, Vec::new());
         let mut add_edges = |ring: &[Point]| {
             let ends = ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| (a.local(), b.local()));
             self.edges.extend(ends.map(|([ax, ay], [bx, by])| [ax, ay, bx, by]));
@@ -562,6 +518,39 @@ impl Burned {
         }
         let flat: Vec<f64> = points.iter().flat_map(|p| [p.x - ORIGIN.x, p.y - ORIGIN.y]).collect();
         self.fill.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| points[i].local()));
+    }
+}
+
+// ---- examples
+
+impl Fires {
+    /// Shows made-up fires, for a scene, as if it were now the time they were made up for.
+    pub fn stage(&mut self) {
+        const THEN_MS: i64 = 1_798_300_800_000;
+        let example: Value = serde_json::from_str(include_str!("../assets/example-fires.json")).expect("it's sound");
+        let mut list = current(read_fires(&example["incidents"]).expect("it's sound"), THEN_MS);
+        let mut burned = Vec::new();
+        read_outlines(&example["outlines"], &ids(&list), &mut burned).expect("it's sound");
+        let later = |ms: &mut Option<i64>| *ms = ms.map(|ms| ms + now_ms() - THEN_MS);
+        list.iter_mut().for_each(|fire| [&mut fire.found_ms, &mut fire.report_ms].into_iter().for_each(later));
+        burned.iter_mut().for_each(|burned| later(&mut burned.ms));
+        (self.list, self.burned, self.staged) = (Arc::new(list), Arc::new(burned), true);
+        (self.heard_ms, self.failed, self.outlines) = (Some(now_ms()), false, Outlines::Here);
+    }
+
+    /// The service has answered, and has none that count.
+    #[cfg(test)]
+    pub fn stage_none(&mut self) {
+        (self.list, self.burned) = Default::default();
+        (self.heard_ms, self.failed, self.outlines, self.staged) = (Some(now_ms()), false, Outlines::Here, true);
+    }
+
+    /// The service answered so long ago, or never has, and doesn't now.
+    pub fn stage_lost(&mut self, minutes_ago: Option<i64>) {
+        if minutes_ago.is_none() {
+            (self.list, self.burned) = Default::default();
+        }
+        (self.heard_ms, self.failed, self.staged) = (minutes_ago.map(|minutes| now_ms() - minutes * 60_000), true, true);
     }
 }
 
@@ -638,7 +627,8 @@ mod tests {
     fn an_error_never_reads_as_no_fires() {
         let read = |text: &str| read_fires(&serde_json::from_str(text).unwrap());
         assert!(read(r#"{"type":"FeatureCollection","features":[]}"#).unwrap().is_empty());
-        for wrong in [r#"{"error":{"code":500,"message":"Service unavailable"}}"#, "{}", "[]", "null", r#"{"features":null}"#, r#"{"features":[{"name":"x"}]}"#] {
+        for wrong in [r#"{"error":{"code":500,"message":"Service unavailable"}}"#, "{}", "[]", "null", r#"{"features":null}"#, r#"{"features":[{"name":"x"}]}"#]
+        {
             assert!(read(wrong).is_err(), "{wrong}");
         }
         let mut fires = Fires::default();
@@ -654,14 +644,20 @@ mod tests {
 
     #[test]
     fn a_name_is_not_shouted_or_endless() {
-        assert_eq!(["BEE HAVEN", "Aspen Acres", "5-3", "LAC-441207", "MTZ", " a\n b "].map(tidy), ["Bee Haven", "Aspen Acres", "5-3", "LAC-441207", "Mtz", "a b"]);
+        assert_eq!(
+            ["BEE HAVEN", "Aspen Acres", "5-3", "LAC-441207", "MTZ", " a\n b "].map(tidy),
+            ["Bee Haven", "Aspen Acres", "5-3", "LAC-441207", "Mtz", "a b"]
+        );
         assert_eq!(tidy(&"x".repeat(10_000)).len(), 40);
     }
 
     #[test]
     fn the_smallest_fires_wait_for_the_map_to_come_close() {
         let sizes = [json!(null), json!(5), json!(40), json!(400), json!(40_000)];
-        let fires = Fires { list: Arc::new(listed(sizes.into_iter().zip(1..).map(|(size, n)| incident(n, json!({"IncidentSize": size}))).collect())), ..Default::default() };
+        let fires = Fires {
+            list: Arc::new(listed(sizes.into_iter().zip(1..).map(|(size, n)| incident(n, json!({"IncidentSize": size}))).collect())),
+            ..Default::default()
+        };
         let count = |zoom| fires.marked(Camera { center: *ORIGIN, zoom }).len();
         assert_eq!([13.0, 14.5, 15.5, 17.0].map(count), [1, 2, 3, 5]);
     }
@@ -669,7 +665,9 @@ mod tests {
     #[test]
     fn a_burned_area_leaves_out_its_islands() {
         let area = |west: f64| json!([square(west, 38.0, 0.1), square(west + 0.03, 37.97, 0.04)]);
-        let burned = outlines(json!([{"geometry": {"type": "MultiPolygon", "coordinates": [area(-105.0), area(-104.5)]}, "properties": {"attr_IrwinID": uuid(1), "poly_DateCurrent": NOW}}]));
+        let burned = outlines(
+            json!([{"geometry": {"type": "MultiPolygon", "coordinates": [area(-105.0), area(-104.5)]}, "properties": {"attr_IrwinID": uuid(1), "poly_DateCurrent": NOW}}]),
+        );
         let [burned] = &burned[..] else { panic!("one fire has one area") };
         let inside = |lat, lon| burned.contains(Point::from_lat_lon(lat, lon));
         assert!(inside(37.99, -104.99) && inside(37.99, -104.49), "both parts");
@@ -690,7 +688,14 @@ mod tests {
 
     #[test]
     fn a_malformed_answer_is_left_out_and_never_crashes() {
-        let broken = [json!(null), json!([]), json!([1]), json!([[1e300, 5], [f64::MAX, 2], ["a", "b"]]), json!([[[-105.0, 95.0], [-105.0, 95.0]]]), json!([[[-105.0, 38.0], [-105.0, 38.0], [-105.0, 38.0]]])];
+        let broken = [
+            json!(null),
+            json!([]),
+            json!([1]),
+            json!([[1e300, 5], [f64::MAX, 2], ["a", "b"]]),
+            json!([[[-105.0, 95.0], [-105.0, 95.0]]]),
+            json!([[[-105.0, 38.0], [-105.0, 38.0], [-105.0, 38.0]]]),
+        ];
         for coordinates in broken {
             for kind in ["Point", "Polygon", "MultiPolygon", "Sphere"] {
                 let geometry = json!({"type": kind, "coordinates": coordinates});
@@ -702,13 +707,15 @@ mod tests {
         }
         // Rings that cross themselves, and holes outside of what they're in.
         let bow = json!([[-105.0, 38.0], [-104.9, 37.9], [-104.9, 38.0], [-105.0, 37.9], [-105.0, 38.0]]);
-        let crossed = outlines(json!([{"geometry": {"type": "Polygon", "coordinates": [bow, square(-90.0, 30.0, 0.1), bow]}, "properties": {"attr_IrwinID": uuid(1)}}]));
+        let crossed =
+            outlines(json!([{"geometry": {"type": "Polygon", "coordinates": [bow, square(-90.0, 30.0, 0.1), bow]}, "properties": {"attr_IrwinID": uuid(1)}}]));
         assert!(!crossed[0].edges.is_empty());
     }
 
     #[test]
     fn a_huge_outline_is_drawn_without_its_fill() {
-        let ring: Vec<[f64; 2]> = (0..40_000).map(|i| (i as f64 / 40_000.0 * std::f64::consts::TAU).sin_cos()).map(|(sin, cos)| [-105.0 + sin, 38.0 + cos]).collect();
+        let ring: Vec<[f64; 2]> =
+            (0..40_000).map(|i| (i as f64 / 40_000.0 * std::f64::consts::TAU).sin_cos()).map(|(sin, cos)| [-105.0 + sin, 38.0 + cos]).collect();
         let area = json!({"geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": {"attr_IrwinID": uuid(1)}});
         let burned = outlines(json!([area]));
         assert!(burned[0].fill.is_empty() && burned[0].edges.len() == 40_000);
@@ -737,9 +744,24 @@ mod tests {
             Err(_) => fetch_outlines(&client, &ids(&fires)).unwrap(),
         };
         let sizes = |burned: &Burned| (burned.edges.len(), burned.fill.len() / 3);
-        println!("{} of {count} are current. {} areas in {:?}, {} edges", fires.len(), burned.len(), start.elapsed(), burned.iter().map(|b| sizes(b).0).sum::<usize>());
+        println!(
+            "{} of {count} are current. {} areas in {:?}, {} edges",
+            fires.len(),
+            burned.len(),
+            start.elapsed(),
+            burned.iter().map(|b| sizes(b).0).sum::<usize>()
+        );
         for fire in &fires {
-            println!("{}: {:?}, {:?}, {}, found {:?}, report {:?}, area {:?}", fire.name, fire.size, fire.contained, fire.place, fire.found_ms, fire.report_ms, burned.iter().find(|b| b.id == fire.id).map(sizes));
+            println!(
+                "{}: {:?}, {:?}, {}, found {:?}, report {:?}, area {:?}",
+                fire.name,
+                fire.size,
+                fire.contained,
+                fire.place,
+                fire.found_ms,
+                fire.report_ms,
+                burned.iter().find(|b| b.id == fire.id).map(sizes)
+            );
         }
     }
 
@@ -747,7 +769,7 @@ mod tests {
     fn the_example_has_fires_of_every_size() {
         let mut fires = Fires::default();
         fires.stage();
-        assert!(fires.list.len() >= 4 && !fires.burned.is_empty() && fires.settled());
+        assert!(fires.list.len() >= 4 && !fires.burned.is_empty() && fires.is_settled());
         assert!(fires.list.iter().any(|fire| fires.burned_by(fire).is_none()));
     }
 }

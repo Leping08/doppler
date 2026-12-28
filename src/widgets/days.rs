@@ -2,8 +2,14 @@
 
 use super::layout::{FADED, KEPT, Look, PAD, Row, line, stack};
 use super::picture::{Align, Picture, height, width};
-use super::{Told, degrees, foot, share};
+use super::{Told, foot, share};
 use crate::ui::week::is_dry;
+
+/// The sizes of what's in a row.
+const NAME: f32 = 15.0;
+const HIGH: f32 = 16.5;
+const LOW: f32 = 15.5;
+const ICON: f32 = 24.0;
 
 pub fn draw(p: &mut Picture, look: &Look, told: &Told) {
     let (t, [w, h]) = (look.theme, look.size);
@@ -17,8 +23,12 @@ pub fn draw(p: &mut Picture, look: &Look, told: &Told) {
     let from = p.next();
     let (area, row) = ([left, under + 4.0, right, foot_top - 4.0], look.sized(29.0));
     let is_tall = area[3] - area[1] >= row * 5.0;
-    let across = Across::new(look).filter(|_| is_tall);
-    let has_chance = if let Some(across) = across { rows(p, look, told, area, row, across) } else { columns(p, look, told, area) };
+    let has_chance = if let Some(across) = Across::new(look).filter(|_| is_tall) {
+        rows(p, look, told, area, row, across);
+        true
+    } else {
+        columns(p, look, told, area)
+    };
     if told.is_old {
         p.fade(from.., FADED);
     }
@@ -48,10 +58,9 @@ fn columns(p: &mut Picture, look: &Look, told: &Told, [left, top, right, bottom]
                 line(p, words, [from, y, to, y + height(size)], Align::Middle, size, weight, color);
             }
         };
-        let figure = |celsius: Option<f64>| celsius.map_or("\u{2013}".into(), |c| degrees(told.units, c));
         write(places[0], day.date.strftime("%a").to_string(), name, 600, t.ink());
-        write(places[2], figure(day.high()), high, 700, t.ink());
-        write(places[3], figure(day.low()), low, 400, t.soft());
+        write(places[2], told.degrees(day.high()), high, 700, t.ink());
+        write(places[3], told.degrees(day.low()), low, 400, t.soft());
         let dry = is_dry(day.chance());
         write(places[4], share(day.chance()), chance, if dry { 400 } else { 600 }, if dry { t.soft() } else { t.accent() });
         if let Some(y) = places[1] {
@@ -68,15 +77,11 @@ struct Across {
     icon: Option<f32>,
 }
 
-const NAME: f32 = 15.0;
-const HIGH: f32 = 16.5;
-const LOW: f32 = 15.5;
-const ICON: f32 = 24.0;
-
 impl Across {
     fn new(look: &Look) -> Option<Self> {
         const LEAST: f32 = 7.0;
-        let [name, high, low, chance] = [("Wed", NAME), ("100\u{b0}", HIGH), ("100\u{b0}", LOW), ("100%", LOW)].map(|(words, size)| width(words, look.sized(size)));
+        let [name, high, low, chance] =
+            [("Wed", NAME), ("100\u{b0}", HIGH), ("100\u{b0}", LOW), ("100%", LOW)].map(|(words, size)| width(words, look.sized(size)));
         let icon = look.large(ICON);
         let over = look.wide() - name - high - low - chance;
         let (gap, has_icon) = if over - icon >= 4.0 * LEAST { ((over - icon) / 4.0, true) } else { (over / 3.0, false) };
@@ -87,7 +92,7 @@ impl Across {
     }
 }
 
-fn rows(p: &mut Picture, look: &Look, told: &Told, [left, top, right, bottom]: [f32; 4], row: f32, across: Across) -> bool {
+fn rows(p: &mut Picture, look: &Look, told: &Told, [left, top, right, bottom]: [f32; 4], row: f32, across: Across) {
     let t = look.theme;
     let days = &told.days[..told.days.len().min(((bottom - top) / row).floor() as usize)];
     let tall = (bottom - top) / days.len() as f32;
@@ -95,9 +100,8 @@ fn rows(p: &mut Picture, look: &Look, told: &Told, [left, top, right, bottom]: [
     for (i, day) in days.iter().enumerate() {
         let (from, to) = (top + tall * i as f32, top + tall * (i + 1) as f32);
         let mut write = |words: String, edge: f32, size: f32, weight, color| line(p, words, [left, from, edge, to], Align::Right, size, weight, color);
-        let figure = |celsius: Option<f64>| celsius.map_or("\u{2013}".into(), |c| degrees(told.units, c));
-        write(figure(day.high()), across.high, high, 700, t.ink());
-        write(figure(day.low()), across.low, low, 400, t.soft());
+        write(told.degrees(day.high()), across.high, high, 700, t.ink());
+        write(told.degrees(day.low()), across.low, low, 400, t.soft());
         let dry = is_dry(day.chance());
         write(share(day.chance()), right, low, if dry { 400 } else { 600 }, if dry { t.soft() } else { t.accent() });
         line(p, day.date.strftime("%a").to_string(), [left, from, right, to], Align::Left, name, 600, t.ink());
@@ -105,5 +109,4 @@ fn rows(p: &mut Picture, look: &Look, told: &Told, [left, top, right, bottom]: [
             p.sky(t, day.main().kind, day.main().by_day, [x, (from + to) / 2.0], look.large(ICON));
         }
     }
-    true
 }

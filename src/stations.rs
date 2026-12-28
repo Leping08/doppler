@@ -5,16 +5,16 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use rune::AppHandle;
 
 use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM, PLACES, Point, on_map};
-use crate::mosaic::Show;
 use crate::net::{Client, Result};
-use crate::recovery::{Connection, Woke, now_ms};
+use crate::polling::{self, Poll, Show};
+use crate::recovery::{Connection, now_ms};
 
 const FILE: &str = "https://aviationweather.gov/data/cache/metars.cache.csv.gz";
 const POLL: Duration = Duration::from_secs(5 * 60);
@@ -39,9 +39,23 @@ pub const KNOT: f64 = 0.514_444;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wind {
     Calm,
-    From { bearing: f64, speed: f64 },
+    From {
+        bearing: f64,
+        speed: f64,
+    },
     /// It varies, or the station didn't say.
-    NoDirection { speed: f64 },
+    NoDirection {
+        speed: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Age {
+    /// Taken after the time on show.
+    Later,
+    Fresh,
+    Old,
+    Gone,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,19 +75,10 @@ pub struct Reading {
     pub visibility: Option<(f64, bool)>,
     /// Such as "Light rain, mist", or empty.
     pub weather: String,
-    /// Smaller is drawn first.
+    /// Whether it's old, whether no one checks it, and how small its town is. Smaller is drawn first.
     rank: (bool, bool, u32),
     /// The plot has room from this zoom in.
     from_zoom: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Age {
-    /// Taken after the time on show.
-    Later,
-    Fresh,
-    Old,
-    Gone,
 }
 
 impl Reading {
@@ -92,13 +97,13 @@ impl Reading {
     }
 }
 
-/// The room each plot has to itself, in points across and down. It's more far out, to leave the
-/// radar in view.
-fn room(zoom: f64) -> [f64; 2] {
-    const FAR: f64 = 13.0;
-    const NEAR: f64 = 15.0;
-    let more = 1.0 + 0.5 * ((NEAR - zoom) / (NEAR - FAR)).clamp(0.0, 1.0);
-    [84.0 * more, 60.0 * more]
+/// Why the readings on show may not be all there is to know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trouble {
+    Loading,
+    Unavailable,
+    /// The feed has gone quiet, so what shows may be out of date.
+    Old,
 }
 
 #[derive(Default)]
@@ -114,34 +119,26 @@ pub struct Stations {
 }
 
 impl Stations {
-    /// Shows made-up readings, for a scene.
-    pub fn stage(&mut self, csv: &str) {
-        let now = now_ms();
-        self.readings = parse(csv, now).expect("made-up readings are well formed");
-        (self.heard_ms, self.staged) = (Some(now), true);
-    }
-
     /// There are readings, or there won't be soon.
-    pub fn settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.heard_ms.is_some() || self.failed
     }
 
     /// What's wrong with the feed, if anything the user should know.
-    pub fn trouble(&self, now_ms: i64) -> Option<(&'static str, bool)> {
+    pub fn trouble(&self, now_ms: i64) -> Option<Trouble> {
         match self.heard_ms {
-            None if self.failed => Some(("Weather stations unavailable. Trying again.", true)),
-            None => Some(("Loading weather stations", false)),
-            Some(_) => self.overdue(now_ms).then_some(("Weather station readings aren\u{2019}t updating", true)),
+            None => Some(if self.failed { Trouble::Unavailable } else { Trouble::Loading }),
+            Some(_) => self.is_overdue(now_ms).then_some(Trouble::Old),
         }
     }
 
-    fn overdue(&self, now_ms: i64) -> bool {
+    fn is_overdue(&self, now_ms: i64) -> bool {
         self.heard_ms.is_some_and(|at| (now_ms - at).abs() > OVERDUE_MS)
     }
 
     pub fn tell(&mut self, show: Show) {
         // Silence while no one was asking isn't trouble.
-        if matches!(show, Show::On | Show::Again) && self.overdue(now_ms()) {
+        if matches!(show, Show::On | Show::Again) && self.is_overdue(now_ms()) {
             (self.heard_ms, self.failed) = (None, false);
         }
         if let Some(feed) = &self.feed {
@@ -153,15 +150,22 @@ impl Stations {
         if self.staged {
             return;
         }
-        self.failed = matches!(update, Update::Offline);
-        if !self.failed {
-            self.heard_ms = Some(now_ms());
-        }
-        if let Update::Readings(readings) = update {
-            self.readings = readings;
+        match update {
+            Update::Readings(readings) => {
+                self.mark_heard();
+                self.readings = readings;
+            }
+            Update::Same => self.mark_heard(),
+            Update::Offline => self.failed = true,
         }
     }
+
+    fn mark_heard(&mut self) {
+        (self.heard_ms, self.failed) = (Some(now_ms()), false);
+    }
 }
+
+// ---- the feed
 
 enum Update {
     Readings(Vec<Reading>),
@@ -171,65 +175,48 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, asks) = mpsc::channel();
     let heard = app.clone();
-    let publish = move |update| heard.update(move |s, _| s.stations.hear(update));
-    std::thread::Builder::new().name("stations".into()).spawn(move || run(&asks, publish)).expect("spawn the stations thread");
+    let feed = polling::start::<Held>(move |update| heard.update(move |s, _| s.stations.hear(update)));
     app.update(move |s, _| {
-        s.stations.feed = Some(tx);
+        s.stations.feed = Some(feed);
         s.tend_stations();
     });
 }
 
-fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let mut connection = Connection::new();
-    let (mut show, mut tag) = (Show::Off, None);
-    let mut answered: Option<Instant> = None;
-    loop {
-        // Turning the layer off and on again doesn't fetch the file any sooner.
-        let left = answered.map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
-        let pause = match show {
-            Show::On if left.is_zero() => match fetch(&connection.client, FILE, &mut tag) {
-                Ok(update) => {
-                    answered = Some(Instant::now());
-                    connection.worked();
-                    publish(update);
-                    POLL
-                }
-                Err(error) => {
-                    eprintln!("stations: {error}");
-                    publish(Update::Offline);
-                    // Nothing here is as pressing as the warnings.
-                    connection.failed() * 4
-                }
-            },
-            Show::On => left,
-            _ => POLL,
-        };
-        match connection.wait(asks, pause) {
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask == Show::Again {
-                        connection.reconnect();
-                    }
-                    show.hear(ask);
-                }
-            }
-            Woke::Slept => answered = None,
-            Woke::Due => {}
-            Woke::Quit => return,
-        }
+/// Which file of every station's newest reading was last had.
+#[derive(Default)]
+struct Held {
+    tag: Option<String>,
+}
+
+impl Poll for Held {
+    type Update = Update;
+
+    const NAME: &'static str = "stations";
+    const EVERY: Duration = POLL;
+    const PATIENCE: u32 = 4;
+
+    fn connect() -> Connection {
+        Connection::new()
+    }
+
+    fn poll(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<bool> {
+        let update = fetch(client, FILE, &mut self.tag).inspect_err(|_| publish(Update::Offline))?;
+        publish(update);
+        Ok(true)
     }
 }
 
 /// Fetches the file unless it's still the one tagged, and reads it.
 fn fetch(client: &Client, url: &str, tag: &mut Option<String>) -> Result<Update> {
+    const GZIP: [u8; 2] = [0x1f, 0x8b];
     let Some((bytes, new_tag)) = client.bytes_unless(url, tag.as_deref())? else { return Ok(Update::Same) };
     let mut csv = Vec::new();
-    match bytes.starts_with(&[0x1f, 0x8b]) {
-        true => flate2::read::GzDecoder::new(&bytes[..]).take(MOST_BYTES).read_to_end(&mut csv)?,
-        false => bytes.as_slice().read_to_end(&mut csv)?,
-    };
+    if bytes.starts_with(&GZIP) {
+        flate2::read::GzDecoder::new(&bytes[..]).take(MOST_BYTES).read_to_end(&mut csv)?;
+    } else {
+        csv = bytes;
+    }
     let readings = parse(&String::from_utf8_lossy(&csv), now_ms())?;
     // Only now: a file that can't be read must be fetched again.
     *tag = new_tag;
@@ -238,11 +225,23 @@ fn fetch(client: &Client, url: &str, tag: &mut Option<String>) -> Result<Update>
 
 // ---- reading the file
 
-/// The newest usable reading from each station on the map, spaced out for drawing.
+/// What there is to show: each station's newest usable reading, spaced out for drawing.
 fn parse(csv: &str, now_ms: i64) -> Result<Vec<Reading>> {
+    let mut readings = newest(csv, now_ms)?;
+    for reading in &mut readings {
+        let town = town(reading.at);
+        let (_, is_automatic, _) = reading.rank;
+        reading.near = town.map(|t| t.0);
+        reading.rank = (reading.age(now_ms) == Age::Old, is_automatic, u32::MAX - town.map_or(0, |t| t.1));
+    }
+    space_out(&mut readings);
+    Ok(readings)
+}
+
+/// The newest usable reading from each station on the map.
+fn newest(csv: &str, now_ms: i64) -> Result<Vec<Reading>> {
     let mut lines = csv.lines();
-    let header = lines.by_ref().map(fields).find(|f| ["station_id", "latitude", "longitude", "observation_time"].iter().all(|name| f.iter().any(|f| f.trim() == *name)));
-    let header = header.ok_or("the station file has no header this can read")?;
+    let header = lines.by_ref().map(fields).find(|names| is_header(names)).ok_or("the station file has no header this can read")?;
     let columns: HashMap<&str, usize> = header.iter().enumerate().rev().map(|(i, name)| (name.trim(), i)).collect();
 
     let (mut newest, mut read) = (HashMap::<String, Reading>::new(), 0);
@@ -262,30 +261,28 @@ fn parse(csv: &str, now_ms: i64) -> Result<Vec<Reading>> {
     if read == 0 {
         return Err("the station file has no readings this can read".into());
     }
-    let mut readings: Vec<Reading> = newest.into_values().collect();
-    for r in &mut readings {
-        let town = town(r.at);
-        r.near = town.map(|t| t.0);
-        r.rank = (r.age(now_ms) == Age::Old, r.rank.1, u32::MAX - town.map_or(0, |t| t.1));
-    }
-    space_out(&mut readings);
-    Ok(readings)
+    Ok(newest.into_values().collect())
+}
+
+/// Whether a line names every column a reading can't do without. There may be a preamble before it.
+fn is_header(names: &[String]) -> bool {
+    ["station_id", "latitude", "longitude", "observation_time"].iter().all(|needed| names.iter().any(|name| name.trim() == *needed))
 }
 
 /// Splits a line of CSV. A quote inside a quoted field is doubled.
 fn fields(line: &str) -> Vec<String> {
-    let (mut out, mut quoted) = (vec![String::new()], false);
+    let (mut fields, mut quoted) = (vec![String::new()], false);
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
-        let field = out.last_mut().expect("there is always a field");
+        let field = fields.last_mut().expect("there is always a field");
         match c {
             '"' if quoted && chars.peek() == Some(&'"') => field.extend(chars.next()),
             '"' => quoted = !quoted,
-            ',' if !quoted => out.push(String::new()),
+            ',' if !quoted => fields.push(String::new()),
             c => field.push(c),
         }
     }
-    out
+    fields
 }
 
 /// Reads one row. Values that can't be true are left out, and so is a row with nothing to draw.
@@ -336,6 +333,15 @@ fn reading<'a>(field: impl Fn(&str) -> &'a str) -> Option<Reading> {
 fn town(at: Point) -> Option<(&'static str, u32)> {
     let reach = 35_000.0 * at.per_metre();
     PLACES.iter().find(|p| (p.at.x - at.x).hypot(p.at.y - at.y) < reach).map(|p| (p.name, p.population))
+}
+
+/// The room each plot has to itself, in points across and down. It's more far out, to leave the
+/// radar in view.
+fn room(zoom: f64) -> [f64; 2] {
+    const FAR: f64 = 13.0;
+    const NEAR: f64 = 15.0;
+    let more = 1.0 + 0.5 * ((NEAR - zoom) / (NEAR - FAR)).clamp(0.0, 1.0);
+    [84.0 * more, 60.0 * more]
 }
 
 /// Sorts the stations by rank, then finds the zoom from which each has room: from the furthest out,
@@ -438,11 +444,29 @@ fn in_words(code: &str) -> Option<String> {
     })
 }
 
+// ---- examples
+
+impl Stations {
+    /// Shows made-up readings, for a scene.
+    pub fn stage(&mut self, csv: &str) {
+        let now = now_ms();
+        self.readings = parse(csv, now).expect("made-up readings are well formed");
+        (self.heard_ms, self.staged) = (Some(now), true);
+    }
+
+    /// The feed has never answered, and doesn't now.
+    #[cfg(test)]
+    pub fn stage_lost(&mut self) {
+        (self.readings, self.heard_ms, self.failed, self.staged) = (Vec::new(), None, true, true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layers::Layer;
     use std::io::Write;
+    use std::sync::mpsc;
 
     /// Nine rows of the real file from 15:00 UTC on 26 December 2026.
     const SAMPLE: &str = include_str!("../assets/example-metars.csv");
@@ -535,7 +559,10 @@ mod tests {
     fn readings_dim_then_go_and_never_show_before_they_were_taken() {
         let r = &made_up(&["KOKC,2026-12-26T14:52:00Z,35,-97,2,1,180,11,,"])[0];
         let after = |minutes: i64| r.age(r.ms + minutes * MINUTE_MS);
-        assert_eq!([-60, -11, -10, 0, 75, 76, 120, 121].map(after), [Age::Later, Age::Later, Age::Fresh, Age::Fresh, Age::Fresh, Age::Old, Age::Old, Age::Gone]);
+        assert_eq!(
+            [-60, -11, -10, 0, 75, 76, 120, 121].map(after),
+            [Age::Later, Age::Later, Age::Fresh, Age::Fresh, Age::Fresh, Age::Old, Age::Old, Age::Gone]
+        );
     }
 
     /// Stations scattered over the country, always the same way.
@@ -648,24 +675,24 @@ mod tests {
     #[test]
     fn a_feed_that_fails_or_goes_quiet_says_so() {
         let mut s = Stations::default();
-        assert_eq!(s.trouble(now_ms()), Some(("Loading weather stations", false)));
+        assert_eq!(s.trouble(now_ms()), Some(Trouble::Loading));
         s.hear(Update::Offline);
-        assert_eq!(s.trouble(now_ms()), Some(("Weather stations unavailable. Trying again.", true)));
+        assert_eq!(s.trouble(now_ms()), Some(Trouble::Unavailable));
         s.hear(Update::Same);
         assert_eq!(s.trouble(now_ms()), None);
         s.hear(Update::Offline);
         assert_eq!(s.trouble(now_ms()), None, "one failure costs nothing");
-        assert!(s.trouble(now_ms() + 16 * MINUTE_MS).is_some());
+        assert_eq!(s.trouble(now_ms() + 16 * MINUTE_MS), Some(Trouble::Old));
         s.heard_ms = Some(now_ms() - 60 * MINUTE_MS);
         s.tell(Show::On);
-        assert_eq!(s.trouble(now_ms()), Some(("Loading weather stations", false)), "it has only just been asked again");
+        assert_eq!(s.trouble(now_ms()), Some(Trouble::Loading), "it has only just been asked again");
     }
 
     #[test]
     fn the_feed_runs_only_while_the_layer_is_on_and_the_window_in_sight() {
         let mut s = State::new();
-        let (tx, asks) = mpsc::channel();
-        s.stations.feed = Some(tx);
+        let (feed, asks) = mpsc::channel();
+        s.stations.feed = Some(feed);
         s.layers.stations = false;
         s.toggle_layer(Layer::Stations);
         assert_eq!(asks.try_recv(), Ok(Show::On));

@@ -24,6 +24,8 @@ const MOST_BYTES: usize = crate::limits::HERE.tiles;
 const MARGIN: f64 = 48.0;
 /// How many levels coarser the tiles are that come first, to stand in for the rest.
 const COARSER: u8 = 3;
+/// The finest level at which the USGS's photos cover the whole world, sea and all.
+const EVERYWHERE: u8 = 8;
 const FADE_SECONDS: f64 = 0.25;
 /// How long a tile that couldn't be had is left alone.
 const LEAVE_SECONDS: f64 = 600.0;
@@ -97,9 +99,6 @@ impl Source {
     }
 }
 
-/// The finest level at which the USGS's photos cover the whole world, sea and all.
-const EVERYWHERE: u8 = 8;
-
 pub type Key = (Source, TileId);
 
 /// What the GPU needs of a tile, once.
@@ -132,7 +131,7 @@ impl Tile {
 
     fn photo(key: Key, (width, height, rgba): (u32, u32, Vec<u8>)) -> Self {
         let whole = key.0 != Source::Photos || rgba.as_chunks::<4>().0.iter().all(|p| p[3] > 250);
-        Self { key, bytes: rgba.len(), whole, upload: Mutex::new(Some(Upload::Photo { width, height, rgba })), streets: Default::default() }
+        Self { key, bytes: rgba.len(), whole, upload: Mutex::new(Some(Upload::Photo { width, height, rgba })), streets: mvt::Streets::default() }
     }
 }
 
@@ -180,18 +179,6 @@ enum Heard {
     Tile(Arc<Tile>),
     Missing(Key),
     Failing(Source),
-}
-
-/// The tiles of a level over the view, nearest its middle first.
-fn cover(camera: Camera, size: [f32; 2], z: u8) -> Vec<TileId> {
-    let half = size.map(|s| (s as f64 / 2.0 + MARGIN) / camera.scale());
-    let (c, count) = (camera.center, (z as f64).exp2());
-    let from = TileId::over(Point { x: c.x - half[0], y: c.y - half[1] }, z);
-    let to = TileId::over(Point { x: c.x + half[0], y: c.y + half[1] }, z);
-    let mut out: Vec<TileId> = (from.y..=to.y).flat_map(|y| (from.x..=to.x).map(move |x| TileId { z, x, y })).collect();
-    let away = |t: &TileId| (t.x as f64 + 0.5 - c.x * count).hypot(t.y as f64 + 0.5 - c.y * count);
-    out.sort_by(|a, b| away(a).total_cmp(&away(b)));
-    out
 }
 
 impl Tiles {
@@ -259,16 +246,44 @@ impl Tiles {
 
     fn ground(&self, now: f64) -> Ground {
         let mut ground = Ground::default();
-        let lay = |source, out: &mut Vec<Piece>| self.of(source).map(|id| self.resolve(source, id, now, out)).fold(None, |all: Option<bool>, one| Some(all.unwrap_or(true) && one)) == Some(true);
-        ground.streets_cover = lay(Source::Streets, &mut ground.streets);
-        ground.photos_cover = lay(Source::Photos, &mut ground.photos);
-        lay(Source::CloseUps, &mut ground.photos);
+        ground.streets_cover = self.lay(Source::Streets, now, &mut ground.streets);
+        ground.photos_cover = self.lay(Source::Photos, now, &mut ground.photos);
+        self.lay(Source::CloseUps, now, &mut ground.photos);
         ground
+    }
+
+    /// Lays out a source's tiles, and says whether it has any over the view and they leave no gap.
+    fn lay(&self, source: Source, now: f64, out: &mut Vec<Piece>) -> bool {
+        let (mut any, mut whole) = (false, true);
+        for id in self.of(source) {
+            any = true;
+            whole &= self.resolve(source, id, now, out);
+        }
+        any && whole
     }
 
     /// Some of a source's tiles for this view haven't come.
     fn lacks(&self, source: Source) -> bool {
         self.of(source).any(|id| !self.held.contains_key(&(source, id)))
+    }
+
+    /// Forgets the tiles the GPU has lost, and which couldn't be had once it's time to try them again.
+    fn forget(&mut self, now: f64) {
+        if self.lost.swap(false, Ordering::Relaxed) {
+            self.held.retain(|_, h| h.tile.is_none());
+        }
+        self.held.retain(|_, h| h.tile.is_some() || (now - h.landed) < LEAVE_SECONDS);
+    }
+
+    /// Notes that what's on show, and what's wanted, is in use.
+    fn mark_used(&mut self, wanted: &[Key], now: f64) {
+        self.turn += 1;
+        let shown = self.ground(now);
+        for key in shown.streets.iter().chain(&shown.photos).map(|p| p.tile.key).chain(wanted.iter().copied()) {
+            if let Some(held) = self.held.get_mut(&key) {
+                held.used = self.turn;
+            }
+        }
     }
 
     /// Lets go of the tiles unused for longest once there are too many.
@@ -284,6 +299,16 @@ impl Tiles {
                 return;
             }
             total -= self.held.remove(&key).and_then(|h| Some(h.tile?.bytes)).unwrap_or(0);
+        }
+    }
+
+    /// Tells the feed which tiles are wanted, if that has changed.
+    fn ask(&mut self, wanted: Vec<Key>, online: bool) {
+        let Some(feed) = &self.feed else { return };
+        feed.set_online(online);
+        if wanted != self.asked {
+            feed.want(&wanted);
+            self.asked = wanted;
         }
     }
 
@@ -326,47 +351,22 @@ impl State {
         if self.size[0] == 0.0 {
             return;
         }
-        let to = self.bound_for();
-        let (tiles, size) = (&mut self.tiles, self.size);
-        if tiles.lost.swap(false, Ordering::Relaxed) {
-            tiles.held.retain(|_, h| h.tile.is_none());
-        }
-        let now = self.now;
-        tiles.held.retain(|_, h| h.tile.is_some() || (now - h.landed) < LEAVE_SECONDS);
         let sources: &[Source] = if self.theme.has_photos() { &Source::ALL } else { &[Source::Streets] };
-        let over = |camera: Camera, coarser: u8| {
-            let level = |s: &Source| Some((*s, s.level(camera.zoom)?.checked_sub(coarser).filter(|z| *z >= s.levels().0)?));
-            sources.iter().filter_map(level).flat_map(|(s, z)| cover(camera, size, z).into_iter().map(move |id| (s, id))).collect::<Vec<Key>>()
-        };
-        tiles.view = over(self.camera, 0);
         // On the way somewhere, only what's there is worth fetching.
-        let beneath = Source::Photos.level(to.zoom).filter(|z| sources.contains(&Source::Photos) && *z > EVERYWHERE).map(|_| cover(to, size, EVERYWHERE));
-        let beneath = beneath.into_iter().flatten().map(|id| (Source::Photos, id));
-        let coarse = beneath.chain(over(to, COARSER).into_iter().filter(|k| k.0 != Source::CloseUps && (k.0 != Source::Photos || k.1.z != EVERYWHERE)));
-        let mut wanted: Vec<Key> = coarse.chain(over(to, 0)).collect();
-        tiles.turn += 1;
-        let shown = tiles.ground(now);
-        for key in shown.streets.iter().chain(&shown.photos).map(|p| p.tile.key).chain(wanted.iter().copied()) {
-            if let Some(held) = tiles.held.get_mut(&key) {
-                held.used = tiles.turn;
-            }
-        }
-        tiles.trim(MOST_BYTES);
-        wanted.retain(|k| !tiles.held.contains_key(k));
-        if self.machine.resting() {
+        let mut wanted = tiles_for(sources, self.bound_for(), self.size);
+        self.tiles.forget(self.now);
+        self.tiles.view = tiles_over(sources, self.camera, self.size, 0);
+        self.tiles.mark_used(&wanted, self.now);
+        self.tiles.trim(MOST_BYTES);
+        wanted.retain(|k| !self.tiles.held.contains_key(k));
+        if self.machine.is_resting() {
             wanted.clear();
         }
-        if let Some(feed) = &tiles.feed {
-            feed.set_online(self.machine.online());
-            if wanted != tiles.asked {
-                feed.want(&wanted);
-                tiles.asked = wanted;
-            }
-        }
+        self.tiles.ask(wanted, self.machine.is_online());
     }
 
     /// Photos that came a moment ago are still fading in.
-    pub fn tiles_fading(&self) -> bool {
+    pub fn are_tiles_fading(&self) -> bool {
         let fading = |k: &Key| k.0 != Source::Streets && self.tiles.tile(*k).is_some_and(|(_, landed)| self.now - landed < FADE_SECONDS + 0.05);
         !rune::is_headless() && self.tiles.view.iter().any(fading)
     }
@@ -376,20 +376,22 @@ impl State {
     }
 
     /// Every tile in view is here, or can't be had.
-    pub fn tiles_settled(&self) -> bool {
-        self.tiles.feed.is_some() && !self.tiles.view.is_empty() && Source::ALL.into_iter().all(|s| self.tiles.failing.contains(&s) || !self.tiles.lacks(s)) || self.tiles.view.is_empty() && self.size[0] > 0.0
+    pub fn are_tiles_settled(&self) -> bool {
+        self.tiles.feed.is_some() && !self.tiles.view.is_empty() && Source::ALL.into_iter().all(|s| self.tiles.failing.contains(&s) || !self.tiles.lacks(s))
+            || self.tiles.view.is_empty() && self.size[0] > 0.0
     }
 
     /// Why the map is short of detail, if it is and more isn't on its way.
     pub fn tiles_trouble(&self) -> Option<&'static str> {
-        let short = |s: Source| self.tiles.lacks(s) && (!self.online() || self.tiles.failing.contains(&s));
+        let short = |s: Source| self.tiles.lacks(s) && (!self.is_online() || self.tiles.failing.contains(&s));
         let (photos, streets) = (short(Source::Photos), short(Source::Streets));
-        match self.online() {
-            false if photos => Some("Satellite map incomplete while offline"),
-            false if streets => Some("Streets incomplete while offline"),
-            true if photos => Some("Satellite map unavailable. Trying again."),
-            true if streets => Some("Streets unavailable. Trying again."),
-            _ => None,
+        let online = self.is_online();
+        if photos {
+            Some(if online { "Satellite map unavailable. Trying again." } else { "Satellite map incomplete while offline" })
+        } else if streets {
+            Some(if online { "Streets unavailable. Trying again." } else { "Streets incomplete while offline" })
+        } else {
+            None
         }
     }
 
@@ -410,6 +412,34 @@ pub fn start(app: &AppHandle<State>) {
     let heard = app.clone();
     let feed = fetch::start(move |tile| heard.update(move |s, _| s.hear_tile(tile)));
     app.update(move |s, _| s.tiles.feed = Some(feed));
+}
+
+/// The tiles of a level over the view, nearest its middle first.
+fn cover(camera: Camera, size: [f32; 2], z: u8) -> Vec<TileId> {
+    let half = size.map(|s| (s as f64 / 2.0 + MARGIN) / camera.scale());
+    let (c, count) = (camera.center, (z as f64).exp2());
+    let from = TileId::over(Point { x: c.x - half[0], y: c.y - half[1] }, z);
+    let to = TileId::over(Point { x: c.x + half[0], y: c.y + half[1] }, z);
+    let mut out: Vec<TileId> = (from.y..=to.y).flat_map(|y| (from.x..=to.x).map(move |x| TileId { z, x, y })).collect();
+    let away = |t: &TileId| (t.x as f64 + 0.5 - c.x * count).hypot(t.y as f64 + 0.5 - c.y * count);
+    out.sort_by(|a, b| away(a).total_cmp(&away(b)));
+    out
+}
+
+/// The tiles some sources have over a view, a number of levels coarser than would look sharp.
+fn tiles_over(sources: &[Source], camera: Camera, size: [f32; 2], coarser: u8) -> Vec<Key> {
+    let level = |source: &Source| Some((*source, source.level(camera.zoom)?.checked_sub(coarser).filter(|z| *z >= source.levels().0)?));
+    sources.iter().filter_map(level).flat_map(|(source, z)| cover(camera, size, z).into_iter().map(move |id| (source, id))).collect()
+}
+
+/// The tiles worth fetching for a view, most wanted first: photos to lie beneath the rest, coarse ones to stand in, and then its own.
+fn tiles_for(sources: &[Source], camera: Camera, size: [f32; 2]) -> Vec<Key> {
+    let lies_deeper = Source::Photos.level(camera.zoom).is_some_and(|z| z > EVERYWHERE);
+    let beneath = if lies_deeper && sources.contains(&Source::Photos) { cover(camera, size, EVERYWHERE) } else { Vec::new() };
+    let beneath = beneath.into_iter().map(|id| (Source::Photos, id));
+    let stands_in = |(source, id): &Key| *source != Source::CloseUps && (*source != Source::Photos || id.z != EVERYWHERE);
+    let coarse = tiles_over(sources, camera, size, COARSER).into_iter().filter(stands_in);
+    beneath.chain(coarse).chain(tiles_over(sources, camera, size, 0)).collect()
 }
 
 #[cfg(test)]
@@ -466,7 +496,10 @@ mod tests {
         assert_eq!(drawn(&holding(&[nw, se]), id), (vec![(nw, nw), (se, se)], false));
         let mixed = holding(&[nw, se.quarters()[0], id.up(1)]);
         let finer = se.quarters();
-        assert_eq!(drawn(&mixed, id), (vec![(nw, nw), (id.up(1), ne), (id.up(1), sw), (finer[0], finer[0]), (id.up(1), finer[1]), (id.up(1), finer[2]), (id.up(1), finer[3])], true));
+        assert_eq!(
+            drawn(&mixed, id),
+            (vec![(nw, nw), (id.up(1), ne), (id.up(1), sw), (finer[0], finer[0]), (id.up(1), finer[1]), (id.up(1), finer[2]), (id.up(1), finer[3])], true)
+        );
     }
 
     #[test]
