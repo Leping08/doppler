@@ -2,7 +2,7 @@
 //! the Forecast view, which draws weather models on the map.
 
 pub mod example;
-mod feed;
+pub mod feed;
 pub mod read;
 
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use feed::{Ask, Tell, Update};
 use read::{Day, Forecast, Nowhere, Period};
 
 /// The service makes a new one several times a day, so one from longer ago than this is old, whatever became of the next.
-const OLD_HOURS: i64 = 24;
+pub const OLD_HOURS: i64 = 24;
 
 /// Whose week it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -116,7 +116,7 @@ impl State {
         self.open_week(On::new(Of::Spot, Some(at)));
     }
 
-    fn open_week(&mut self, on: On) {
+    pub fn open_week(&mut self, on: On) {
         (self.picker, self.editing, self.list_open) = (None, None, self.list_open && !crate::ui::on_a_phone());
         let was = self.week.on.replace(on);
         (self.open, self.week.staged) = (Some(Open::Week), None);

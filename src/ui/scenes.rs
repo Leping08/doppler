@@ -82,6 +82,11 @@ const ON_A_MAC: &[Scene] = &[
         s.units = METRIC;
         rune::scene_window(settings::window());
     }),
+    // The phone's widgets. Look at these with `--window widgets`.
+    ("widgets", |_| widgets::scene(widgets::usual)),
+    ("widgets-large", |_| widgets::scene(widgets::large_words)),
+    ("widgets-old", |_| widgets::scene(widgets::old)),
+    ("widgets-sizes", |_| widgets::scene(widgets::other_sizes)),
     ("metric", |s| {
         example_rotation(s);
         (s.units, s.product) = (METRIC, Product::Velocity);

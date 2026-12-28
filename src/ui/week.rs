@@ -1,7 +1,7 @@
 //! The next seven days somewhere, a row for each, which opens where it is: a panel on a computer and a sheet on a phone.
 
-mod hours;
-mod pictures;
+pub mod hours;
+pub mod pictures;
 pub mod scenes;
 
 use jiff::Timestamp;
@@ -69,11 +69,11 @@ pub fn title(s: &State) -> String {
 }
 
 /// To the nearest ten, as the service itself says it.
-fn chance(percent: Option<u8>) -> Option<String> {
+pub fn chance(percent: Option<u8>) -> Option<String> {
     percent.map(|percent| format!("{}%", (percent + 5) / 10 * 10))
 }
 
-fn is_dry(percent: Option<u8>) -> bool {
+pub fn is_dry(percent: Option<u8>) -> bool {
     percent.is_none_or(|percent| percent < 15)
 }
 

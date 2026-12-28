@@ -26,7 +26,8 @@ mod streets;
 mod sun;
 mod top_bar;
 mod warnings;
-mod week;
+pub mod week;
+mod widgets;
 
 pub use cells::cell_at;
 #[cfg(test)]

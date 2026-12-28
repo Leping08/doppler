@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The names and words the phone's own screens show. What's on a widget comes from src/widgets. -->
+    <string name="widget_today">Today</string>
+    <string name="widget_days">Next days</string>
+    <string name="widget_chart">Rain and temperature chart</string>
+    <string name="widget_radar">Radar picture</string>
+    <string name="widget_today_about">Today\'s high and low and the chance of rain or snow. It doesn\'t show warnings.</string>
+    <string name="widget_days_about">Highs, lows and the chance of rain or snow for the next days. It doesn\'t show warnings.</string>
+    <string name="widget_chart_about">The temperature and the chance of rain or snow over the next 24 hours. It doesn\'t show warnings.</string>
+    <string name="widget_radar_about">Radar around a place, usually 5 to 20 minutes old. It isn\'t live and doesn\'t show warnings.</string>
+    <string name="widget_waiting">Getting the weather</string>
+    <string name="widget_pick">Tap to pick a place</string>
+    <string name="widget_which">Which place?</string>
+    <string name="widget_no_places">No saved places yet</string>
+    <string name="widget_no_places_why">A widget shows a place you\'ve saved. In Doppler, tap Go to, then Save a place. Then add the widget again.</string>
+    <string name="widget_open">Open Doppler</string>
+
+    <!-- The same as Theme::widget in src/theme.rs. -->
+    <color name="widget">#ffffff</color>
+    <color name="widget_words">#151a22</color>
+    <dimen name="widget_corner">20dp</dimen>
+
+    <style name="WidgetDark">
+        <item name="android:visibility">gone</item>
+    </style>
+    <style name="WidgetLight">
+        <item name="android:visibility">visible</item>
+    </style>
+
+    <!-- Only the question shows, over the home screen. -->
+    <style name="PickPlace" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
+</resources>

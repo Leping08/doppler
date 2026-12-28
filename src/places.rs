@@ -237,7 +237,12 @@ impl State {
 
     /// Flies to a saved place, on the radar nearest to it, or an airport's already on show.
     pub fn visit(&mut self, index: usize) {
-        let Some(at) = self.places.get(index).map(Place::at) else { return };
+        if let Some(at) = self.places.get(index).map(Place::at) {
+            self.visit_at(at);
+        }
+    }
+
+    pub fn visit_at(&mut self, at: Point) {
         let site = self.radar_over(at);
         if geo::distance_bearing(site.at, at).0 > geo::RANGE_M {
             self.say("No radar here covers this place");

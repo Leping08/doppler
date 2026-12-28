@@ -28,6 +28,7 @@ use rune_gpu::{
 
 use crate::{State, platform};
 use crate::alerts::{Kind, Warning};
+use crate::basemap::{self, Cell, Layer};
 use crate::compare::Side;
 use crate::geo::{Camera, EARTH_M, ORIGIN, Point, RANGE_M, SITES, destination, distance_bearing};
 use crate::mosaic::{self, Grid, Mosaic, SHEET_TILES, TILE};
@@ -45,7 +46,6 @@ use views::Views;
 pub const MAP: u32 = 1;
 pub const MAP_RIGHT: u32 = 2;
 
-static BASEMAP: &[u8] = include_bytes!("../assets/basemap.bin");
 const SEGMENT: u64 = 16;
 /// Pixels per point on the displays the national picture's detail is chosen for.
 const DENSITY: f64 = 2.0;
@@ -79,26 +79,6 @@ fn line(width: f32, [r, g, b]: [f32; 3], alpha: f32) -> Stroke {
 
 fn opaque([r, g, b]: [f32; 3]) -> [f32; 4] {
     [r, g, b, 1.0]
-}
-
-/// The basemap's layers, in file order.
-#[derive(Clone, Copy, PartialEq)]
-enum Layer {
-    Coast,
-    County,
-    State,
-    Road,
-}
-
-/// A run of one layer's segments that lie in one grid cell.
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Cell {
-    min: [f32; 2],
-    max: [f32; 2],
-    layer: u32,
-    start: u32,
-    count: u32,
 }
 
 struct Pipelines {
@@ -177,22 +157,18 @@ impl Engine {
         platform::ready_shaders();
         rune::gpu::register_wgsl_compiler();
         let radar_layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("radar"), entries: shaders::MAP.groups[1] });
-        let (header, rest) = BASEMAP.split_at(16);
-        let count = |i: usize| u32::from_le_bytes(header[i * 4..][..4].try_into().expect("four bytes")) as usize;
-        let (vertices, rest) = rest.split_at(count(0) * 8);
-        let (indices, rest) = rest.split_at(count(1) * 4);
-        let (cells, segments) = rest.split_at(count(2) * size_of::<Cell>());
+        let map = basemap::parts();
         let sites: Vec<[f32; 4]> = SITES.iter().map(|s| s.at.local()).map(|[x, y]| [x, y, x, y]).collect();
         let views = Views::new(device);
         Self {
             module: shaders::MAP.module(device),
             radar_layout,
             pipelines: HashMap::new(),
-            land: buffer(device, vertices, BufferUsages::VERTEX),
-            land_indices: buffer(device, indices, BufferUsages::INDEX),
-            land_count: count(1) as u32,
-            segments: buffer(device, segments, BufferUsages::VERTEX),
-            cells: bytemuck::pod_collect_to_vec(cells),
+            land: buffer(device, map.vertices, BufferUsages::VERTEX),
+            land_indices: buffer(device, map.indices, BufferUsages::INDEX),
+            land_count: map.index_count as u32,
+            segments: buffer(device, map.segments, BufferUsages::VERTEX),
+            cells: map.cells,
             sites: buffer(device, cast_slice(&sites), BufferUsages::VERTEX),
             sweeps: Vec::new(),
             grids: Vec::new(),

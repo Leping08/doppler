@@ -11,6 +11,7 @@
 mod alerts;
 mod areas;
 mod aside;
+mod basemap;
 mod cells;
 #[cfg(feature = "check")]
 mod check;
@@ -65,6 +66,7 @@ mod track;
 mod ui;
 mod units;
 mod week;
+mod widgets;
 mod zones;
 
 use std::cell::Cell;
@@ -207,6 +209,8 @@ pub struct State {
     /// As they were last read or saved.
     saved_places: Vec<Place>,
     pub editing: Option<Editing>,
+    /// Where a tapped widget leads, until the map is laid out.
+    headed: Option<widgets::Headed>,
     pub notifications: Notifications,
     pub location: Location,
     /// Something to tell the user, and when to stop.
@@ -300,6 +304,7 @@ impl State {
             places_unreadable,
             saved_places,
             editing: None,
+            headed: None,
             notifications: Notifications::kept(),
             location: Location::default(),
             // The clock starts at nought.
@@ -471,6 +476,7 @@ impl State {
         if first {
             self.camera = self.left_at().unwrap_or_else(|| if self.national { geo::country(self.size) } else { self.home() });
             self.open_clicked();
+            self.go_where_headed();
         }
     }
 
@@ -649,6 +655,7 @@ fn main() {
         .on_quit(|s: &mut State, _: &mut Tx| s.save_prefs())
         .on_power(State::on_power)
         .on_network_change(State::on_network)
+        .on_open_url(|s: &mut State, link: &str, _: &mut Tx| s.hear_link(link))
         .settle_ready(Duration::from_secs(20), |s: &State| {
             // Without a network there is nothing to wait for.
             !s.online()

@@ -30,3 +30,8 @@ flate2.workspace = true
 bzip2.workspace = true
 png.workspace = true
 jiff.workspace = true
+
+# Java's own types, for `src/platform/android/widgets.rs`. Always the same commit as in `../Cargo.toml`. It isn't there with the rest
+# of Rune because the Windows shaders count as out of date when those lines change, and this has nothing to do with them.
+[target.'cfg(target_os = "android")'.dependencies]
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "60692252b953373ac66b1322550544fcb3999d4f" }

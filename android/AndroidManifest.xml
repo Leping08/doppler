@@ -40,6 +40,73 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The home screen's widgets, in a process of their own: closing the screen above ends the app's. -->
+        <receiver
+            android:name="dev.doppler.TodayWidget"
+            android:label="@string/widget_today"
+            android:process=":widget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_today" />
+        </receiver>
+        <receiver
+            android:name="dev.doppler.DaysWidget"
+            android:label="@string/widget_days"
+            android:process=":widget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_days" />
+        </receiver>
+        <receiver
+            android:name="dev.doppler.ChartWidget"
+            android:label="@string/widget_chart"
+            android:process=":widget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_chart" />
+        </receiver>
+        <receiver
+            android:name="dev.doppler.RadarWidget"
+            android:label="@string/widget_radar"
+            android:process=":widget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_radar" />
+        </receiver>
+        <service
+            android:name="dev.doppler.Renewer"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:process=":widget"
+            android:exported="false" />
+        <!-- The home screen opens it, so it can't be kept to Doppler. All it does is change what a widget shows. -->
+        <activity
+            android:name="dev.doppler.PickPlace"
+            android:label="@string/widget_which"
+            android:theme="@style/PickPlace"
+            android:process=":widget"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
         <provider
             android:name="dev.rune.RuneClipboardProvider"
             android:authorities="dev.doppler.rune.clipboard"

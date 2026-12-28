@@ -10,13 +10,13 @@
 //! its file. The longer look still comes every six minutes. Velocities arrive already unfolded.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Ask, Bucket, Follow, HISTORY_SECONDS, Publish, TRIES, Update, Want, parallel, tags};
 use crate::geo::Site;
-use crate::level3::{BUCKET, HEADER, Message, i16_at, stamp, starts};
+use crate::level3::radials::{Radial, Radials};
+use crate::level3::{BUCKET, stamp, starts};
 use crate::net::Result;
 use crate::palette::Moment;
 use crate::recovery::now_ms;
@@ -386,68 +386,7 @@ impl Follow for History {
     }
 }
 
-// ---- a file
-
-/// A radial's middle, in degrees, and its codes.
-type Radial = (f32, Vec<u8>);
-
-/// One product's gates, as codes: 0 for no echo, 1 for one that can't be placed, and the rest values.
-#[derive(Debug)]
-struct Radials {
-    ms: i64,
-    elevation_deg: f32,
-    scale: f32,
-    offset: f32,
-    gates: usize,
-    radials: Vec<Radial>,
-}
-
-impl Radials {
-    fn read(file: &[u8], code: i16, site: &Site) -> Result<Self> {
-        const MOST_BYTES: u64 = 4 << 20;
-        let message = Message::open(file, code, site)?;
-        let header = |at: usize| i16_at(message.body, at).unwrap_or(0) as f32 / 10.0;
-        let (elevation_deg, least, step) = (header(58), header(60), header(62));
-        if !(step > 0.0 && (0.0..=90.0).contains(&elevation_deg)) {
-            return Err("an unreadable header".into());
-        }
-        let mut data = Vec::new();
-        bzip2::read::BzDecoder::new(&message.body[HEADER..]).take(MOST_BYTES).read_to_end(&mut data)?;
-        let (gates, radials) = radials(&data).ok_or("unreadable radials")?;
-        // Code 2 is the least value.
-        Ok(Self { ms: message.ms, elevation_deg, scale: 1.0 / step, offset: 2.0 - least / step, gates, radials })
-    }
-
-    /// The radial that covers each row.
-    fn rows(&self) -> [Option<&Radial>; ROWS] {
-        let mut rows = [None; ROWS];
-        for radial in &self.radials {
-            rows[radial.0 as usize % ROWS] = Some(radial);
-        }
-        rows
-    }
-}
-
-/// The gates in each radial, and the radials, from a block that holds one packet of them.
-fn radials(data: &[u8]) -> Option<(usize, Vec<Radial>)> {
-    const DIGITAL: i16 = 16;
-    const START: usize = 30;
-    const MOST_GATES: i16 = 4000;
-    let whole = i16_at(data, 0)? == -1 && i16_at(data, 2)? == 1 && i16_at(data, 16)? == DIGITAL && i16_at(data, 18)? == 0;
-    let (gates, count) = (i16_at(data, 20)?, i16_at(data, 28)?);
-    if !whole || !(1..=MOST_GATES).contains(&gates) || !(1..=ROWS as i16).contains(&count) {
-        return None;
-    }
-    let (gates, mut at) = (gates as usize, START);
-    let mut out = Vec::with_capacity(count as usize);
-    for _ in 0..count {
-        let (length, start, width) = (usize::try_from(i16_at(data, at)?).ok()?, i16_at(data, at + 2)?, i16_at(data, at + 4)?);
-        let codes = data.get(at + 6..at + 6 + length)?.get(..gates)?;
-        out.push(((start as f32 + width as f32 / 2.0).rem_euclid(3600.0) / 10.0, codes.to_vec()));
-        at += 6 + length;
-    }
-    Some((gates, out))
-}
+// ---- a scan
 
 /// A scan from its files. Past the end of the lowest tilt's reflectivity, the longer look carries on.
 fn scan(cut: &Cut, near: &Radials, velocity: Option<&Radials>, long: Option<&Radials>) -> Scan {
@@ -458,7 +397,7 @@ fn scan(cut: &Cut, near: &Radials, velocity: Option<&Radials>, long: Option<&Rad
         None => sweep(Moment::Reflectivity, near),
         Some(long) => {
             let gates = long.gates * LONG_GATES;
-            let (inner, outer) = (near.rows(), long.rows());
+            let (inner, outer) = (near.rows::<ROWS>(), long.rows::<ROWS>());
             let joined: Vec<Radial> = inner.iter().zip(&outer).filter_map(|(inner, outer)| {
                 let (at, codes) = (*inner)?;
                 let mut codes = codes.clone();
@@ -483,6 +422,8 @@ mod tests {
 
     use std::io::Write;
     use std::sync::Mutex;
+
+    use crate::level3::HEADER;
 
     const REAL: [&[u8]; 2] = [include_bytes!("../../assets/example-airport-reflectivity.bin"), include_bytes!("../../assets/example-airport-velocity.bin")];
 
@@ -602,7 +543,7 @@ mod tests {
         let [near, velocity] = [(REAL[0], REFLECTIVITY), (REAL[1], VELOCITY)].map(|(file, code)| Radials::read(file, code, site()).unwrap());
         assert_eq!((near.elevation_deg, near.gates, near.radials.len()), (1.0, 592, ROWS));
         assert_eq!((near.scale, near.offset, velocity.offset), (2.0, 66.0, 129.0));
-        assert!(near.rows().iter().all(Option::is_some));
+        assert!(near.rows::<ROWS>().iter().all(Option::is_some));
         let cut = Cut { time: "2026_12_26_14_59_11".into(), number: 1, velocity: true, long: None };
         assert!((near.ms - starts(&cut.time).unwrap()).abs() < 60_000);
         let scan = scan(&cut, &near, Some(&velocity), None);

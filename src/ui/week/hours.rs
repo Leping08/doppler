@@ -43,7 +43,7 @@ impl Line<'_> {
 }
 
 /// Rounds the corners off a line through some points.
-fn smooth(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
+pub fn smooth(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
     const STEPS: usize = 5;
     let at = |i: isize| points[i.clamp(0, points.len() as isize - 1) as usize];
     let mut line = Vec::with_capacity(points.len() * STEPS);
@@ -67,7 +67,7 @@ fn centred(key: String, x: f32, y: f32, words: String, style: TextStyle, color: 
 }
 
 /// The hours that are left of a day, with the temperature, the time and the chance of rain.
-pub fn chart(s: &State, told: &Told, day: &Day, w: f32) -> El {
+pub(super) fn chart(s: &State, told: &Told, day: &Day, w: f32) -> El {
     let (t, hours) = (s.theme, day.hours(told.hours, told.now));
     let (Some(first), Some(last)) = (hours.first(), hours.last()) else {
         let words = match told.hours.is_empty() {

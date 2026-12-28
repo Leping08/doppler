@@ -21,6 +21,11 @@ class DopplerActivity : RuneActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        Widgets.appLeft(this)
+    }
+
     override fun onDestroy() {
         val leaving = !isChangingConfigurations
         Where.close(this)

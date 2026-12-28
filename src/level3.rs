@@ -3,6 +3,8 @@
 //! Files have names such as `TLX_NST_2026_12_26_14_50_21`: the radar without its first letter, the product,
 //! and when its volume or scan began.
 
+pub mod radials;
+
 use crate::geo::{Point, Site, distance_bearing};
 use crate::net::Result;
 

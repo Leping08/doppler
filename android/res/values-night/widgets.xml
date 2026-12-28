@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget">#171c26</color>
+    <color name="widget_words">#f1f4f9</color>
+    <style name="WidgetDark">
+        <item name="android:visibility">visible</item>
+    </style>
+    <style name="WidgetLight">
+        <item name="android:visibility">gone</item>
+    </style>
+</resources>

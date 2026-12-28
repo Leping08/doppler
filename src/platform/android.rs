@@ -1,5 +1,8 @@
 //! Doppler on an Android phone. What only Java can ask of Android is in `android/src`.
 
+#[path = "android/widgets.rs"]
+mod widgets;
+
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};

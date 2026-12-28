@@ -211,6 +211,7 @@ dependencies = [
  "nexrad-decode",
  "png",
  "rune",
+ "rune-core",
  "rune-gpu",
  "rune-notify",
  "serde",

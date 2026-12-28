@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::read::{self, Forecast, Links, Nowhere, Period, Spot};
 use crate::net::{self, Client, Result};
 use crate::recovery::{Connection, Woke, now_ms};
@@ -21,7 +23,7 @@ const MOST_MS: i64 = 24 * 3600 * 1000;
 const RECHECK_MS: i64 = 3600 * 1000;
 
 /// A spot, and the units its words should be in.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ask {
     /// As [`zones::coordinates`] writes it.
     pub at: String,
@@ -54,14 +56,15 @@ pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Tell> {
 }
 
 /// Something fetched, and the time it was asked for and is good until.
-struct Kept<T> {
-    is: T,
+#[derive(Serialize, Deserialize)]
+pub struct Kept<T> {
+    pub is: T,
     asked_ms: i64,
     until_ms: i64,
 }
 
 impl<T> Kept<T> {
-    fn new(is: T, asked_ms: i64, fresh_seconds: Option<u64>) -> Self {
+    pub fn new(is: T, asked_ms: i64, fresh_seconds: Option<u64>) -> Self {
         let fresh_ms = fresh_seconds.map_or(USUAL_MS, |seconds| seconds.min(MOST_MS as u64 / 1000) as i64 * 1000);
         Self { is, asked_ms, until_ms: asked_ms + fresh_ms.clamp(LEAST_MS, MOST_MS) }
     }
@@ -73,11 +76,12 @@ impl<T> Kept<T> {
 }
 
 /// All that's been fetched for one ask.
-struct Shelf {
-    ask: Ask,
-    spot: Option<Kept<Spot>>,
-    halves: Option<Kept<Arc<Forecast>>>,
-    hours: Option<Kept<Arc<Vec<Period>>>>,
+#[derive(Serialize, Deserialize)]
+pub struct Shelf {
+    pub ask: Ask,
+    pub spot: Option<Kept<Spot>>,
+    pub halves: Option<Kept<Arc<Forecast>>>,
+    pub hours: Option<Kept<Arc<Vec<Period>>>>,
 }
 
 /// What to fetch next.
@@ -89,7 +93,7 @@ enum Step {
 }
 
 impl Shelf {
-    fn new(ask: Ask) -> Self {
+    pub fn new(ask: Ask) -> Self {
         Self { ask, spot: None, halves: None, hours: None }
     }
 
@@ -123,6 +127,14 @@ impl Shelf {
         if let Some(hours) = &self.hours {
             publish(Update::Hours(self.ask.clone(), hours.is.clone()));
         }
+    }
+
+    /// Fetches all that's missing or too old, once: for someone who'll look later, and may not have a network now.
+    pub fn renew(&mut self, client: &Client) -> Result<()> {
+        while let Some(step) = self.next(now_ms()) {
+            self.take(step, client)?;
+        }
+        Ok(())
     }
 
     fn take(&mut self, step: Step, client: &Client) -> Result<()> {

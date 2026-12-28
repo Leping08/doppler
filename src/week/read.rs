@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use jiff::fmt::temporal::Pieces;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::net::Result;
@@ -18,7 +18,7 @@ const MPS_PER_KMH: f64 = 1.0 / 3.6;
 const LIKELY: u8 = 30;
 
 /// What the weather will be, as far as a small picture can tell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Clear,
     PartlyCloudy,
@@ -130,14 +130,14 @@ fn kind(icon: &str, words: &str) -> Kind {
 }
 
 /// In metres per second.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wind {
     pub least: f64,
     pub most: f64,
 }
 
 /// Half a day, or an hour of one.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Period {
     pub starts: Timestamp,
     pub ends: Timestamp,
@@ -158,10 +158,11 @@ pub struct Period {
 }
 
 /// The next week somewhere, as half days.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Forecast {
     /// When the Weather Service made it.
     pub made: Timestamp,
+    #[serde(with = "jiff::fmt::serde::tz::required")]
     pub zone: TimeZone,
     pub halves: Vec<Period>,
 }
@@ -368,14 +369,14 @@ pub fn hours(json: &[u8]) -> Result<Vec<Period>> {
 }
 
 /// What the service has for a spot.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Spot {
     Covered(Links),
     None(Nowhere),
 }
 
 /// Why there's no forecast somewhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Nowhere {
     /// Outside the United States and its territories.
     Abroad,
@@ -386,10 +387,11 @@ pub enum Nowhere {
 }
 
 /// Where a spot's forecasts are.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Links {
     pub halves: String,
     pub hours: Option<String>,
+    #[serde(with = "jiff::fmt::serde::tz::optional")]
     pub zone: Option<TimeZone>,
 }
 

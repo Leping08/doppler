@@ -3,6 +3,9 @@
 use super::*;
 use crate::week::read::Kind;
 
+/// How wide its lines are.
+pub const LINE: f32 = 1.7;
+
 const SUN: &str = "M12 7.4A4.6 4.6 0 1 1 12 16.6A4.6 4.6 0 1 1 12 7.4Z";
 const RAYS: &str = "M12 2.2V4M12 20V21.8M2.2 12H4M20 12H21.8M5.1 5.1L6.4 6.4M17.6 17.6L18.9 18.9M5.1 18.9L6.4 17.6M17.6 6.4L18.9 5.1";
 const MOON: &str = "M20 14.4A8.6 8.6 0 1 1 9.8 3.9A6.8 6.8 0 0 0 20 14.4Z";
@@ -26,27 +29,31 @@ const FOG: &str = "M4 8H16M7 12H20M4 16H17M8 20H19";
 const HAZE: &str = "M4 17H20M7 20.6H17";
 const SPIRAL: &str = "M12 9A3 3 0 1 1 12 15A3 3 0 1 1 12 9ZM15 12C15 6.6 11.6 3.6 6.4 4M9 12C9 17.4 12.4 20.4 17.6 20";
 
-pub fn picture(t: Theme, kind: Kind, by_day: bool, size: f32) -> El {
+/// The lines a picture is made of, each with its colour, 24 points to a side.
+pub fn lines(t: Theme, kind: Kind, by_day: bool) -> Vec<(&'static str, Color)> {
     let (cloud, wet) = (t.cloud(), t.accent());
     let light = if by_day { t.sunrise() } else { t.moon() };
-    let lines = |paths: &[(&str, Color)]| paths.iter().fold(Shape::new(), |shape, (path, color)| shape.stroke_svg(path, 1.7, LineCap::Round, *color));
-    let shape = match kind {
-        Kind::Clear if by_day => lines(&[(SUN, light), (RAYS, light)]),
-        Kind::Clear => lines(&[(MOON, light)]),
-        Kind::PartlyCloudy if by_day => lines(&[(SUN_BEHIND, light), (RAYS_BEHIND, light), (LOW_CLOUD, cloud)]),
-        Kind::PartlyCloudy => lines(&[(MOON_BEHIND, light), (LOW_CLOUD, cloud)]),
-        Kind::MostlyCloudy => lines(&[(if by_day { SUN_PEEPING } else { MOON_PEEPING }, light), (CLOUD, cloud)]),
-        Kind::Cloudy => lines(&[(CLOUD, cloud)]),
-        Kind::Fog => lines(&[(FOG, cloud)]),
-        Kind::Haze => lines(&[("M7.6 13A4.6 4.6 0 1 1 16.4 13M12 3.4V4.8M4.6 7.2L5.8 8M19.4 7.2L18.2 8", light), (HAZE, cloud)]),
-        Kind::Rain => lines(&[(HIGH_CLOUD, cloud), (RAIN, wet)]),
-        Kind::Storms => lines(&[(HIGH_CLOUD, cloud), (BOLT, t.sunset())]),
-        Kind::Snow => lines(&[(HIGH_CLOUD, cloud), (FLAKES, t.ink())]),
-        Kind::Mixed => lines(&[(HIGH_CLOUD, cloud), (DROP_AND_FLAKE, wet)]),
-        Kind::FreezingRain => lines(&[(HIGH_CLOUD, cloud), (FREEZING, wet)]),
-        Kind::Hurricane => lines(&[(SPIRAL, cloud)]),
-        Kind::Unknown => Shape::new(),
-    };
+    match kind {
+        Kind::Clear if by_day => vec![(SUN, light), (RAYS, light)],
+        Kind::Clear => vec![(MOON, light)],
+        Kind::PartlyCloudy if by_day => vec![(SUN_BEHIND, light), (RAYS_BEHIND, light), (LOW_CLOUD, cloud)],
+        Kind::PartlyCloudy => vec![(MOON_BEHIND, light), (LOW_CLOUD, cloud)],
+        Kind::MostlyCloudy => vec![(if by_day { SUN_PEEPING } else { MOON_PEEPING }, light), (CLOUD, cloud)],
+        Kind::Cloudy => vec![(CLOUD, cloud)],
+        Kind::Fog => vec![(FOG, cloud)],
+        Kind::Haze => vec![("M7.6 13A4.6 4.6 0 1 1 16.4 13M12 3.4V4.8M4.6 7.2L5.8 8M19.4 7.2L18.2 8", light), (HAZE, cloud)],
+        Kind::Rain => vec![(HIGH_CLOUD, cloud), (RAIN, wet)],
+        Kind::Storms => vec![(HIGH_CLOUD, cloud), (BOLT, t.sunset())],
+        Kind::Snow => vec![(HIGH_CLOUD, cloud), (FLAKES, t.ink())],
+        Kind::Mixed => vec![(HIGH_CLOUD, cloud), (DROP_AND_FLAKE, wet)],
+        Kind::FreezingRain => vec![(HIGH_CLOUD, cloud), (FREEZING, wet)],
+        Kind::Hurricane => vec![(SPIRAL, cloud)],
+        Kind::Unknown => Vec::new(),
+    }
+}
+
+pub fn picture(t: Theme, kind: Kind, by_day: bool, size: f32) -> El {
+    let shape = lines(t, kind, by_day).into_iter().fold(Shape::new(), |shape, (path, color)| shape.stroke_svg(path, LINE, LineCap::Round, color));
     let label = kind.words(by_day);
     let drawing = canvas(shape).size(24.0, 24.0).scale(size / 24.0);
     row().size(size, size).items_center().justify_center().role("img").label(label).child(drawing)

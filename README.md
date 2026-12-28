@@ -97,6 +97,22 @@ On an Android phone everything is a tap:
 - On mobile data, clouds show only their newest picture until you press play, and Doppler first says about how much the past hour takes.
 - Alerts come only while Doppler is on your screen: off it, Doppler rests and Android may stop it. Don't count on it to wake you.
 
+It has four widgets for the phone's home screen, each for one of your saved places:
+
+- *Today* has the day's high and low and the chance of rain or snow. *Next days* has the same for as many days as there's room for.
+- *Rain and temperature chart* has a line for each over the next 24 hours, one above the other.
+- *Radar picture* has the radar about 40 miles around the place.
+- To add one, hold a finger on an empty part of the home screen, tap *Widgets*, then *Doppler*, and drag one out. It asks which place, or takes
+  the only one you have. Hold a finger on it to make it larger or smaller, or to pick another place: Android 11 has no button for that, so there you take
+  it off and add it again.
+- Tap one to open Doppler at that place.
+- A widget is never live, and says when what it shows is from. Android decides when it may update: about every hour for a forecast, and
+  every 15 minutes for the radar, or later while the phone lies still. A forecast that hasn't updated for 3 hours fades and says so, and after a day
+  it's gone. A radar picture is usually 5 to 20 minutes old, and after about half an hour it's gone.
+- No widget says anything about warnings, so a quiet one doesn't mean that there are none.
+- Each radar picture takes 50 to 400 KB, the most when it rains all around. In a day of rain that's up to 40 MB, on mobile data too. The forecasts take
+  very little.
+
 On a computer keys do the same things, and on a Mac the menu bar lists them. On Windows, hold Ctrl where this says ⌘:
 
 | Do this | To |
@@ -245,6 +261,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
   panning, zooming and smoothing never touch the data again. `gpu/views.rs` tells each drawing where the camera is and what
   to use, in small buffers that the weakest phones can read too. `gpu/shaders.rs` lists the shaders and what each pipeline is given.
+- `basemap.rs` reads the map that comes with the app, for the shader and for the widgets.
 - `tiles.rs` works out which map tiles the view needs and what stands in until they come. `tiles/fetch.rs`
   fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
   `~/Library/Caches/doppler`, and `tiles/mvt.rs` reads the streets. `gpu/ground.rs` and `ground.wgsl` draw
@@ -377,7 +394,14 @@ the map you left, showing the radar or the satellite, whichever was on last.
   `platform/windows/trouble.rs` keeps the log and says on screen what went wrong, and `platform/windows/report.rs` writes its words.
   `platform/windows/compiled.rs` picks the compiled shaders that fit, and `tools/shaders/` translates and compiles them.
   `build.rs` puts those, the icon and the version from `assets/windows/` in the exe. `android/` has what an Android app needs besides Rust:
-  `DopplerActivity.kt` is its screen, `Where.kt` finds the phone, and the icons are drawn after `assets/icon.svg`.
+  `DopplerActivity.kt` is its screen, `Where.kt` finds the phone, and the icons are drawn after `assets/icon.svg`. `Widgets.kt` puts the widgets on
+  the home screen and says when they're renewed, `Picture.kt` paints what Rust drew, and `PickPlace.kt` asks which place one is for.
+  `platform/android/widgets.rs` takes their questions.
+- `widgets.rs` decides what the phone's widgets show, fetches their forecasts and keeps them in the app's cache. `widgets/today.rs`, `widgets/days.rs`,
+  `widgets/chart.rs` and `widgets/radar.rs` draw one each, as a list of shapes and words that `widgets/picture.rs` hands to Android.
+  `widgets/layout.rs` fits them to the widget's size and to large words. The radar picture is from NOAA's one file of the lowest tilt, which stays in
+  memory: only its time is saved. `widgets/example.rs` has some to look at on a computer, which `ui/widgets.rs` draws:
+  `--scene widgets --window widgets`, or `widgets-large`, `widgets-old` and `widgets-sizes`.
 - `limits.rs` says how much Doppler keeps in memory, stores and fetches, on a computer and on a phone, all in one place.
 - `recovery.rs` notices sleep, a lost network and a hidden window, and has the feeds catch up. After a
   gap the radar goes straight to the newest scan and refills the past hour. Radar downloads rest once

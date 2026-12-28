@@ -178,6 +178,16 @@ impl Theme {
         Color::srgb(self.pick(0xffb09c, 0xb02a1a))
     }
 
+    /// The day's temperatures as a line. It and the accent beside it can be told apart by people who don't see red or green.
+    pub fn warmth(self) -> Color {
+        Color::srgb(self.pick(0xe8743a, 0xc24a0c))
+    }
+
+    /// Behind a widget's words on a phone's home screen.
+    pub fn widget(self) -> Color {
+        Color::srgb(self.pick(0x171c26, 0xffffff))
+    }
+
     /// Dew points at weather stations.
     pub fn damp(self) -> Color {
         Color::srgb(self.pick(0x8ce8b4, 0x0b6b3a))
