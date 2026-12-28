@@ -37,11 +37,8 @@ impl State {
     pub fn leave_national(&mut self) {
         let [x, y] = self.camera.project(self.site.at, self.size);
         let in_view = (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y);
-        self.open_site(if in_view && self.products().iter().all(|p| self.site.measures(p.moment())) {
-            self.site
-        } else {
-            geo::nearest_site(self.camera.center)
-        });
+        let may_stay = in_view && self.products().iter().all(|p| self.site.measures(p.moment()));
+        self.open_site(if may_stay { self.site } else { geo::nearest_site(self.camera.center) });
     }
 
     /// Far enough out that one radar no longer fills the view, the national picture takes over.
@@ -75,7 +72,7 @@ impl State {
     /// How far the national picture has faded in. It stays until a radar's first sweep lands.
     fn national_target(&self) -> f32 {
         let waiting = self.radar.link == Link::Connecting && self.scan().is_none();
-        ((self.national || waiting) && !self.mosaics.list.is_empty()) as u32 as f32
+        if (self.national || waiting) && !self.mosaics.list.is_empty() { 1.0 } else { 0.0 }
     }
 
     pub fn national_opacity(&self) -> f32 {

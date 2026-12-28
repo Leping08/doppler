@@ -197,7 +197,7 @@ impl Notice {
 
     /// One that has the same takes its place on the screen. One of several must not take the place of the first's own.
     fn id(&self) -> String {
-        if self.of.is_empty() { self.key.clone() } else { format!("{} and {} more", self.key, self.of.len() - 1) }
+        if self.is_of_several() { format!("{} and {} more", self.key, self.of.len() - 1) } else { self.key.clone() }
     }
 
     fn title(&self) -> String {
@@ -209,22 +209,28 @@ impl Notice {
         format!("{}: {places}", self.event)
     }
 
+    fn is_of_several(&self) -> bool {
+        !self.of.is_empty()
+    }
+
+    /// The warnings it's of, such as "Winter Storm Warning, 2 Gale Warnings".
+    fn counted(&self) -> String {
+        let mut names: Vec<(&str, usize)> = Vec::new();
+        for name in &self.of {
+            match names.iter_mut().find(|n| n.0 == name) {
+                Some(n) => n.1 += 1,
+                None => names.push((name, 1)),
+            }
+        }
+        let words = names.into_iter().map(|(name, count)| if count == 1 { name.to_owned() } else { format!("{count} {}", kinds::plural(name)) });
+        words.collect::<Vec<_>>().join(", ")
+    }
+
     /// When it ends, on the Mac's clock, when the storm arrives, then what to expect most.
     fn body(&self, now: &Zoned) -> String {
         const MOST: usize = 2;
-        if !self.of.is_empty() {
-            let mut names: Vec<(&str, usize)> = Vec::new();
-            for name in &self.of {
-                match names.iter_mut().find(|n| n.0 == name) {
-                    Some(n) => n.1 += 1,
-                    None => names.push((name, 1)),
-                }
-            }
-            return names
-                .into_iter()
-                .map(|(name, n)| if n == 1 { name.to_owned() } else { format!("{n} {}", kinds::plural(name)) })
-                .collect::<Vec<_>>()
-                .join(", ");
+        if self.is_of_several() {
+            return self.counted();
         }
         let lasts = units::lasts(self.starts, self.expires, self.open_ended, now);
         let hazard = self.tags.iter().take(MOST).cloned().collect::<Vec<_>>().join(", ");
@@ -246,7 +252,7 @@ pub enum Remedy {
 }
 
 /// Why no alert would come, if none would, as the permission has it.
-fn off(permission: Option<Permission>) -> Option<(&'static str, Option<Remedy>)> {
+fn why_off(permission: Option<Permission>) -> Option<(&'static str, Option<Remedy>)> {
     match permission {
         None => Some(("Checking whether alerts are on.", None)),
         Some(p) if p.is_allowed() => None,
@@ -400,7 +406,7 @@ impl State {
     /// Why no alert would come, if none would.
     pub fn alerts_off(&self) -> Option<(&'static str, Option<Remedy>)> {
         const REFUSED: &str = "Alerts may not be getting through. The last one couldn\u{2019}t be shown.";
-        off(self.notifications.permission).or(self.notifications.refused.then_some((REFUSED, Some(Remedy::OpenSettings))))
+        why_off(self.notifications.permission).or(self.notifications.refused.then_some((REFUSED, Some(Remedy::OpenSettings))))
     }
 
     pub fn open_alert(&mut self, key: String) {
@@ -442,12 +448,7 @@ impl State {
             return;
         }
         let Some(key) = self.notifications.clicked.take() else { return };
-        // The part of a watch it was about may have joined another, or taken another's key.
-        let part = |w: &&Warning| w.whole() == alerts::whole(&key);
-        let at_places = |w: &&Warning| self.places.iter().any(|p| w.covers(p));
-        let exact = self.warnings.list.iter().find(|w| w.key == key);
-        let found = exact.or_else(|| self.warnings.list.iter().filter(part).find(at_places)).or_else(|| self.warnings.list.iter().find(part));
-        if let Some(key) = found.map(|w| w.key.clone()) {
+        if let Some(key) = self.told_of(&key).map(|w| w.key.clone()) {
             // It's about what's happening now, so nothing may be left hiding the newest radar.
             self.end_tools();
             self.show_radar();
@@ -458,6 +459,16 @@ impl State {
         } else {
             self.notifications.clicked = Some(key);
         }
+    }
+
+    /// The warning an alert was about, as it is now. The part of a watch it was about may have joined another, or taken
+    /// another's key.
+    fn told_of(&self, key: &str) -> Option<&Warning> {
+        let warnings = || self.warnings.list.iter();
+        let is_part = |w: &&Warning| w.whole() == alerts::whole(key);
+        let is_at_places = |w: &&Warning| self.places.iter().any(|p| w.covers(p));
+        let exact = warnings().find(|w| w.key == key);
+        exact.or_else(|| warnings().filter(is_part).find(is_at_places)).or_else(|| warnings().find(is_part))
     }
 }
 

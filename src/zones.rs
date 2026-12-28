@@ -14,6 +14,8 @@ use crate::geo::Point;
 use crate::net::{Client, Result};
 use crate::threads;
 
+/// The Weather Service.
+pub const SERVICE: &str = "https://api.weather.gov/";
 const RETRY: Duration = Duration::from_secs(60);
 /// The service has said it doesn't cover a place. It's sometimes wrong, so it's asked again.
 const RECHECK: Duration = Duration::from_secs(3600);
@@ -22,16 +24,13 @@ const REFRESH: Duration = Duration::from_secs(24 * 3600);
 /// Before the code of a fire weather zone, such as `fire/OKZ025`: `OKZ025` alone is a forecast zone, and may be other ground.
 pub const FIRE: &str = "fire/";
 
-fn is_county(zone: &str) -> bool {
-    zone.get(2..3) == Some("C")
-}
-
 /// Whether these are all the zones that a warning for a place could name. Versions up to 0.2 kept no fire weather zone.
 pub fn is_complete(zones: &[String]) -> bool {
     let on_land = zones.iter().any(|z| is_county(z));
-    match on_land {
-        true => zones.iter().any(|z| z.starts_with(FIRE)) && zones.iter().any(|z| !z.starts_with(FIRE) && !is_county(z)),
-        false => zones.iter().any(|z| !z.starts_with(FIRE)),
+    if on_land {
+        zones.iter().any(|z| z.starts_with(FIRE)) && zones.iter().any(|z| !z.starts_with(FIRE) && !is_county(z))
+    } else {
+        zones.iter().any(|z| !z.starts_with(FIRE))
     }
 }
 
@@ -61,9 +60,6 @@ pub fn linked(link: &str) -> Option<String> {
     Some(if parts.next() == Some("fire") { format!("{FIRE}{code}") } else { code.to_owned() })
 }
 
-/// The Weather Service.
-pub const SERVICE: &str = "https://api.weather.gov/";
-
 /// Where the service tells about some coordinates: their zones, their time zone and where their forecasts are.
 pub fn about(at: &str) -> String {
     format!("{SERVICE}points/{at}")
@@ -90,14 +86,8 @@ impl Finder {
         let answer = move |asked: Receiver<String>| {
             let client = Client::new();
             for at in asked {
-                let answer = client.text(&about(&at));
-                let time_zone = answer.as_ref().ok().and_then(|json| time_zone(json));
-                let found = answer.and_then(|json| parse(&json));
-                let found = found.or_else(|error| if is_outside(&*error) { Ok(Vec::new()) } else { Err(error) });
-                if let Err(error) = &found {
-                    eprintln!("zones: {error}");
-                }
-                publish(at, found.ok(), time_zone);
+                let (found, time_zone) = look_up(&client, &at);
+                publish(at, found, time_zone);
             }
         };
         Self { ask: threads::listen("zone-finder", answer), asked: HashMap::new(), found: HashMap::new() }
@@ -135,6 +125,25 @@ impl Finder {
         };
         self.asked.insert(at.to_owned(), Some(now + again));
     }
+}
+
+/// The zones and the time zone at some coordinates, as [`Finder::start`] publishes them.
+fn look_up(client: &Client, at: &str) -> (Option<Vec<String>>, Option<String>) {
+    let answer = client.text(&about(at));
+    let time_zone = answer.as_ref().ok().and_then(|json| time_zone(json));
+    let found = match answer.and_then(|json| parse(&json)) {
+        Err(error) if is_outside(&*error) => Some(Vec::new()),
+        Err(error) => {
+            eprintln!("zones: {error}");
+            None
+        }
+        Ok(zones) => Some(zones),
+    };
+    (found, time_zone)
+}
+
+fn is_county(zone: &str) -> bool {
+    zone.get(2..3) == Some("C")
 }
 
 /// The service answers "not found" for a place it doesn't cover, such as one in Canada.

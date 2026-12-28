@@ -37,6 +37,15 @@ impl Nearby {
     fn new(ground: Point) -> Self {
         Self { ground, radars: around(ground), until: 0.0, left: Vec::new() }
     }
+
+    fn keep(&mut self, site: &'static Site, scan: Scan) {
+        self.left.retain(|(left, _)| !std::ptr::eq(*left, site));
+        self.left.push((site, scan));
+    }
+
+    fn kept(&self, site: &Site) -> Option<&Scan> {
+        self.left.iter().find(|(left, _)| std::ptr::eq(*left, site)).map(|(_, scan)| scan)
+    }
 }
 
 /// The nearest radars that see a spot, nearest first. The nearest usually sees lowest, but a radar
@@ -91,17 +100,16 @@ impl State {
     pub fn show_from(&mut self, site: &'static Site) {
         let Some(mut nearby) = self.nearby.take() else { return };
         if !std::ptr::eq(site, self.site) {
-            let (was, time) = (self.site, (self.playback.at, self.playback.next_frame));
+            let time = (self.playback.at, self.playback.next_frame);
             if let Some(scan) = self.radar.scans.iter().rfind(|s| same_tilt(s.tilt, LOWEST_TILT)) {
-                nearby.left.retain(|l| !std::ptr::eq(l.0, was));
-                nearby.left.push((was, scan.clone()));
+                nearby.keep(self.site, scan.clone());
             }
             let tools = (self.rotation.take(), self.section.take());
             self.follow(site);
             (self.playback.at, self.playback.next_frame) = time;
             // They're pointed at the ground, which is still in view.
             (self.rotation, self.section) = tools;
-            if let Some((_, scan)) = nearby.left.iter().find(|l| std::ptr::eq(l.0, site)) {
+            if let Some(scan) = nearby.kept(site) {
                 self.add_scans(vec![scan.clone()]);
             }
         }

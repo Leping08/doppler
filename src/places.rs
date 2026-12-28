@@ -45,7 +45,7 @@ impl Place {
     }
 }
 
-fn valid(p: &Place) -> bool {
+fn is_valid(p: &Place) -> bool {
     (-85.0..=85.0).contains(&p.lat) && (-180.0..=180.0).contains(&p.lon)
 }
 
@@ -60,7 +60,7 @@ pub fn tidy(name: &str) -> Option<String> {
 pub fn parse(json: &str) -> Option<Vec<Place>> {
     let places: Vec<Place> = serde_json::from_str(json).ok()?;
     let named = |p: Place| Place { name: tidy(&p.name).unwrap_or_else(|| "Unnamed place".into()), ..p };
-    Some(places.into_iter().filter(valid).map(named).collect())
+    Some(places.into_iter().filter(is_valid).map(named).collect())
 }
 
 /// Where they're kept.
@@ -86,7 +86,7 @@ pub fn store(file: &Path, places: &[Place], unreadable: bool) -> io::Result<()> 
 }
 
 /// Whether two are the same place, even if only one has had its zones looked up.
-fn same(p: &Place, q: &Place) -> bool {
+fn is_same(p: &Place, q: &Place) -> bool {
     let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
     p.name == q.name && close(p.lat, q.lat) && close(p.lon, q.lon)
 }
@@ -100,7 +100,7 @@ pub fn catch_up(file: &Path, saved: &[Place], ours: &[Place]) -> (Vec<Place>, bo
         Ok(None) => return (ours.to_vec(), true),
         Err(error) => return (ours.to_vec(), error.kind() != io::ErrorKind::NotFound),
     };
-    let among = |places: &[Place], p: &Place| places.iter().any(|q| same(p, q));
+    let among = |places: &[Place], p: &Place| places.iter().any(|q| is_same(p, q));
     let kept = ours.iter().filter(|p| among(&theirs, p) || !among(saved, p));
     let gained = theirs.iter().filter(|p| !among(saved, p) && !among(ours, p));
     (kept.chain(gained).cloned().collect(), false)
@@ -189,7 +189,7 @@ impl State {
 
     /// Asks what to call a new place.
     pub fn name_place(&mut self, at: Point) {
-        if valid(&Place::new("", at)) {
+        if is_valid(&Place::new("", at)) {
             self.open = Some(Open::Places);
             self.editing = Some(Editing::Naming { at, name: field("") });
         } else {
@@ -225,7 +225,7 @@ impl State {
     /// that is now, and is dropped if the place has gone.
     pub fn take_places(&mut self, merged: Vec<Place>) {
         if let Some(Editing::Renaming { index, .. }) = &mut self.editing {
-            match self.places.get(*index).and_then(|old| merged.iter().position(|p| same(p, old))) {
+            match self.places.get(*index).and_then(|old| merged.iter().position(|p| is_same(p, old))) {
                 Some(now) => *index = now,
                 None => self.editing = None,
             }
@@ -291,12 +291,13 @@ impl State {
     /// Cheap enough to call often: each is asked about once, and again a while after a failure.
     pub fn find_zones(&mut self) {
         // A scene's places are made up, and must not be saved over the user's.
-        if rune::is_headless() || self.zone_finder.is_none() {
+        if rune::is_headless() {
             return;
         }
-        for place in self.watched() {
+        let watched = self.watched();
+        let Some(finder) = &mut self.zone_finder else { return };
+        for place in watched {
             let (at, now) = (zones::coordinates(place.at()), Instant::now());
-            let Some(finder) = &mut self.zone_finder else { return };
             if place.is_checked() { finder.refresh(at, now) } else { finder.find(at, now) }
         }
     }
