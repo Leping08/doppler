@@ -13,7 +13,7 @@ use crate::State;
 use crate::geo::{self, Point, RANGE_M, Site};
 use crate::measuring::Measure;
 use crate::palette::{Moment, Product};
-use crate::sweep::{Scan, Sweep, same_tilt};
+use crate::sweep::{Format, Scan, Sweep, same_tilt};
 use crate::theme::Theme;
 
 /// The most unscanned height two beams may leave between them and still have it filled in. Storms
@@ -295,7 +295,6 @@ impl State {
 /// A made-up storm leaning over to the east, scanned at each tilt of a storm pattern, for scenes and
 /// tests. It's centred so many metres east of the radar.
 pub fn example(east_m: f64, ms: i64) -> Vec<Scan> {
-    use crate::sweep::Format;
     const TILTS: [f32; 14] = [0.5, 0.9, 1.3, 1.8, 2.4, 3.1, 4.0, 5.1, 6.4, 8.0, 10.0, 12.5, 15.6, 19.5];
     let dbz = Format { rows: 360, gates: 460, first_gate_m: 2125.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
     let velocity = Format { offset: 129.0, interval: 106.0, ..dbz };
@@ -330,7 +329,6 @@ pub fn example(east_m: f64, ms: i64) -> Vec<Scan> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sweep::Format;
     use rune::Phase;
 
     const NOW: i64 = 1_700_000_000_000;

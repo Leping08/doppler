@@ -53,27 +53,28 @@ impl Moving {
 /// How the hand is dragging the map.
 pub struct Track {
     last: [f32; 2],
-    at: f64,
+    /// When it was there.
+    last_at: f64,
     velocity: [f32; 2],
 }
 
 impl Track {
     /// Goes along with the hand, and says how far it moved.
     fn follow(&mut self, at: [f32; 2], now: f64) -> [f32; 2] {
-        let (moved, dt) = ([at[0] - self.last[0], at[1] - self.last[1]], (now - self.at) as f32);
+        let (moved, dt) = ([at[0] - self.last[0], at[1] - self.last[1]], (now - self.last_at) as f32);
         if dt > 0.0 {
             let blend = 1.0 - (-dt / 0.04).exp();
             for (velocity, moved) in self.velocity.iter_mut().zip(moved) {
                 *velocity += (moved / dt - *velocity) * blend;
             }
         }
-        (self.last, self.at) = (at, now);
+        (self.last, self.last_at) = (at, now);
         moved
     }
 
     /// The speed the map was let go at, if the hand was still moving.
     fn thrown(&self, now: f64) -> Option<[f32; 2]> {
-        Some(self.velocity).filter(|v| now - self.at < 0.05 && v[0].hypot(v[1]) > 60.0)
+        Some(self.velocity).filter(|v| now - self.last_at < 0.05 && v[0].hypot(v[1]) > 60.0)
     }
 }
 
@@ -123,7 +124,7 @@ impl State {
         match d.phase {
             Phase::Down => {
                 self.moving.stop();
-                self.moving.drag = Some(Track { last: at, at: tx.clock(), velocity: [0.0; 2] });
+                self.moving.drag = Some(Track { last: at, last_at: tx.clock(), velocity: [0.0; 2] });
             }
             Phase::Move => {
                 let Some(track) = &mut self.moving.drag else { return };
@@ -134,18 +135,24 @@ impl State {
             }
             Phase::Up => {
                 let Some(track) = self.moving.drag.take() else { return };
-                if d.dx.hypot(d.dy) < if fingers { 10.0 } else { 4.0 } {
-                    self.click(over, d.clicks);
-                    if fingers {
-                        self.pointer = None;
-                    }
-                    self.show_ruled();
+                let slop = if fingers { 10.0 } else { 4.0 };
+                if d.dx.hypot(d.dy) < slop {
+                    self.tap(over, d.clicks, fingers);
                 } else {
                     self.moving.drift = track.thrown(tx.clock());
                 }
             }
         }
         tx.request_poll();
+    }
+
+    /// A press that hardly moved is a click.
+    fn tap(&mut self, at: [f32; 2], clicks: u32, fingers: bool) {
+        self.click(at, clicks);
+        if fingers {
+            self.pointer = None;
+        }
+        self.show_ruled();
     }
 
     /// Two fingers on a trackpad pan, as in Maps. A mouse wheel, or a scroll with ⌘ held, zooms.
@@ -161,7 +168,6 @@ impl State {
         } else {
             let left = self.moving.zoom_left();
             self.moving.zooming = Some(((left + e.dy as f64 / 110.0).clamp(-3.0, 3.0), at));
-            tx.request_poll();
         }
         true
     }

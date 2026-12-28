@@ -138,7 +138,7 @@ pub fn find(sweep: &Sweep, start_ms: i64, motion: [f32; 2], at: Spot) -> Reading
     }
     let around = median(&mut echoes).expect("counted above");
     match patch.strongest(around, at, NEAREST_M) {
-        Some(pair) if patch.cut_off(pair) => Reading::Unfinished,
+        Some(pair) if patch.is_cut_off(pair) => Reading::Unfinished,
         Some(pair) if patch.runs_inside(pair, around, at) => Reading::TooClose,
         Some(pair) => Reading::Couplet(patch.couplet(pair)),
         None if unfinished => Reading::Unfinished,
@@ -273,7 +273,7 @@ impl<'a> Patch<'a> {
                         && along <= across
                         && along.hypot(across) <= APART_M
                         && in_reach(pair)
-                        && self.believable(pair, a, b, around)
+                        && self.is_believable(pair, a, b, around)
                     {
                         (best, most) = (Some(pair), speed);
                     }
@@ -283,7 +283,7 @@ impl<'a> Patch<'a> {
         best
     }
 
-    fn believable(&self, [(left, near), (right, far)]: Pair, a: f32, b: f32, around: f32) -> bool {
+    fn is_believable(&self, [(left, near), (right, far)]: Pair, a: f32, b: f32, around: f32) -> bool {
         let step = b - a;
         // Rotation shows across the beam: at each peak's own range, most of the step is there
         // between the two rows. A wind that only spreads out along the beam has none.
@@ -341,7 +341,7 @@ impl<'a> Patch<'a> {
     }
 
     /// Whether the scan leaves off just outside a pair, where a stronger peak could be.
-    fn cut_off(&self, [(left, _), (right, _)]: Pair) -> bool {
+    fn is_cut_off(&self, [(left, _), (right, _)]: Pair) -> bool {
         let beyond = (left.saturating_sub(EDGE_ROWS)..left).chain(right + 1..(right + 1 + EDGE_ROWS).min(self.rows));
         beyond.into_iter().any(|row| !self.scanned[row])
     }

@@ -122,13 +122,11 @@ impl State {
     /// When the newest national picture was made, or the newest radial at this tilt scanned. A half
     /// that's behind the other says so itself.
     pub fn newest_ms(&self) -> Option<i64> {
-        match self.national {
-            true => Some(self.mosaics.list.last()?.ms),
-            false => {
-                let newest = self.frames().next_back()?;
-                self.products().iter().filter_map(|p| Some(newest.sweeps[p.moment() as usize].as_ref()?.newest_ms)).max()
-            }
+        if self.national {
+            return Some(self.mosaics.list.last()?.ms);
         }
+        let newest = self.frames().next_back()?;
+        self.products().iter().filter_map(|p| Some(newest.sweeps[p.moment() as usize].as_ref()?.newest_ms)).max()
     }
 
     /// Seconds since then.

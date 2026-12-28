@@ -5,6 +5,9 @@ use crate::alerts::Warning;
 use crate::geo;
 use crate::palette::{Moment, Product};
 
+/// Warnings further from the radar than this say nothing of the storms here.
+const NEAR_M: f64 = 230_000.0;
+
 /// What storm-relative velocity takes off, in metres per second east and north.
 #[derive(Clone, Copy)]
 pub enum Motion {
@@ -21,7 +24,7 @@ pub enum Motion {
 impl Motion {
     pub fn velocity(self) -> [f32; 2] {
         match self {
-            Self::Storm(v) | Self::Nearest(v) | Self::Cell(v) | Self::Wind(v) => v,
+            Motion::Storm(v) | Motion::Nearest(v) | Motion::Cell(v) | Motion::Wind(v) => v,
         }
     }
 }
@@ -30,25 +33,30 @@ impl State {
     /// How storms here are moving: as the selected cell is, if the radar is sure of it, else as the
     /// selected warning says, else the nearest one, else with the wind.
     pub fn storm_motion(&self) -> Option<Motion> {
-        const NEAR_M: f64 = 230_000.0;
-        if let Some(motion) = self.selected_cell().filter(|c| c.steady).and_then(|c| c.motion) {
-            return Some(Motion::Cell(motion));
-        }
-        let away = |w: &Warning| w.center().map(|at| geo::distance_bearing(self.site.at, at).0);
-        let near = || {
-            let moving = self.warnings.list.iter().filter_map(|w| Some((away(w)?, w.motion?)));
-            moving.filter(|(m, _)| *m < NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, motion)| motion)
-        };
-        let wind = || {
-            let winds = self.radar.scans.iter().filter_map(|s| s.sweeps[Moment::Velocity as usize].as_ref()?.wind);
-            winds.max_by(|a, b| a.gates.total_cmp(&b.gates)).map(|w| Motion::Wind([w.east, w.north]))
-        };
-        self.selected_warning()
-            .filter(|w| away(w).is_some_and(|m| m < NEAR_M))
-            .and_then(|w| w.motion)
-            .map(Motion::Storm)
-            .or_else(|| near().map(Motion::Nearest))
-            .or_else(wind)
+        self.cell_motion().or_else(|| self.warned_motion()).or_else(|| self.nearest_motion()).or_else(|| self.wind_motion())
+    }
+
+    fn cell_motion(&self) -> Option<Motion> {
+        self.selected_cell().filter(|c| c.steady)?.motion.map(Motion::Cell)
+    }
+
+    fn warned_motion(&self) -> Option<Motion> {
+        self.selected_warning().filter(|w| self.metres_to(w).is_some_and(|m| m < NEAR_M))?.motion.map(Motion::Storm)
+    }
+
+    fn nearest_motion(&self) -> Option<Motion> {
+        let moving = self.warnings.list.iter().filter_map(|w| Some((self.metres_to(w)?, w.motion?)));
+        moving.filter(|(m, _)| *m < NEAR_M).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, motion)| Motion::Nearest(motion))
+    }
+
+    fn wind_motion(&self) -> Option<Motion> {
+        let winds = self.radar.scans.iter().filter_map(|s| s.sweeps[Moment::Velocity as usize].as_ref()?.wind);
+        winds.max_by(|a, b| a.gates.total_cmp(&b.gates)).map(|w| Motion::Wind([w.east, w.north]))
+    }
+
+    /// How far a warning is from the radar.
+    fn metres_to(&self, warning: &Warning) -> Option<f64> {
+        warning.center().map(|at| geo::distance_bearing(self.site.at, at).0)
     }
 
     /// The motion taken off a product's velocities.

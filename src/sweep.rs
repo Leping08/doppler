@@ -15,6 +15,11 @@ use crate::palette::Moment;
 
 /// The 4/3-earth radius the standard beam height equation uses.
 pub const BEAM_EARTH_M: f64 = EARTH_M * 4.0 / 3.0;
+/// Tilts this close are the same one: patterns differ by hundredths of a degree.
+const SAME_TILT_DEG: f32 = 0.15;
+/// Two-byte codes are kept whole: one byte for the code within a fold of this many, clear of the two flags, and one for
+/// the fold.
+const SPAN: u16 = 254;
 
 /// How the bins of a sweep map to range and value. A change starts a new sweep.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,9 +253,6 @@ impl Sweep {
     }
 }
 
-/// Tilts this close are the same one: patterns differ by hundredths of a degree.
-const SAME_TILT_DEG: f32 = 0.15;
-
 pub fn same_tilt(a: f32, b: f32) -> bool {
     (a - b).abs() < SAME_TILT_DEG
 }
@@ -409,10 +411,6 @@ impl Builder {
         (Arc::make_mut(slot.as_mut().expect("just filled")), scan.start_ms)
     }
 }
-
-/// Two-byte codes are kept whole: one byte for the code within a fold of this many, clear of the two flags, and one for
-/// the fold.
-const SPAN: u16 = 254;
 
 /// A radial's codes, one byte each, and their folds if they take two.
 fn codes<'a>(block: &'a GenericDataBlock<'_>, format: &Format) -> (Cow<'a, [u8]>, Vec<i8>) {
