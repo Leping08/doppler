@@ -191,12 +191,12 @@ pub const SCENES: &[Scene] = &[
         s.open = Some(Open::Map);
     }),
     ("phone-go-to", |s| {
-        super::super::places::scene(s);
+        places::scene(s);
         on_the_phone(s);
         (s.editing, s.open) = (None, Some(Open::GoTo));
     }),
     ("phone-places", |s| {
-        super::super::places::scene(s);
+        places::scene(s);
         on_the_phone(s);
         s.editing = None;
     }),
@@ -304,7 +304,7 @@ pub fn the_phones_own(s: &State) -> El {
         let outline: Vec<_> = std::iter::once([0.0, 0.0]).chain(curve.iter().copied()).map(flip).collect();
         canvas(Shape::new().fill(outline, black)).absolute(x, y).size(r, r)
     };
-    let mut marks = el().key("the-phones-own").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut marks = over_map("the-phones-own");
     marks = marks.child(el().absolute((w - 108.0) / 2.0, h - 14.0).size(108.0, 4.0).radius(2.0).fill(ink.alpha(0.85)));
     marks = marks.child(corner(0.0, 0.0)).child(corner(w - r, 0.0)).child(corner(0.0, h - r)).child(corner(w - r, h - r));
     let [middle, reach] = phone.camera;

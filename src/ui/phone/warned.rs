@@ -6,7 +6,9 @@ use super::*;
 use crate::panel;
 
 const DARK_WORDS: u32 = 0x0c1016;
+const ELSEWHERE: &str = "Elsewhere";
 
+/// A kind's name where there's little room for it.
 fn short(kind: Kind) -> &'static str {
     match kind {
         Kind::Tornado => "Tornado",
@@ -62,29 +64,37 @@ pub fn button(s: &State, room: f32) -> Option<El> {
     let t = s.theme;
     let (listed, doubtful) = (s.listed(), is_doubtful(s));
     let (counts, words) = panel::button(&listed, s.forecast.on)?;
-    let button = || touch("warnings", panel::button_spoken(&listed, s.forecast.on)).px(14.0).gap(7.0).press(t.tint(0.09)).on_press(toggle_warnings);
+    let button = touch("warnings", panel::button_spoken(&listed, s.forecast.on)).px(14.0).gap(7.0).press(t.tint(0.09)).on_press(toggle_warnings);
     let plain = |words: String, color: Color| text(words).font(bar_font(14.0, 560.0)).color(color).truncate();
-    let button = if doubtful || counts.is_empty() {
+    let inside = if doubtful || counts.is_empty() {
         let words = if words.is_empty() { "Warnings".to_owned() } else { words };
-        button().child(plain(words, if doubtful { t.amber() } else { t.ink() }))
+        plain(words, if doubtful { t.amber() } else { t.ink() })
     } else if let Some((kind, elsewhere)) = urgent_elsewhere(s).filter(|_| is_at_a_place(s)) {
-        button().child(block(t, kind, format!("{elsewhere} more elsewhere"), 14.0))
+        block(t, kind, format!("{elsewhere} more elsewhere"), 14.0)
     } else {
-        let total: usize = counts.iter().map(|(_, n)| n).sum();
-        let all = counts.iter().map(|(kind, n)| named(*kind, *n)).collect::<Vec<_>>().join(", ");
-        let watches: usize = counts.iter().filter(|(kind, _)| kind.is_some_and(Kind::is_watch)).map(|(_, n)| n).sum();
-        let words = match () {
-            _ if is_at_a_place(s) && total < 2 => return None,
-            _ if is_at_a_place(s) => format!("{} more", total - 1),
-            _ if total == 1 && watches == 0 => "1 warning".to_owned(),
-            _ if watches == 0 => format!("{total} warnings"),
-            _ if wide(&all, bar_font(14.0, 560.0).size) + 28.0 < room => all,
-            _ if watches == total => format!("{total} watches"),
-            _ => format!("{total} warnings and watches"),
-        };
-        button().child(plain(words, t.ink()))
+        plain(counted(s, &counts, room)?, t.ink())
     };
-    Some(glass(t, button).radius(TOUCH / 2.0).shrink().min_w(0.0))
+    Some(glass(t, button.child(inside)).radius(TOUCH / 2.0).shrink().min_w(0.0))
+}
+
+/// How many there are, by name if that fits. `None` when the one at a saved place is all there is.
+fn counted(s: &State, counts: &[(Option<Kind>, usize)], room: f32) -> Option<String> {
+    let total: usize = counts.iter().map(|(_, n)| n).sum();
+    if is_at_a_place(s) {
+        return (total > 1).then(|| format!("{} more", total - 1));
+    }
+    let watches: usize = counts.iter().filter(|(kind, _)| kind.is_some_and(Kind::is_watch)).map(|(_, n)| n).sum();
+    if watches == 0 {
+        return Some(if total == 1 { "1 warning".to_owned() } else { format!("{total} warnings") });
+    }
+    let all = counts.iter().map(|(kind, n)| named(*kind, *n)).collect::<Vec<_>>().join(", ");
+    Some(if wide(&all, bar_font(14.0, 560.0).size) + 28.0 < room {
+        all
+    } else if watches == total {
+        format!("{total} watches")
+    } else {
+        format!("{total} warnings and watches")
+    })
 }
 
 /// The most serious of the warnings that stand out and are at none of the user's places, and how many of them there are.
@@ -143,7 +153,7 @@ fn elsewhere(s: &State) -> Option<El> {
     for (kind, n) in panel::counts(parts.urgent.iter().copied()) {
         line = line.children(kind.map(|kind| block(t, kind, named(Some(kind), n), font(14.0, 0.0).size).h(28.0 * glass_now().words.min(1.4))));
     }
-    let words = col().grow(1.0).shrink().min_w(0.0).gap(5.0).child(text("Elsewhere").font(font(13.5, 600.0)).color(t.soft())).child(line);
+    let words = col().grow(1.0).shrink().min_w(0.0).gap(5.0).child(text(ELSEWHERE).font(font(13.5, 600.0)).color(t.soft())).child(line);
     let row = touch("to-elsewhere", "Go to the tornado, severe thunderstorm and flash flood warnings elsewhere")
         .w_full()
         .justify_start()
@@ -156,70 +166,68 @@ fn elsewhere(s: &State) -> Option<El> {
     Some(row.on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view(ELSEWHERE)).child(words).child(icon(parts::DOWN, t.soft())))
 }
 
-const ELSEWHERE: &str = "Elsewhere";
-
 // ---- the list
 
 /// Tornado, severe thunderstorm and flash flood warnings at the user's places and then elsewhere, then the rest.
 pub fn list(s: &State) -> El {
-    let (t, listed) = (s.theme, s.listed());
-    let mut list = col().w_full().gap(6.0);
-    let say = |note: String, color: Color| text(note).font(font(14.0, 480.0)).color(color).wrap().w_full().px(6.0).py(6.0);
-    if let Some((note, doubtful)) = panel::trust_note(&listed, &jiff::Zoned::now()) {
-        list = list.child(say(note, if doubtful { t.amber() } else { t.ink() }));
-    }
-    if s.forecast.on {
-        list = list.child(say("This list is as of now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
-    }
-    let watched = s.watched();
+    let (t, listed, watched) = (s.theme, s.listed(), s.watched());
     let parts = panel::sections(listed.alerts.iter().copied(), &watched);
+    let trust = panel::trust_note(&listed, &jiff::Zoned::now()).map(|(words, doubtful)| note(words, if doubtful { t.amber() } else { t.ink() }));
+    let ahead = s.forecast.on.then(|| note("This list is as of now. The forecast doesn\u{2019}t include warnings.".to_owned(), t.ink()));
+    let left_out = panel::left_out_note(&listed, !watched.is_empty()).map(|words| note(words, t.soft()));
     let personal = !parts.yours.is_empty() || listed.unchecked.is_some();
-    list = list.children(elsewhere(s));
-    if personal {
-        list = list.child(sheets::title(t, "At your places"));
-    }
-    for yours in &parts.yours {
-        list = list.child(one(s, yours.warning, Some(yours)));
-    }
-    if let Some(note) = &listed.unchecked {
-        list = list.child(say(note.clone(), t.amber()));
-    }
-    if personal && !parts.urgent.is_empty() {
-        list = list.child(sheets::title(t, ELSEWHERE));
-    }
-    for warning in &parts.urgent {
-        list = list.child(one(s, warning, None));
-    }
-    if !parts.watches.is_empty() {
-        let open = s.elsewhere_open;
-        list = list.child(
-            fold(t, "watches", rgb(t.warning(parts.watches[0].kind)), panel::watches_heading(&parts.watches, &watched), open)
-                .on_press(move |s: &mut State| s.show_elsewhere(!open)),
-        );
-        for warning in parts.watches.iter().filter(|_| open) {
-            list = list.child(one(s, warning, None));
-        }
-    }
-    for (name, groups) in [("Other warnings on land", &parts.land), ("Other warnings at sea", &parts.sea)].into_iter().filter(|(_, groups)| !groups.is_empty())
-    {
-        list = list.child(sheets::title(t, name));
-        for group in groups {
-            let open = !group.is_long() || s.open_groups.iter().any(|e| e == group.event);
-            if group.is_long() {
-                let event = group.event.to_owned();
-                list = list.child(
-                    fold(t, group.event, rgb(t.warning(group.warnings[0].kind)), panel::group_heading(group), open)
-                        .on_press(move |s: &mut State| s.show_group(&event, !open)),
-                );
-            }
-            for warning in group.warnings.iter().filter(|_| open) {
-                list = list.child(one(s, warning, None));
-            }
-        }
-    }
-    list.children(panel::left_out_note(&listed, !watched.is_empty()).map(|note| say(note, t.soft())))
+    col()
+        .w_full()
+        .gap(6.0)
+        .children(trust)
+        .children(ahead)
+        .children(elsewhere(s))
+        .children(personal.then(|| sheets::title(t, "At your places")))
+        .children(parts.yours.iter().map(|yours| warning_row(s, yours.warning, Some(yours))))
+        .children(listed.unchecked.clone().map(|words| note(words, t.amber())))
+        .children((personal && !parts.urgent.is_empty()).then(|| sheets::title(t, ELSEWHERE)))
+        .children(parts.urgent.iter().map(|warning| warning_row(s, warning, None)))
+        .children(watches(s, &parts.watches, &watched))
+        .children(other_warnings(s, "Other warnings on land", &parts.land))
+        .children(other_warnings(s, "Other warnings at sea", &parts.sea))
+        .children(left_out)
 }
 
+fn note(words: String, color: Color) -> El {
+    text(words).font(font(14.0, 480.0)).color(color).wrap().w_full().px(6.0).py(6.0)
+}
+
+/// The watches away from the user's places, under a line that shows or hides them.
+fn watches(s: &State, watches: &[&Warning], watched: &[Place]) -> Vec<El> {
+    let Some(first) = watches.first() else { return Vec::new() };
+    let (open, color) = (s.elsewhere_open, rgb(s.theme.warning(first.kind)));
+    let name = panel::watches_heading(watches, watched);
+    let fold = fold(s.theme, "watches", color, name, open).on_press(move |s: &mut State| s.show_elsewhere(!open));
+    let shown = watches.iter().filter(|_| open).map(|warning| warning_row(s, warning, None));
+    std::iter::once(fold).chain(shown).collect()
+}
+
+/// Every group of the other warnings on land or at sea, under its heading.
+fn other_warnings(s: &State, name: &'static str, groups: &[panel::Group]) -> Vec<El> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let groups = groups.iter().flat_map(|group| group_rows(s, group));
+    std::iter::once(sheets::title(s.theme, name)).chain(groups).collect()
+}
+
+/// The warnings of one name, which a long group keeps under a line that shows or hides them.
+fn group_rows(s: &State, group: &panel::Group) -> Vec<El> {
+    let open = !group.is_long() || s.open_groups.iter().any(|event| event == group.event);
+    let fold = group.is_long().then(|| {
+        let (event, color) = (group.event.to_owned(), rgb(s.theme.warning(group.warnings[0].kind)));
+        fold(s.theme, group.event, color, panel::group_heading(group), open).on_press(move |s: &mut State| s.show_group(&event, !open))
+    });
+    let shown = group.warnings.iter().filter(|_| open).map(|warning| warning_row(s, warning, None));
+    fold.into_iter().chain(shown).collect()
+}
+
+/// A line that shows or hides a long group, whose press the caller gives.
 fn fold(t: Theme, key: &str, color: Color, name: String, open: bool) -> El {
     touch(key, format!("{} {name}", if open { "Hide" } else { "Show" }))
         .w_full()
@@ -236,10 +244,10 @@ fn fold(t: Theme, key: &str, color: Color, name: String, open: bool) -> El {
 }
 
 /// A warning in the list: a block of colour if it stands out, and otherwise a plain row with a stripe.
-fn one(s: &State, w: &Warning, yours: Option<&panel::Yours>) -> El {
+fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>) -> El {
     let (t, now) = (s.theme, jiff::Zoned::now());
     let (key, color) = (w.key.clone(), rgb(t.warning(w.kind)));
-    let part = yours.map_or(w, |y| y.part);
+    let part = yours.map_or(w, |yours| yours.part);
     let left = panel::remaining(part, &now);
     let solid = w.kind.is_urgent();
     let (ink, soft) = if solid { (Color::srgb(DARK_WORDS), Color::srgb(DARK_WORDS).alpha(0.82)) } else { (t.ink(), t.soft()) };
@@ -256,7 +264,7 @@ fn one(s: &State, w: &Warning, yours: Option<&panel::Yours>) -> El {
     body = body.child(text(part.areas.clone()).font(font(13.5, 500.0)).color(soft).w_full().truncate());
     let row = touch(
         format!("warning-{}", w.key),
-        format!("{}{}, {}, {left}", w.title(), yours.map_or_else(String::new, |y| format!(" at {}", y.places)), part.areas),
+        format!("{}{}, {}, {left}", w.title(), yours.map_or_else(String::new, |yours| format!(" at {}", yours.places)), part.areas),
     )
     .w_full()
     .min_h(58.0)
@@ -277,7 +285,7 @@ pub fn opened(s: &State, w: &Warning) -> El {
     let watched = s.watched();
     let parts = panel::sections(s.warnings.list.iter(), &watched);
     let yours = parts.yours.iter().find(|y| y.warning.key == w.key);
-    let part = yours.map_or(w, |y| y.part);
+    let part = yours.map_or(w, |yours| yours.part);
     let color = rgb(t.warning(w.kind));
     let (fill, ink) = if w.kind.is_urgent() { (color, Color::srgb(DARK_WORDS)) } else { (color.alpha(0.2), t.ink()) };
     let head = col()
@@ -315,6 +323,7 @@ pub fn how_many(s: &State) -> String {
     }
 }
 
+/// The way back from one warning to the list.
 pub fn back(t: Theme) -> El {
     touch("back-to-list", "Back to the list of warnings")
         .radius(TOUCH / 2.0)

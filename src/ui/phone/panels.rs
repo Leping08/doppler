@@ -22,6 +22,7 @@ pub fn is_open(s: &State) -> bool {
     is_sliced(s) || is_sounded(s) || s.nearby_card().is_some()
 }
 
+/// What a tool has found, in a sheet.
 pub fn open(s: &State) -> Option<El> {
     if is_sliced(s) {
         return section_sheet(s);
@@ -29,8 +30,8 @@ pub fn open(s: &State) -> Option<El> {
     if is_sounded(s) {
         return Some(sheets::shut_by(s, "The air above a spot", None, sounding(s), State::close_sounding));
     }
-    let round = s.nearby_card()?;
-    let rows = round.radars.iter().map(|radar| {
+    let nearby = s.nearby_card()?;
+    let rows = nearby.radars.iter().map(|radar| {
         let (site, on) = (radar.site, std::ptr::eq(radar.site, s.site));
         let name = format!("{}{}", site.name, if site.is_airport() { ", airport radar" } else { "" });
         let about = format!("{} away, sees from about {} up", s.units.rough_distance(radar.metres), s.units.height(radar.beam_m));
@@ -73,16 +74,16 @@ fn sounding(s: &State) -> El {
     let (t, w, now) = (s.theme, inner(s), jiff::Zoned::now());
     let mut body = col().w_full().px(2.0).gap(3.0);
     if !is_sideways(s) {
-        body = body.child(parts::timeline(s, w));
+        body = body.child(timeline::timeline(s, w));
     }
     let near = s.soundings.on.as_ref().and_then(|on| on.at).map_or_else(String::new, forecast::whereabouts);
     body = body.child(text(near).font(font(15.0, 620.0)).color(t.ink()).wrap().w_full());
-    for (words, _, color, key) in super::super::sounding::says(s, &now) {
+    for (words, _, color, key) in sounding::says(s, &now) {
         body = body.child(text(words).key(key).role("status").font(font(13.5, 480.0)).color(color).wrap().w_full());
     }
     let Some(shown) = s.soundings.on.as_ref().and_then(|on| on.shown.as_ref()) else { return body };
     let tall = (s.window[1] * 0.3).clamp(200.0, 300.0).floor();
-    body.child(el().h(4.0)).children(super::super::sounding::parts(s, shown, [w, tall]))
+    body.child(el().h(4.0)).children(sounding::parts(s, shown, [w, tall]))
 }
 
 // ---- done with a tool
@@ -94,14 +95,6 @@ pub fn asks(s: &State) -> Option<El> {
     if !uses_tool(s) || is_open(s) {
         return notice.map(|notice| notice_pill(s, notice));
     }
-    let name = match () {
-        _ if s.is_picking() => "Add a place",
-        _ if s.is_picking_week() => "Next 7 days",
-        _ if s.metering().is_some() => "Rotation",
-        _ if s.measure.is_some() => "Measuring",
-        _ if s.sectioning().is_some() => "Cross-section",
-        _ => "Sounding",
-    };
     let done = touch("done", "Put the tool away")
         .px(16.0)
         .radius(TOUCH / 2.0)
@@ -109,13 +102,30 @@ pub fn asks(s: &State) -> Option<El> {
         .press(t.tint(0.1))
         .on_press(put_away)
         .child(text(if s.is_picking() || s.is_picking_week() { "Cancel" } else { "Done" }).font(bar_font(14.5, 620.0)).color(t.ink()));
-    let words = text(notice.unwrap_or(name)).font(bar_font(14.5, 520.0)).color(t.ink()).wrap().shrink().min_w(0.0);
+    let words = text(notice.unwrap_or(tool_name(s))).font(bar_font(14.5, 520.0)).color(t.ink()).wrap().shrink().min_w(0.0);
     let bar = row().role("status").pl(16.0).gap(12.0).min_h(TOUCH).max_w((s.window[0] - 2.0 * EDGE).min(440.0)).items_center().child(words).child(done);
     let left = if is_sideways(s) { tabs::RAIL_W + glass_now().pads[3] } else { 0.0 };
     let place = row().key("asks").absolute(left, clear_top(s) + 2.0).w(s.window[0] - left).justify_center();
     Some(place.child(solid(glass(t, bar)).radius(TOUCH / 2.0)))
 }
 
+fn tool_name(s: &State) -> &'static str {
+    if s.is_picking() {
+        "Add a place"
+    } else if s.is_picking_week() {
+        "Next 7 days"
+    } else if s.metering().is_some() {
+        "Rotation"
+    } else if s.measure.is_some() {
+        "Measuring"
+    } else if s.sectioning().is_some() {
+        "Cross-section"
+    } else {
+        "Sounding"
+    }
+}
+
+/// Is done with whichever tool has the map's taps.
 fn put_away(s: &mut State) {
     let picking = s.is_picking();
     let open = s.open;
