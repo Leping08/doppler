@@ -7,7 +7,8 @@
 //! both have is on offer, except that past where one ends, the other goes on alone and the first says so. A total counts
 //! from its run's start, so two of them are only set side by side from runs that started together.
 //!
-//! `runs.rs` puts an older run on show instead.
+//! `view/timeline.rs` works out the times there are, `view/pictures.rs` what to fetch and keep, and `view/playing.rs` moves
+//! through them. `runs.rs` puts an older run on show instead.
 
 mod pictures;
 mod playing;

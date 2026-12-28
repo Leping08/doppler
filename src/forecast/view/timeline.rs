@@ -131,7 +131,7 @@ impl Forecast {
 
     /// The time a model has before a step, which an average or a change since then is counted from. The run's start if there's none.
     pub fn lead_before(&self, side: Side, from: Source) -> Lead {
-        MODELS[self.model_in(side)].leads(from.run).into_iter().take_while(|lead| *lead < from.lead).last().unwrap_or(Lead::hours(0))
+        MODELS[self.model_in(side)].leads(from.run).into_iter().take_while(|lead| *lead < from.lead).last().unwrap_or(Lead::START)
     }
 }
 
@@ -277,18 +277,11 @@ mod tests {
         // Two of the Euro's finer hours are out, and all of its others.
         let euro = || vec![Listed { run: run(-6).finer(), leads: hours([9, 12]) }, Listed { run: run(-6), leads: hours((3..=30).step_by(3)) }];
         for flip in [false, true] {
-            let models = [("ifs", euro()), ("gfs", vec![listed(-6, 1..=30)])];
-            let f = pair(
-                Field::Precipitation,
-                if flip {
-                    {
-                        let [a, b] = models;
-                        [b, a]
-                    }
-                } else {
-                    models
-                },
-            );
+            let mut models = [("ifs", euro()), ("gfs", vec![listed(-6, 1..=30)])];
+            if flip {
+                models.reverse();
+            }
+            let f = pair(Field::Precipitation, models);
             let side = if flip { Side::Right } else { Side::Left };
             let runs: Vec<_> = f.steps(NOON).iter().map(|s| s.source(side).unwrap()).map(|from| (from.run.fine, from.lead.in_hours())).collect();
             assert_eq!(runs[..4], [(true, 9), (true, 12), (false, 15), (false, 18)]);
