@@ -6,7 +6,6 @@ use crate::forecast::feed::Listed;
 use crate::forecast::runs::{MOST, Stand, Why};
 
 pub const W: f32 = 238.0;
-const HEAD_H: f32 = 22.0;
 const BOX_H: f32 = 42.0;
 const STEP_W: f32 = 24.0;
 const GAP: f32 = 6.0;
@@ -25,18 +24,20 @@ fn is_listing(s: &State) -> bool {
 
 /// The time on show.
 fn moment(s: &State) -> Option<i64> {
-    s.forecast.step(now_ms()).map(|step| step.ms)
+    s.forecast.time_on_show(now_ms())
 }
 
 // ---- in the model's card
 
 /// How tall the part is, for the card around it.
 pub fn height(s: &State) -> f32 {
-    let chooser = HEAD_H + BOX_H + GAP;
-    match () {
-        _ if s.forecast.is_split() => HEAD_H + 17.0 + 3.0 * WORDS_H,
-        _ if is_listing(s) => chooser + list_h(s, chooser),
-        _ => chooser + PLAY_H + 2.0 * (4.0 + WORDS_H),
+    let chooser = choose::HEAD_H + BOX_H + GAP;
+    if s.forecast.is_split() {
+        choose::HEAD_H + 17.0 + 3.0 * WORDS_H
+    } else if is_listing(s) {
+        chooser + list_h(s, chooser)
+    } else {
+        chooser + PLAY_H + 2.0 * (4.0 + WORDS_H)
     }
 }
 
@@ -53,7 +54,7 @@ fn list_h(s: &State, above: f32) -> f32 {
 
 pub fn part(s: &State, now: &Zoned) -> El {
     let t = s.theme;
-    let part = col().key("run").w(W).child(row().h(HEAD_H).items_center().child(text("Run").role("heading").font(CONTROL).color(t.soft())));
+    let part = col().key("run").w(W).child(row().h(choose::HEAD_H).items_center().child(text("Run").role("heading").font(CONTROL).color(t.soft())));
     if s.forecast.is_split() {
         return part.children(beside(s, now));
     }
@@ -241,11 +242,11 @@ fn position(s: &State) -> Option<String> {
 fn list(s: &State, now: &Zoned) -> El {
     let t = s.theme;
     let mut rows =
-        col().key("run-list").role("radiogroup").label("Which run to show").w_full().h(list_h(s, HEAD_H + BOX_H + GAP)).scroll(ScrollSpec::default());
+        col().key("run-list").role("radiogroup").label("Which run to show").w_full().h(list_h(s, choose::HEAD_H + BOX_H + GAP)).scroll(ScrollSpec::default());
     let Some(at) = moment(s) else { return rows.child(text("There\u{2019}s no time to show yet").font(SMALL).color(t.soft())) };
     let stands = s.forecast.stands(at, now_ms());
     let newest = s.forecast.newest_at(at).map(|newest| newest.run.ms);
-    let on_show = s.forecast.chosen_run().or(newest);
+    let on_show = s.forecast.run_on_show(at);
     for stand in stands {
         rows = rows.child(run_row(s, &stand, Some(stand.ms) == newest, Some(stand.ms) == on_show, at, now));
     }
@@ -262,10 +263,12 @@ fn run_row(s: &State, stand: &Stand, is_newest: bool, on: bool, at: i64, now: &Z
         None if s.forecast.link_in(Side::Left) == Link::Offline => ("Can\u{2019}t connect".to_owned(), trouble(s).to_owned(), false),
         None => ("Looking".to_owned(), format!("Finding out whether it has {}", when(at, now)), false),
     };
-    let (ink, soft) = match () {
-        _ if on => (t.ink(), t.prose()),
-        _ if ready => (t.ink(), t.soft()),
-        _ => (t.soft().alpha(0.7), t.soft().alpha(0.7)),
+    let (ink, soft) = if on {
+        (t.ink(), t.prose())
+    } else if ready {
+        (t.ink(), t.soft())
+    } else {
+        (t.soft().alpha(0.7), t.soft().alpha(0.7))
     };
     row()
         .key(format!("run-{ms}"))
@@ -316,9 +319,11 @@ fn reason(why: Why, run: i64, at: i64, now: &Zoned) -> String {
 
 /// What the strip says of the runs beside the time: which of them this is, or that it's an older one.
 pub fn in_strip(s: &State, now_ms: i64) -> Option<(String, bool)> {
-    let (cut_off, waiting) = (waiting(s).filter(|(_, bad)| *bad), waiting(s));
-    // That it's an older run is only left out for worse news, which the map's header doesn't have.
-    cut_off.or_else(|| s.forecast.older_run(now_ms).map(|_| ("Older run".to_owned(), true))).or(waiting)
+    match waiting(s) {
+        // That it's an older run is only left out for worse news, which the map's header doesn't have.
+        Some((words, true)) => Some((words, true)),
+        waiting => s.forecast.older_run(now_ms).map(|_| ("Older run".to_owned(), true)).or(waiting),
+    }
 }
 
 /// Instead of how far ahead the time is, while the runs for it go by.
