@@ -21,11 +21,6 @@ fn color(strength: Strength) -> Color {
     rgb(strength.color())
 }
 
-/// The square this far each way from a point.
-pub fn around([x, y]: [f32; 2], r: f32) -> [f32; 4] {
-    [x - r, y - r, x + r, y + r]
-}
-
 /// The storm with a mark at a point on the map.
 pub fn hurricane_at(s: &State, [x, y]: [f32; 2]) -> Option<&Hurricane> {
     let away = |p: geo::Point, reach: f32| {
@@ -47,11 +42,6 @@ fn within(ring: &[geo::Point], p: geo::Point) -> bool {
     edges.filter(|(a, b)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x).count() % 2 == 1
 }
 
-/// Places something that stays with the map as it moves, rather than gliding after it.
-pub fn still(e: El, key: String, [x, y]: [f32; 2]) -> El {
-    e.key(key).absolute(x.round(), y.round()).frame_motion(Anim::INSTANT).transition(Transition::none())
-}
-
 /// A mark where a storm is going.
 struct Later<'a> {
     storm: &'a Hurricane,
@@ -68,7 +58,7 @@ pub fn marks(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let discs = now.iter().map(|(_, at)| around(*at, NOW)).chain(later.iter().map(|mark| around(mark.at, LATER)));
     taken.extend(discs.filter(|disc| overlap(*disc, [0.0, 0.0, s.size[0], s.size[1]])));
     layer = layer.children(later.iter().map(|Later { storm, point, at }| {
-        still(disc(s.theme, Strength::of(point.wind), point.tropical), format!("hurricane-{}-{}", storm.id, point.ms), at.map(|v| v - LATER - 1.5))
+        pinned_at(disc(s.theme, Strength::of(point.wind), point.tropical), format!("hurricane-{}-{}", storm.id, point.ms), at.map(|v| v - LATER - 1.5))
     }));
     // Words go beside a track rather than on it.
     let (lines, corner) = (track_lines(s), corner(s, NOTES_W));
@@ -121,14 +111,14 @@ fn now_mark(t: Theme, h: &Hurricane, at: [f32; 2]) -> El {
     let letter = h.is_tropical().then(|| text(h.strength().letter()).font(TextStyle { size: 13.0, ..LETTER }).color(Color::srgb(DARK)));
     let letter = row().absolute(0.0, 0.0).size(SIDE, SIDE).items_center().justify_center().children(letter);
     let mark = el().size(SIDE, SIDE).child(canvas(whirl(t, h)).size(SIDE, SIDE)).child(letter).label(h.title());
-    still(mark, format!("hurricane-{}", h.id), at.map(|v| v - SIDE / 2.0))
+    pinned_at(mark, format!("hurricane-{}", h.id), at.map(|v| v - SIDE / 2.0))
 }
 
 /// A storm's name beside where it is now, if there's room.
 fn name(s: &State, h: &Hurricane, at: [f32; 2], taken: &mut Vec<[f32; 4]>, trouble: &impl Fn([f32; 4]) -> usize) -> Option<El> {
     let [left, top, ..] = beside(at, NOW + 5.0, h.name.chars().count() as f32 * 7.6, taken, trouble)?;
     let name = text(h.name.clone()).font(TextStyle::new(13.5, 700.0)).color(s.theme.ink()).text_stroke(2.4, s.theme.name_halo());
-    Some(still(name, format!("hurricane-name-{}", h.id), [left, top]))
+    Some(pinned_at(name, format!("hurricane-name-{}", h.id), [left, top]))
 }
 
 /// When a storm is expected at a mark, if there's room. The one that's chosen says how strong too.
@@ -139,7 +129,7 @@ fn time(s: &State, Later { storm, point, at }: &Later, taken: &mut Vec<[f32; 4]>
     }
     let [left, top, ..] = beside(*at, LATER + 4.0, words.chars().count() as f32 * 5.9, taken, trouble)?;
     let words = text(words).font(TIME).color(s.theme.ink()).text_stroke(2.2, s.theme.name_halo());
-    Some(still(words, format!("hurricane-time-{}-{}", storm.id, point.ms), [left, top]))
+    Some(pinned_at(words, format!("hurricane-time-{}-{}", storm.id, point.ms), [left, top]))
 }
 
 /// Such as "Thu 8 AM", on the user's own clock.

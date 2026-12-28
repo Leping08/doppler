@@ -262,6 +262,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `gpu.rs` and `map.wgsl` upload that grid once. The shader finds each pixel's range and azimuth, so
   panning, zooming and smoothing never touch the data again. `gpu/views.rs` tells each drawing where the camera is and what
   to use, in small buffers that the weakest phones can read too. `gpu/shaders.rs` lists the shaders and what each pipeline is given.
+  `gpu/uploads.rs` keeps what's on the graphics card, `gpu/pen.rs` draws lines, dots and fills, `gpu/warnings.rs` the warnings that
+  stand out and the selected storm's path, and `gpu/measures.rs` the ruler and the two sides of a rotation.
 - `basemap.rs` reads the map that comes with the app, for the shader and for the widgets.
 - `tiles.rs` works out which map tiles the view needs and what stands in until they come. `tiles/fetch.rs`
   fetches them on threads of their own, `tiles/cache.rs` keeps up to 300 MB of them in
@@ -315,6 +317,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
   scan's time. Those are estimates and the label says so. Paused, they come to rest on the nearest real picture,
   and they're never carried past the newest. In the satellite's own view, `satellite/alone.rs` gives the clouds
   an hour of their own to play, so they never wait for a radar. It's fetched once you play it or step back.
+  `satellite/picture.rs` is what a picture is made of, `satellite/plan.rs` what to fetch for a view, `satellite/shown.rs` the
+  clouds on show and on their way between two pictures, `satellite/status.rs` what's said of them, and `satellite/example.rs`
+  made-up ones for scenes.
 - `satellite/drift.rs` works out how the clouds moved between two pictures, once for each two, on the feed's
   thread. It matches patches of cloud, from the whole view down to about 8 pixels apart. Halfway between two
   pictures ten minutes apart, infrared and water vapor come out about half as far off the real picture from then
@@ -331,7 +336,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `satellite/feed.rs` decides which pictures a view still needs, fetches them, and lets old ones go.
 - `satellite/goes.rs` finds the satellites' files in NOAA's public buckets and fetches only the squares in view,
   with pixels as fine as the screen can show. Under the satellite they're 2 km across, or for sunlight 1 km or
-  0.5 km as you zoom in. Over the northern states they're up to twice as tall. Red light has no 1 km pixels of
+  0.5 km as you zoom in. `satellite/goes/paint.rs` turns their numbers into coldness, sunlight and colour. Over the northern states they're up to twice as tall. Red light has no 1 km pixels of
   its own, so those take their detail from channel 3. A picture takes from 0.1 MB around one radar to 20 MB over
   the whole country, and one of the whole disk up to 40 MB in one channel and 120 MB in true color. An hour
   takes about 150 MB at most, or just under 200 for one of the whole disk in one channel: 30 to 45 MB around a
@@ -428,12 +433,16 @@ the map you left, showing the radar or the satellite, whichever was on last.
   both your settings and your places without losing a file it couldn't read.
 - `names.rs` holds county names and interstate shields.
 - `menus.rs` keeps track of which menu, card or panel is open: one at a time, and a click on the map closes most of them.
-- `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
+- `ui.rs` puts the window together. `ui/` has the parts: `ui/ground.rs` for the map, its cards and what covers it, `ui/labels.rs`
+  for the names on it, `ui/measured.rs` for the cards of a distance and a rotation, `ui/notes.rs` for the layers' notes, `ui/top_bar.rs`,
   `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom,
-  `ui/satellite.rs` for the clouds' key, their view's own bar and the slider for how solid they are, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
+  `ui/satellite.rs` for the clouds' key, their view's own bar and the slider for how solid they are, the panels and the cards. `ui/pieces.rs` has
+  the text styles, surfaces and small marks they share, and says times in words. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `ui/phone.rs` puts the screen together on a phone instead, over the same map, and nothing in it is only for Android. `ui/phone/tabs.rs`
-  has the bar and the buttons that stay, `ui/phone/sheets.rs` what slides up, `ui/phone/panels.rs` the tools with panels of their own,
+  has the bar and the buttons that stay, `ui/phone/timeline.rs` and `ui/phone/colors.rs` the timeline and the colours in it, and
+  `ui/phone/finger.rs` what's under a finger. `ui/phone/sheets.rs` is what slides up: `ui/phone/sheets/choices.rs` has what to show,
+  `switches.rs` the layers, tools and settings, and `saved.rs` the places. `ui/phone/panels.rs` has the tools with panels of their own,
   `ui/phone/warned.rs` the warnings, and `ui/phone/parts.rs` what those share. `ui/phone/scenes.rs` has the states for pictures.
   `DOPPLER_PHONE=1` draws it with `--snap` on a computer, for instance with `--scene phone-radar --size 411x918`, and
   `1.5` in place of `1` makes the words that much larger, as a phone's settings can. The app on a computer never shows it.

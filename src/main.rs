@@ -554,7 +554,7 @@ impl State {
         let turned = self.play_loop() | self.play_on();
         let resting = self.rest_clouds();
         self.notice = self.notice.filter(|(_, ends)| now < *ends);
-        let fading = self.is_radar_fading() || self.is_tiles_fading();
+        let fading = self.is_radar_fading() || self.are_tiles_fading();
         let jumped = moving || refitted || turned;
         if jumped {
             tx.instant();
@@ -681,7 +681,7 @@ impl State {
             && self.is_forecast_settled()
             && self.is_sounding_settled()
             && self.is_week_settled()
-            && self.is_tiles_settled()
+            && self.are_tiles_settled()
     }
 }
 

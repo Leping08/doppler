@@ -366,7 +366,7 @@ impl State {
     }
 
     /// Photos that came a moment ago are still fading in.
-    pub fn is_tiles_fading(&self) -> bool {
+    pub fn are_tiles_fading(&self) -> bool {
         let fading = |k: &Key| k.0 != Source::Streets && self.tiles.tile(*k).is_some_and(|(_, landed)| self.now - landed < FADE_SECONDS + 0.05);
         !rune::is_headless() && self.tiles.view.iter().any(fading)
     }
@@ -376,7 +376,7 @@ impl State {
     }
 
     /// Every tile in view is here, or can't be had.
-    pub fn is_tiles_settled(&self) -> bool {
+    pub fn are_tiles_settled(&self) -> bool {
         self.tiles.feed.is_some() && !self.tiles.view.is_empty() && Source::ALL.into_iter().all(|s| self.tiles.failing.contains(&s) || !self.tiles.lacks(s))
             || self.tiles.view.is_empty() && self.size[0] > 0.0
     }

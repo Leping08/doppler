@@ -1,6 +1,5 @@
 //! Wildfires' names on the map, the card for the one selected, and what the layer has to say for itself.
 
-use super::hurricanes::{around, still};
 use super::*;
 use crate::fires::{Fire, Outlines, Size, Trouble};
 use crate::recovery::now_ms;
@@ -54,7 +53,7 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
         let Some(place) = sides.into_iter().find(|side| !taken.iter().any(|t| overlap(*side, *t))) else { continue };
         taken.push(place);
         let name = text(fire.name.clone()).label(format!("Wildfire {}", fire.name)).font(NAMES).color(t.fire()).text_stroke(2.0, t.name_halo());
-        layer = layer.child(still(name, format!("fire-{}", fire.id), [place[0] + 2.0, y - 8.0]));
+        layer = layer.child(pinned_at(name, format!("fire-{}", fire.id), [place[0] + 2.0, y - 8.0]));
     }
     layer
 }

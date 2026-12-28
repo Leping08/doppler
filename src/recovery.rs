@@ -340,6 +340,11 @@ impl State {
         self.fires.tell(self.wanted(self.layers.fires));
     }
 
+    /// And for hurricanes.
+    pub fn tend_hurricanes(&mut self) {
+        self.hurricanes.tell(self.wanted(self.layers.hurricanes));
+    }
+
     fn wanted(&self, on: bool) -> Show {
         if on && self.machine.resting { Show::Paused } else { Show::of(on) }
     }

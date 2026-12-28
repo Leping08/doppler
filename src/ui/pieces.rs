@@ -49,6 +49,16 @@ pub fn pinned(mark: El) -> El {
     mark.frame_motion(Anim::INSTANT).transition(Transition::none())
 }
 
+/// The same, with its corner at a point on the map.
+pub fn pinned_at(mark: El, key: String, [x, y]: [f32; 2]) -> El {
+    pinned(mark.key(key).absolute(x.round(), y.round()))
+}
+
+/// The square this far each way from a point.
+pub fn around([x, y]: [f32; 2], r: f32) -> [f32; 4] {
+    [x - r, y - r, x + r, y + r]
+}
+
 pub fn dot(size: f32, color: Color) -> El {
     el().size(size, size).radius(size / 2.0).fill(color)
 }

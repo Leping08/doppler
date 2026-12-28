@@ -240,7 +240,7 @@ impl State {
     }
 
     /// Whether every cell is loaded, or known not to be coming.
-    pub fn is_cells_settled(&self) -> bool {
+    pub fn are_cells_settled(&self) -> bool {
         !self.layers.cells || self.is_satellite_view() || self.national || self.staged || self.cells.complete || self.cells.link == Some(Link::Offline)
     }
 

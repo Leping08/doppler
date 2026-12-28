@@ -425,12 +425,6 @@ impl State {
         self.select_hurricane(id.to_owned());
         self.fly(to);
     }
-
-    /// Runs the feed only while the storms are on the map and someone may be looking.
-    pub fn tend_hurricanes(&mut self) {
-        let on = self.layers.hurricanes;
-        self.hurricanes.tell(if on && self.is_resting() { Show::Paused } else { Show::of(on) });
-    }
 }
 
 /// The view of a storm and everywhere it may be going, clear of the bars above and below and the list in the corner.

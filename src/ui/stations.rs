@@ -1,6 +1,5 @@
 //! Weather stations on the map: the temperature over the dew point, and a barb for the wind.
 
-use super::hurricanes::still;
 use super::*;
 use crate::recovery::now_ms;
 use crate::stations::{Age, KNOT, Reading, Trouble, Wind};
@@ -148,7 +147,7 @@ fn draw(s: &State, plot: &Plot, layer: El) -> El {
     let strength = if plot.age == Age::Old { 0.5 } else { 1.0 };
     let [x, y] = plot.at;
     let sign = canvas(sign(t, r.wind, t.ink().alpha(strength))).size(2.0 * REACH, 2.0 * REACH);
-    let mut layer = layer.child(still(sign, format!("wind-{}", r.id), [x - REACH, y - REACH]));
+    let mut layer = layer.child(pinned_at(sign, format!("wind-{}", r.id), [x - REACH, y - REACH]));
 
     let third = third_line(r).map(|(speed, gust)| format!("{}{}", if gust { "G " } else { "" }, s.units.wind(speed)));
     let lines = [
@@ -163,7 +162,7 @@ fn draw(s: &State, plot: &Plot, layer: El) -> El {
         let wide = line.trim_end_matches('\u{b0}').chars().count() as f32 * each + if line.ends_with('\u{b0}') { 4.0 } else { 0.0 };
         let left = if right { x + ASIDE } else { x - ASIDE - wide };
         let line = text(line).font(font).color(color.alpha(strength)).text_stroke(2.0, t.name_halo());
-        layer = layer.child(still(line, format!("{key}-{}", r.id), [left, y + top + i as f32 * LINE_H - 0.5]));
+        layer = layer.child(pinned_at(line, format!("{key}-{}", r.id), [left, y + top + i as f32 * LINE_H - 0.5]));
     }
     layer
 }
