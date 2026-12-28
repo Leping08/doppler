@@ -234,6 +234,70 @@ impl Forecast {
     }
 }
 
+/// What the service has for a spot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Spot {
+    Covered(Links),
+    None(Nowhere),
+}
+
+/// Why there's no forecast somewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Nowhere {
+    /// Outside the United States and its territories.
+    Abroad,
+    /// It has forecasts for boats there, but none of this kind.
+    AtSea,
+    /// It's in the country, and yet the service has none for it.
+    Missing,
+}
+
+/// Where a spot's forecasts are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Links {
+    pub halves: String,
+    pub hours: Option<String>,
+    #[serde(with = "jiff::fmt::serde::tz::optional")]
+    pub zone: Option<TimeZone>,
+}
+
+/// The half days, on the clock of the place's own time zone if that's known.
+pub fn forecast(json: &[u8], zone: Option<TimeZone>) -> Result<Forecast> {
+    let given = serde_json::from_slice::<Answer>(json)?.properties;
+    let made = given.update_time.or(given.generated_at).ok_or("a forecast that doesn't say when it was made")?;
+    let zone = zone.or_else(|| given.periods.iter().find_map(|half| clock_of(half.start_time.as_deref()?))).ok_or("a forecast on no known clock")?;
+    Ok(Forecast { made, zone, halves: periods(given.periods)? })
+}
+
+pub fn hours(json: &[u8]) -> Result<Vec<Period>> {
+    periods(serde_json::from_slice::<Answer>(json)?.properties.periods)
+}
+
+pub fn spot(json: &[u8]) -> Result<Spot> {
+    #[derive(Deserialize)]
+    struct Answer {
+        properties: Properties,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Properties {
+        r#type: Option<String>,
+        forecast: Option<String>,
+        forecast_hourly: Option<String>,
+        time_zone: Option<String>,
+    }
+    let given = serde_json::from_slice::<Answer>(json)?.properties;
+    // Only ever the service's own, whatever an answer says.
+    let own = |link: String| Some(link).filter(|link| link.starts_with(crate::zones::SERVICE));
+    let Some(halves) = given.forecast.and_then(own) else {
+        return Ok(Spot::None(if given.r#type.as_deref() == Some("marine") { Nowhere::AtSea } else { Nowhere::Missing }));
+    };
+    let zone = given.time_zone.and_then(|name| TimeZone::get(&name).ok());
+    Ok(Spot::Covered(Links { halves, hours: given.forecast_hourly.and_then(own), zone }))
+}
+
+// ---- as it's given
+
 #[derive(Deserialize)]
 struct Answer {
     properties: Properties,
@@ -361,68 +425,6 @@ fn periods(given: Vec<Given>) -> Result<Vec<Period>> {
 /// The clock its times were written by, for a place whose time zone isn't known.
 fn clock_of(time: &str) -> Option<TimeZone> {
     Some(TimeZone::fixed(Pieces::parse(time).ok()?.to_numeric_offset()?))
-}
-
-/// The half days, on the clock of the place's own time zone if that's known.
-pub fn forecast(json: &[u8], zone: Option<TimeZone>) -> Result<Forecast> {
-    let given = serde_json::from_slice::<Answer>(json)?.properties;
-    let made = given.update_time.or(given.generated_at).ok_or("a forecast that doesn't say when it was made")?;
-    let zone = zone.or_else(|| given.periods.iter().find_map(|half| clock_of(half.start_time.as_deref()?))).ok_or("a forecast on no known clock")?;
-    Ok(Forecast { made, zone, halves: periods(given.periods)? })
-}
-
-pub fn hours(json: &[u8]) -> Result<Vec<Period>> {
-    periods(serde_json::from_slice::<Answer>(json)?.properties.periods)
-}
-
-/// What the service has for a spot.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Spot {
-    Covered(Links),
-    None(Nowhere),
-}
-
-/// Why there's no forecast somewhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Nowhere {
-    /// Outside the United States and its territories.
-    Abroad,
-    /// It has forecasts for boats there, but none of this kind.
-    AtSea,
-    /// It's in the country, and yet the service has none for it.
-    Missing,
-}
-
-/// Where a spot's forecasts are.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Links {
-    pub halves: String,
-    pub hours: Option<String>,
-    #[serde(with = "jiff::fmt::serde::tz::optional")]
-    pub zone: Option<TimeZone>,
-}
-
-pub fn spot(json: &[u8]) -> Result<Spot> {
-    #[derive(Deserialize)]
-    struct Answer {
-        properties: Properties,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Properties {
-        r#type: Option<String>,
-        forecast: Option<String>,
-        forecast_hourly: Option<String>,
-        time_zone: Option<String>,
-    }
-    let given = serde_json::from_slice::<Answer>(json)?.properties;
-    // Only ever the service's own, whatever an answer says.
-    let own = |link: String| Some(link).filter(|link| link.starts_with(crate::zones::SERVICE));
-    let Some(halves) = given.forecast.and_then(own) else {
-        return Ok(Spot::None(if given.r#type.as_deref() == Some("marine") { Nowhere::AtSea } else { Nowhere::Missing }));
-    };
-    let zone = given.time_zone.and_then(|name| TimeZone::get(&name).ok());
-    Ok(Spot::Covered(Links { halves, hours: given.forecast_hourly.and_then(own), zone }))
 }
 
 #[cfg(test)]

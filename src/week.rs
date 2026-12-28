@@ -120,9 +120,9 @@ impl State {
         (self.picker, self.editing, self.list_open) = (None, None, self.list_open && !crate::ui::on_a_phone());
         let was = self.week.on.replace(on);
         (self.open, self.week.staged) = (Some(Open::Week), None);
-        let ask = self.week_ask();
+        let want = self.week_wanted();
         // The feed tells of a spot once. What it has said of this one still holds.
-        if let (Some(on), Some(was)) = (&mut self.week.on, was.filter(|_| ask.is_some() && ask == self.week.told)) {
+        if let (Some(on), Some(was)) = (&mut self.week.on, was.filter(|_| want.is_some() && want == self.week.told)) {
             (on.halves, on.hours, on.trouble) = (was.halves, was.hours, was.trouble);
         }
         self.tend_week();
@@ -157,7 +157,7 @@ impl State {
     }
 
     /// What the feed should be fetching, if someone may be looking.
-    fn week_ask(&self) -> Option<Want> {
+    fn week_wanted(&self) -> Option<Want> {
         let looking = self.is_open(Open::Week) && !self.is_resting() && self.week.staged.is_none();
         let celsius = self.units.temperature == Temperature::Celsius;
         let at = self.week.on.as_ref().filter(|_| looking).and_then(|on| on.at);
@@ -166,11 +166,11 @@ impl State {
 
     /// Has the feed fetch the week on show and keep it up to date.
     pub fn tend_week(&mut self) {
-        let ask = self.week_ask();
-        if self.week.told != ask {
-            self.week.told.clone_from(&ask);
+        let want = self.week_wanted();
+        if self.week.told != want {
+            self.week.told.clone_from(&want);
             if let Some(feed) = &self.week.feed {
-                feed.send(Ask::Show(ask)).ok();
+                feed.send(Ask::Show(want)).ok();
             }
         }
     }
@@ -182,9 +182,9 @@ impl State {
     }
 
     fn hear_week(&mut self, update: Update) {
-        let (Update::Halves(ask, _) | Update::Hours(ask, _) | Update::Nowhere(ask, _) | Update::Current(ask) | Update::Offline(ask)) = &update;
+        let (Update::Halves(want, _) | Update::Hours(want, _) | Update::Nowhere(want, _) | Update::Current(want) | Update::Offline(want)) = &update;
         // One for a place that's no longer on show has no one to show it to.
-        let Some(on) = self.week.on.as_mut().filter(|_| self.week.told.as_ref() == Some(ask)) else { return };
+        let Some(on) = self.week.on.as_mut().filter(|_| self.week.told.as_ref() == Some(want)) else { return };
         match update {
             Update::Halves(_, halves) => {
                 // It may have been fetched long ago. Only the feed can say that it's current.
@@ -208,8 +208,8 @@ pub fn start(app: &rune::AppHandle<State>) {
     let heard = app.clone();
     let feed = feed::start(move |update| heard.update(move |s, _| s.hear_week(update)));
     app.update(move |s, _| {
-        if let Some(ask) = s.week.told.clone() {
-            feed.send(Ask::Show(Some(ask))).ok();
+        if let Some(want) = s.week.told.clone() {
+            feed.send(Ask::Show(Some(want))).ok();
         }
         s.week.feed = Some(feed);
     });
@@ -229,52 +229,52 @@ mod tests {
     fn looking_at_home() -> (State, Receiver<Ask>, Want) {
         let mut s = State::new();
         s.units = Default::default();
-        let (tx, tells) = channel();
-        s.week.feed = Some(tx);
+        let (feed, asks) = channel();
+        s.week.feed = Some(feed);
         s.open_week_of(&norman());
-        (s, tells, Want { at: "35.1800,-97.4400".into(), celsius: false })
+        (s, asks, Want { at: "35.1800,-97.4400".into(), celsius: false })
     }
 
     #[test]
     fn only_a_week_being_looked_at_is_asked_for() {
-        let (mut s, tells, ask) = looking_at_home();
+        let (mut s, asks, want) = looking_at_home();
         s.tend_week();
-        assert_eq!(tells.try_iter().collect::<Vec<_>>(), [Ask::Show(Some(ask.clone()))], "once is enough");
+        assert_eq!(asks.try_iter().collect::<Vec<_>>(), [Ask::Show(Some(want.clone()))], "once is enough");
         s.units.temperature = Temperature::Celsius;
         s.tend_week();
-        assert_eq!(tells.try_iter().collect::<Vec<_>>(), [Ask::Show(Some(Want { celsius: true, ..ask }))], "its words have the temperature in them");
+        assert_eq!(asks.try_iter().collect::<Vec<_>>(), [Ask::Show(Some(Want { celsius: true, ..want }))], "its words have the temperature in them");
         s.close_week();
-        assert_eq!(tells.try_iter().collect::<Vec<_>>(), [Ask::Show(None)]);
+        assert_eq!(asks.try_iter().collect::<Vec<_>>(), [Ask::Show(None)]);
         s.pick_week();
-        assert!(s.is_picking_week() && tells.try_iter().count() == 0, "there's nowhere to ask about yet");
+        assert!(s.is_picking_week() && asks.try_iter().count() == 0, "there's nowhere to ask about yet");
         s.open_week_at(norman().at());
-        assert!(!s.is_picking_week() && tells.try_iter().count() == 1);
+        assert!(!s.is_picking_week() && asks.try_iter().count() == 1);
     }
 
     #[test]
     fn one_that_lands_after_another_place_was_opened_is_not_taken_for_it() {
-        let (mut s, _tells, ask) = looking_at_home();
+        let (mut s, _asks, want) = looking_at_home();
         s.open_week_at(example::city());
-        s.hear_week(Update::Halves(ask, Arc::new(example::forecast())));
+        s.hear_week(Update::Halves(want, Arc::new(example::forecast())));
         assert!(s.week.on.as_ref().unwrap().halves.is_none());
     }
 
     #[test]
     fn a_failed_update_keeps_the_last_forecast_and_never_calls_it_current() {
-        let (mut s, _tells, ask) = looking_at_home();
+        let (mut s, _asks, want) = looking_at_home();
         let trouble = |s: &State| s.week.on.as_ref().unwrap().trouble;
-        s.hear_week(Update::Offline(ask.clone()));
+        s.hear_week(Update::Offline(want.clone()));
         assert!(trouble(&s) == Some(Trouble::Offline) && s.is_week_settled());
-        s.hear_week(Update::Halves(ask.clone(), Arc::new(example::forecast())));
+        s.hear_week(Update::Halves(want.clone(), Arc::new(example::forecast())));
         assert_eq!(trouble(&s), Some(Trouble::Offline), "the hours are still to come");
-        s.hear_week(Update::Hours(ask.clone(), Arc::new(example::hours())));
-        s.hear_week(Update::Current(ask.clone()));
+        s.hear_week(Update::Hours(want.clone(), Arc::new(example::hours())));
+        s.hear_week(Update::Current(want.clone()));
         assert_eq!(trouble(&s), None);
-        s.hear_week(Update::Offline(ask.clone()));
+        s.hear_week(Update::Offline(want.clone()));
         let on = s.week.on.as_ref().unwrap();
         assert!(on.trouble == Some(Trouble::Offline) && on.halves.is_some() && on.hours.is_some());
 
-        s.hear_week(Update::Nowhere(ask, Nowhere::AtSea));
+        s.hear_week(Update::Nowhere(want, Nowhere::AtSea));
         let on = s.week.on.as_ref().unwrap();
         assert!(on.trouble == Some(Trouble::Nowhere(Nowhere::AtSea)) && on.halves.is_none(), "there's none to show");
     }
@@ -292,8 +292,8 @@ mod tests {
 
     #[test]
     fn opening_the_place_on_show_again_keeps_what_has_come_for_it() {
-        let (mut s, _tells, ask) = looking_at_home();
-        s.hear_week(Update::Halves(ask, Arc::new(example::forecast())));
+        let (mut s, _asks, want) = looking_at_home();
+        s.hear_week(Update::Halves(want, Arc::new(example::forecast())));
         s.location.at = Some(norman().at());
         s.show_week_here();
         assert!(s.week.on.as_ref().is_some_and(|on| on.of == Of::Here && on.halves.is_some()), "it's the same spot by another name");
@@ -335,12 +335,12 @@ mod tests {
 
     #[test]
     fn a_window_out_of_sight_asks_for_nothing() {
-        let (mut s, tells, ask) = looking_at_home();
+        let (mut s, asks, want) = looking_at_home();
         s.keep_up(false);
         s.count_hidden(crate::recovery::now_ms() + 10 * 60_000);
-        assert_eq!(tells.try_iter().last(), Some(Ask::Show(None)));
+        assert_eq!(asks.try_iter().last(), Some(Ask::Show(None)));
         s.keep_up(true);
-        assert_eq!(tells.try_iter().last(), Some(Ask::Show(Some(ask))));
+        assert_eq!(asks.try_iter().last(), Some(Ask::Show(Some(want))));
         assert!(s.week.on.is_some());
     }
 }

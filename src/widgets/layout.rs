@@ -12,6 +12,9 @@ pub const FADED: f32 = 0.45;
 
 /// Past this so little would fit that a widget would say less, not more.
 pub const MOST_WORDS: f32 = 1.5;
+/// Words that don't fit get this much smaller, but not too small to read, before they're cut short.
+const SHRINK: f32 = 0.7;
+const SMALLEST: f32 = 11.0;
 
 /// The size of a widget and of its owner's words, and which look it's for.
 #[derive(Clone, Copy, Debug)]
@@ -25,6 +28,13 @@ pub struct Look {
 }
 
 impl Look {
+    /// A widget with nothing on it yet but its ground.
+    pub fn blank(&self) -> Picture {
+        let mut picture = Picture::default();
+        picture.fill([0.0, 0.0, self.size[0], self.size[1]], 0.0, self.theme.widget());
+        picture
+    }
+
     pub fn wide(&self) -> f32 {
         self.size[0] - 2.0 * PAD
     }
@@ -44,10 +54,6 @@ impl Look {
         size * self.words.min(1.25)
     }
 }
-
-/// Words that don't fit get this much smaller, but not too small to read, before they're cut short.
-const SHRINK: f32 = 0.7;
-const SMALLEST: f32 = 11.0;
 
 /// One line of words in a box, centred between its top and bottom.
 pub fn line(p: &mut Picture, text: impl Into<String>, [left, top, right, bottom]: Area, align: Align, size: f32, weight: u32, color: Color) {
@@ -87,7 +93,7 @@ pub fn stack<const N: usize>(rows: [Row; N], top: f32, bottom: f32) -> [Option<f
     })
 }
 
-/// A widget with only words on it: whose it is, and what there is to say.
+/// Whose widget it is, and what there is to say in place of a forecast or a radar picture.
 pub fn say(p: &mut Picture, look: &Look, name: &str, words: &str) {
     let t = look.theme;
     let (title, size) = (look.sized(16.0), look.sized(14.0));

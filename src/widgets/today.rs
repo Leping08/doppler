@@ -17,29 +17,14 @@ fn from(told: &Told) -> String {
 }
 
 fn whole(p: &mut Picture, look: &Look, told: &Told) {
-    let (t, day, [w, h]) = (look.theme, told.days[0], look.size);
-    let (left, right) = (PAD, w - PAD);
+    let (t, day) = (look.theme, told.days[0]);
+    let (left, right) = (PAD, look.size[0] - PAD);
     let name = look.sized(16.0);
     let mut top = look.margin();
     line(p, told.name, [left, top, right, top + height(name)], Align::Left, name, 700, t.ink());
     top += height(name);
 
-    let foot = look.sized(12.5);
-    let bottom = h - look.margin();
-    let made = from(told);
-    let (words, color) = if told.is_old { (["Not updated since", &told.when], t.amber()) } else { (["Weather Service", &made], t.soft()) };
-    // One that's old has to say so. Who made it can go when there isn't room, since the app says so too.
-    let one = if told.is_old { format!("Not updated since {}", told.when) } else { from(told) };
-    let is_tall = bottom - top > look.sized(150.0);
-    let foot_top = if is_tall || told.is_old && width(&one, foot) > look.wide() { bottom - 2.0 * height(foot) } else { bottom - height(foot) };
-    if bottom - foot_top > height(foot) * 1.5 {
-        for (i, words) in words.into_iter().enumerate() {
-            let y = foot_top + i as f32 * height(foot);
-            line(p, words, [left, y, right, y + height(foot)], Align::Left, foot, if told.is_old { 600 } else { 400 }, color);
-        }
-    } else {
-        line(p, one, [left, foot_top, right, bottom], Align::Left, foot, if told.is_old { 600 } else { 400 }, color);
-    }
+    let foot_top = age(p, look, told, top);
 
     // With the day over, tonight's low is what's left to come.
     let (which, main) = day.high().map_or(("Low", day.low()), |high| ("High", Some(high)));
@@ -52,7 +37,7 @@ fn whole(p: &mut Picture, look: &Look, told: &Told) {
         line(p, day.date.strftime("%a, %b %-d").to_string(), [left, y, right, y + height(label)], Align::Left, label, 400, t.soft());
     }
     if let Some(y) = big {
-        let words = main.map_or("\u{2013}".into(), |c| degrees(told.units, c));
+        let words = told.degrees(main);
         // The figure matters more than the picture of the weather, which gets smaller for it or goes.
         let icon = Some(look.large(40.0).min(look.wide() - width(&words, figure) - 9.0)).filter(|size| *size >= 24.0);
         let (beside, foot) = (left + icon.map_or(0.0, |icon| icon + 9.0), y + height(label) * 0.85);
@@ -83,6 +68,32 @@ fn whole(p: &mut Picture, look: &Look, told: &Told) {
     }
 }
 
+/// When it's from, at the bottom, on two lines if there's room below the name, or if it's old and too long for one. It says where that starts.
+fn age(p: &mut Picture, look: &Look, told: &Told, top: f32) -> f32 {
+    let (t, [w, h]) = (look.theme, look.size);
+    let (left, right, bottom) = (PAD, w - PAD, h - look.margin());
+    let size = look.sized(12.5);
+    let made = from(told);
+    // One that's old has to say so. Who made it can go when there isn't room, since the app says so too.
+    let (words, one, weight, color) = if told.is_old {
+        (["Not updated since", &told.when], format!("Not updated since {}", told.when), 600, t.amber())
+    } else {
+        (["Weather Service", &made], from(told), 400, t.soft())
+    };
+    let is_tall = bottom - top > look.sized(150.0);
+    if !is_tall && !(told.is_old && width(&one, size) > look.wide()) {
+        let starts = bottom - height(size);
+        line(p, one, [left, starts, right, bottom], Align::Left, size, weight, color);
+        return starts;
+    }
+    let starts = bottom - 2.0 * height(size);
+    for (i, words) in words.into_iter().enumerate() {
+        let y = starts + i as f32 * height(size);
+        line(p, words, [left, y, right, y + height(size)], Align::Left, size, weight, color);
+    }
+    starts
+}
+
 fn small(p: &mut Picture, look: &Look, told: &Told) {
     let (t, day, [w, h]) = (look.theme, told.days[0], look.size);
     let pad = PAD.min(w * 0.08);
@@ -94,7 +105,7 @@ fn small(p: &mut Picture, look: &Look, told: &Told) {
     p.sky(t, day.main().kind, day.main().by_day, [pad + icon / 2.0, h / 2.0], icon);
     let figures = match (day.high(), day.low()) {
         (Some(high), Some(low)) => format!("{} / {}", degrees(told.units, high), degrees(told.units, low)),
-        (high, low) => high.or(low).map_or("\u{2013}".into(), |c| degrees(told.units, c)),
+        (high, low) => told.degrees(high.or(low)),
     };
     let short = day.date.strftime("%a").to_string();
     let words = that_fits([format!("{short} {figures}, {}", share(day.chance())), format!("{short} {figures}"), figures.clone()], right - left, figure);

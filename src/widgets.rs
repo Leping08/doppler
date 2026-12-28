@@ -32,14 +32,15 @@ use crate::places::{self, Place};
 use crate::recovery::now_ms;
 use crate::theme::Theme;
 use crate::units::Units;
-use crate::week::feed::{Shelf, Want as Spot};
-use crate::week::read::{Day, Forecast, Nowhere, Period, Spot as Found};
+use crate::week::feed::{Shelf, Want};
+use crate::week::read::{Day, Forecast, Nowhere, Period, Spot};
 use crate::week::{OLD_HOURS, Of, On};
 use crate::{State, files, prefs, ui, zones};
 use layout::{Look, MOST_WORDS, say};
 use picture::Picture;
 
-const HOUR_MS: i64 = 3_600_000;
+const MINUTE_MS: i64 = 60_000;
+const HOUR_MS: i64 = 60 * MINUTE_MS;
 /// Android lets a forecast be looked for about once an hour. After this long without one getting through, it's shown as old.
 const LATE_MS: i64 = 3 * HOUR_MS;
 /// And after this long it isn't shown.
@@ -58,7 +59,7 @@ pub enum Kind {
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
-enum Want {
+enum Ask {
     /// The saved places, to pick one from.
     Places,
     /// Fetch what these widgets show.
@@ -103,9 +104,9 @@ impl Drawn {
 /// Answers `Widgets.kt`, which waits for it on a thread of its own.
 pub fn answer(ask: &[u8]) -> Vec<u8> {
     match serde_json::from_slice(ask) {
-        Ok(Want::Places) => serde_json::to_vec(&saved_places()).expect("places are plain data"),
-        Ok(Want::Renew { widgets }) => vec![renew(&widgets).into()],
-        Ok(Want::Draw { widget, size, words, dark, density, is_blank }) => {
+        Ok(Ask::Places) => serde_json::to_vec(&saved_places()).expect("places are plain data"),
+        Ok(Ask::Renew { widgets }) => vec![renew(&widgets).into()],
+        Ok(Ask::Draw { widget, size, words, dark, density, is_blank }) => {
             let theme = if dark { Theme::Dark } else { Theme::Light };
             let look = Look { size: size.map(|side| side.clamp(40.0, 2000.0)), words: words.clamp(0.8, MOST_WORDS), theme, density };
             draw(&widget, &look, is_blank).bytes()
@@ -124,8 +125,10 @@ fn saved_places() -> Vec<Place> {
 fn renew(widgets: &[Widget]) -> bool {
     let of = |is_radar: bool| widgets.iter().filter(|w| (w.kind == Kind::Radar) == is_radar).map(|w| w.place.clone()).collect::<Vec<_>>();
     let (radars, forecasts) = (of(true), of(false));
-    (radars.is_empty() || radar::renew(&radars))
-        & (forecasts.is_empty() || kept_file().is_some_and(|file| renew_forecasts(&forecasts, &file, &Client::unnamed())))
+    // One going wrong doesn't keep the other from being fetched.
+    let radars_went_well = radars.is_empty() || radar::renew(&radars);
+    let forecasts_went_well = forecasts.is_empty() || kept_file().is_some_and(|file| renew_forecasts(&forecasts, &file, &Client::unnamed()));
+    radars_went_well && forecasts_went_well
 }
 
 fn draw(widget: &Widget, look: &Look, is_blank: bool) -> Drawn {
@@ -134,9 +137,16 @@ fn draw(widget: &Widget, look: &Look, is_blank: bool) -> Drawn {
     if widget.kind == Kind::Radar {
         return radar::draw(look, &place, is_blank, now_ms());
     }
-    let kept = kept_file().map(|file| kept(&file)).unwrap_or_default();
+    let (kept, want) = (kept_file().map(|file| kept(&file)).unwrap_or_default(), want(&place));
     let units = prefs::Kept::load().saved.units;
-    draw_forecast(widget.kind, look, &place, kept.iter().find(|one| one.shelf.ask == spot(&place)), units, now_ms())
+    draw_forecast(widget.kind, look, &place, kept.iter().find(|one| one.shelf.want == want), units, now_ms())
+}
+
+/// A widget with only words on it: whose it is, and what there is to say.
+fn only_words(look: &Look, place: &Place, words: &str) -> Drawn {
+    let mut picture = look.blank();
+    say(&mut picture, look, &place.name, words);
+    Drawn { picture, spoken: format!("{}. {}", place.name, words.replace("\n\n", " ")), again_ms: None }
 }
 
 fn is_at(place: &Place, at: Point) -> bool {
@@ -153,6 +163,18 @@ pub struct Kept {
     pub checked_ms: Option<i64>,
 }
 
+impl Kept {
+    /// Fetches what's missing or too old, and says whether that went well.
+    fn renew(&mut self, client: &Client) -> bool {
+        if let Err(error) = self.shelf.renew(client) {
+            eprintln!("widget: {error}");
+            return false;
+        }
+        self.checked_ms = Some(now_ms());
+        true
+    }
+}
+
 static RENEWING: Mutex<()> = Mutex::new(());
 
 fn kept_file() -> Option<PathBuf> {
@@ -165,8 +187,8 @@ fn kept(file: &Path) -> Vec<Kept> {
 }
 
 /// Temperatures are in the user's units only once they're drawn, so one forecast does for both.
-fn spot(place: &Place) -> Spot {
-    Spot { at: zones::coordinates(place.at()), celsius: false }
+fn want(place: &Place) -> Want {
+    Want { at: zones::coordinates(place.at()), celsius: false }
 }
 
 /// Fetches whatever of these places' forecasts is missing or too old, and forgets other places'. It says whether all went well.
@@ -174,21 +196,15 @@ fn renew_forecasts(places: &[Place], file: &Path, client: &Client) -> bool {
     let _turn = RENEWING.lock().unwrap_or_else(PoisonError::into_inner);
     let (mut had, mut now, mut went_well) = (kept(file), Vec::<Kept>::new(), true);
     for place in places {
-        let spot = spot(place);
-        if now.iter().any(|one| one.shelf.ask == spot) {
+        let want = want(place);
+        if now.iter().any(|one| one.shelf.want == want) {
             continue;
         }
-        let mut one = match had.iter().position(|one| one.shelf.ask == spot) {
+        let mut one = match had.iter().position(|one| one.shelf.want == want) {
             Some(at) => had.swap_remove(at),
-            None => Kept { shelf: Shelf::new(spot), checked_ms: None },
+            None => Kept { shelf: Shelf::new(want), checked_ms: None },
         };
-        match one.shelf.renew(client) {
-            Ok(()) => one.checked_ms = Some(now_ms()),
-            Err(error) => {
-                eprintln!("widget: {error}");
-                went_well = false;
-            }
-        }
+        went_well &= one.renew(client);
         now.push(one);
     }
     let json = serde_json::to_string(&now).expect("forecasts are plain data");
@@ -207,27 +223,41 @@ struct Told<'a> {
     /// When the Weather Service made it, and when it was last looked for with success.
     made: String,
     when: String,
+    /// When it's older, a day or a night is over, or an hour is.
+    again_ms: Option<i64>,
+}
+
+impl Told<'_> {
+    /// A temperature in the user's units, or a dash where there's none.
+    fn degrees(&self, celsius: Option<f64>) -> String {
+        celsius.map_or_else(|| "\u{2013}".into(), |celsius| degrees(self.units, celsius))
+    }
 }
 
 fn draw_forecast(kind: Kind, look: &Look, place: &Place, kept: Option<&Kept>, units: Units, now_ms: i64) -> Drawn {
-    let now = Timestamp::from_millisecond(now_ms).unwrap_or_default();
-    let mut picture = Picture::default();
-    picture.fill([0.0, 0.0, look.size[0], look.size[1]], 0.0, look.theme.widget());
-    let mut only_words = |words: &str| {
-        let mut picture = std::mem::take(&mut picture);
-        say(&mut picture, look, &place.name, words);
-        Drawn { picture, spoken: format!("{}. {}", place.name, words.replace("\n\n", " ")), again_ms: None }
+    let told = match told(kind, place, kept, units, now_ms) {
+        Ok(told) => told,
+        Err(words) => return only_words(look, place, words),
     };
-    if let Some(Found::None(why)) = kept.and_then(|one| one.shelf.spot.as_ref()).map(|spot| &spot.is) {
-        return only_words(match why {
-            Nowhere::Abroad => "The National Weather Service has forecasts only for the United States and its territories.",
-            Nowhere::AtSea => "There\u{2019}s no forecast like this out at sea.",
-            Nowhere::Missing => "The National Weather Service has no forecast for this place.",
-        });
+    let mut picture = look.blank();
+    match kind {
+        Kind::Days => days::draw(&mut picture, look, &told),
+        Kind::Chart => chart::draw(&mut picture, look, &told),
+        Kind::Today | Kind::Radar => today::draw(&mut picture, look, &told),
     }
+    Drawn { picture, spoken: spoken(kind, &told), again_ms: told.again_ms }
+}
+
+/// What there is to draw, or what to say when there's nothing.
+fn told<'a>(kind: Kind, place: &'a Place, kept: Option<&'a Kept>, units: Units, now_ms: i64) -> Result<Told<'a>, &'static str> {
     const WAITING: &str = "Waiting for the forecast.\n\nTap to open Doppler.";
-    let Some((one, checked_ms)) = kept.and_then(|one| Some((one, one.checked_ms?))) else { return only_words(WAITING) };
-    let Some(forecast) = one.shelf.halves.as_ref().map(|halves| &*halves.is) else { return only_words(WAITING) };
+    let now = Timestamp::from_millisecond(now_ms).unwrap_or_default();
+    let shelf = &kept.ok_or(WAITING)?.shelf;
+    if let Some(Spot::None(why)) = shelf.spot.as_ref().map(|spot| &spot.is) {
+        return Err(why_none(*why));
+    }
+    let checked_ms = kept.and_then(|one| one.checked_ms).ok_or(WAITING)?;
+    let forecast = &*shelf.halves.as_ref().ok_or(WAITING)?.is;
 
     // A service that goes on giving an old forecast leaves it just as old.
     let made_ms = forecast.made.as_millisecond();
@@ -235,24 +265,25 @@ fn draw_forecast(kind: Kind, look: &Look, place: &Place, kept: Option<&Kept>, un
     let days = forecast.days(now);
     // A clock that has been set back would keep it for too long.
     if now_ms >= gone_ms || now_ms < checked_ms - HOUR_MS || days.is_empty() {
-        return only_words("The last forecast is too old to show.\n\nTap to open Doppler and get a new one.");
+        return Err("The last forecast is too old to show.\n\nTap to open Doppler and get a new one.");
     }
-    let hours = one.shelf.hours.as_ref().map_or(&[][..], |hours| &hours.is);
+    let hours = shelf.hours.as_ref().map_or(&[][..], |hours| &hours.is);
     let hours = &hours[hours.partition_point(|hour| hour.ends <= now)..];
     if kind == Kind::Chart && hours.len() < 6 {
-        return only_words("There are no temperatures by the hour for this place now.\n\nTap to see its forecast in Doppler.");
+        return Err("There are no temperatures by the hour for this place now.\n\nTap to see its forecast in Doppler.");
     }
+    let next = if kind == Kind::Chart { hours[0].ends } else { days[0].main().ends };
+    let again_ms = [checked_ms + LATE_MS, gone_ms, next.as_millisecond()].into_iter().filter(|ms| *ms > now_ms).min();
     let is_old = now_ms - checked_ms >= LATE_MS;
-    let told = Told { name: &place.name, forecast, days, hours, units, is_old, made: clock(made_ms), when: clock(checked_ms) };
-    match kind {
-        Kind::Days => days::draw(&mut picture, look, &told),
-        Kind::Chart => chart::draw(&mut picture, look, &told),
-        _ => today::draw(&mut picture, look, &told),
+    Ok(Told { name: &place.name, forecast, days, hours, units, is_old, made: clock(made_ms), when: clock(checked_ms), again_ms })
+}
+
+fn why_none(why: Nowhere) -> &'static str {
+    match why {
+        Nowhere::Abroad => "The National Weather Service has forecasts only for the United States and its territories.",
+        Nowhere::AtSea => "There\u{2019}s no forecast like this out at sea.",
+        Nowhere::Missing => "The National Weather Service has no forecast for this place.",
     }
-    // Then it's older, a day or a night is over, or an hour is.
-    let next = if kind == Kind::Chart { hours[0].ends } else { told.days[0].main().ends };
-    let again = [checked_ms + LATE_MS, gone_ms, next.as_millisecond()].into_iter().filter(|ms| *ms > now_ms).min();
-    Drawn { spoken: spoken(kind, &told), picture, again_ms: again }
 }
 
 /// What a screen reader says of it.
@@ -373,7 +404,7 @@ mod tests {
         drawn.picture.marks.iter().filter_map(|mark| if let Mark::Words(words) = mark { Some(words) } else { None }).collect()
     }
 
-    fn text(drawn: &Drawn) -> String {
+    pub(super) fn text(drawn: &Drawn) -> String {
         all_words(drawn).iter().map(|words| words.text.as_str()).collect::<Vec<_>>().join(" | ")
     }
 
