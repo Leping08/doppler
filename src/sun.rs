@@ -16,7 +16,7 @@ use crate::zones;
 /// How high the sun's centre is as it rises or sets, in degrees.
 pub const HORIZON: f64 = -0.833;
 /// How high it is as civil twilight begins or ends: about when it's too dark to read outside.
-const TWILIGHT: f64 = -6.0;
+pub const TWILIGHT: f64 = -6.0;
 const HALF_DAY_MS: i64 = 12 * 3600 * 1000;
 
 /// How high the sun's centre is above a level horizon, in degrees, without the air's bending.
@@ -186,12 +186,21 @@ impl Clock {
 /// What the layer knows besides whether it's on.
 #[derive(Default)]
 pub struct Layer {
-    /// A time zone for each place asked about, or none where the Weather Service doesn't say.
-    zones: Vec<(String, Point, Option<TimeZone>)>,
+    /// For each place asked about.
+    zones: Vec<Zone>,
     /// The camera a second ago.
     camera: Option<Camera>,
     /// The time a scene is set at.
     pub staged_ms: Option<i64>,
+}
+
+/// What the Weather Service said of the time zone at a place.
+struct Zone {
+    /// The place, as it was asked about.
+    key: String,
+    at: Point,
+    /// None where it doesn't say.
+    zone: Option<TimeZone>,
 }
 
 impl State {
@@ -231,13 +240,13 @@ impl State {
         const AROUND_M: f64 = 300_000.0;
         let mac = TimeZone::system();
         let key = zones::coordinates(spot.at);
-        if let Some(zone) = self.sun.zones.iter().find(|z| !spot.middle && z.0 == key).and_then(|z| z.2.clone()) {
+        if let Some(zone) = self.sun.zones.iter().find(|z| !spot.middle && z.key == key).and_then(|z| z.zone.clone()) {
             return Clock { zone, mac, named: false, borrowed: false };
         }
         // Near enough to be useful, but it may be over the line, so times name it.
         let away = |p: Point| geo::distance_bearing(p, spot.at).0;
-        let near = self.sun.zones.iter().filter(|z| z.2.is_some() && away(z.1) < AROUND_M).min_by(|a, b| away(a.1).total_cmp(&away(b.1)));
-        let zone = near.and_then(|z| z.2.clone());
+        let near = self.sun.zones.iter().filter(|z| z.zone.is_some() && away(z.at) < AROUND_M).min_by(|a, b| away(a.at).total_cmp(&away(b.at)));
+        let zone = near.and_then(|z| z.zone.clone());
         Clock { borrowed: zone.is_none(), zone: zone.unwrap_or_else(|| mac.clone()), mac, named: true }
     }
 
@@ -262,8 +271,8 @@ impl State {
         // The line and the night don't need it.
         let Some(spot) = self.sun_spot().filter(|_| self.layers.sun_card || self.layers.sun_ring) else { return };
         let key = if spot.middle { rough(spot.at) } else { zones::coordinates(spot.at) };
-        let known = |z: &(String, Point, _)| z.0 == key || spot.middle && geo::distance_bearing(z.1, spot.at).0 < NEAR_M;
-        if self.sun.zones.iter().any(known) {
+        let is_known = |z: &Zone| z.key == key || spot.middle && geo::distance_bearing(z.at, spot.at).0 < NEAR_M;
+        if self.sun.zones.iter().any(is_known) {
             return;
         }
         if let Some(finder) = &mut self.zone_finder {
@@ -274,8 +283,9 @@ impl State {
     /// Takes the time zone found for some coordinates; `None` where the service has no answer to give.
     pub fn hear_time_zone(&mut self, at: &str, name: Option<&str>) {
         let Some((lat, lon)) = at.split_once(',').and_then(|(lat, lon)| Some((lat.parse().ok()?, lon.parse().ok()?))) else { return };
-        self.sun.zones.retain(|z| z.0 != at);
-        self.sun.zones.push((at.to_owned(), Point::from_lat_lon(lat, lon), name.and_then(|name| TimeZone::get(name).ok())));
+        self.sun.zones.retain(|z| z.key != at);
+        let zone = name.and_then(|name| TimeZone::get(name).ok());
+        self.sun.zones.push(Zone { key: at.to_owned(), at: Point::from_lat_lon(lat, lon), zone });
     }
 }
 
