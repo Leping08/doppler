@@ -34,11 +34,12 @@ fn dock_middle(s: &State) -> Vec<El> {
     if s.is_split() {
         return vec![compare::focus_button(s), products(s), spacer(), compare::readout(s)];
     }
-    let value = match s.national {
-        true => national_probe(s).and_then(|p| p.0),
-        false => probe(s, s.product).and_then(|p| p.value),
-    };
-    vec![products(s), spacer(), legend(s, s.shown_product(), value), spacer(), readout(s)]
+    vec![products(s), spacer(), legend(s, s.shown_product(), shown_value(s)), spacer(), readout(s)]
+}
+
+/// What the echoes on show amount to under the pointer.
+pub fn shown_value(s: &State) -> Option<f32> {
+    if s.national { national_probe(s)?.0 } else { probe(s, s.product)?.value }
 }
 
 /// A control that's on or off, and says which.
@@ -62,27 +63,26 @@ pub fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static s
 
 /// What plays the past hour, the hour itself, the time on show, and one radar's tilt.
 fn timeline(s: &State) -> El {
-    let t = s.theme;
-    // A narrow window has the scan's age here.
-    let time_w = if is_narrow(s) { 164.0 } else { 144.0 };
     const TILT_W: f32 = 92.0;
     const UNFOLD_W: f32 = 88.0;
     const GAP: f32 = 10.0;
+    // A narrow window has the scan's age here.
+    let time_w = if is_narrow(s) { 164.0 } else { 144.0 };
     let folds = s.can(Command::Dealias) && Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
     let extras = [(folds, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
     let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - time_w - 2.0 * GAP - extras;
     let mut bar =
         row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(scrubber(s, track)).child(shown_time(s).w(time_w));
     if folds {
-        bar = bar.child(switch(t, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
+        bar = bar.child(switch(s.theme, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
     }
     if s.national { bar } else { bar.child(tilt_stepper(s).w(TILT_W)) }
 }
 
 /// The past hour, with a mark for each frame. It fills in from the right as they load.
 pub fn scrubber(s: &State, width: f32) -> El {
-    let t = s.theme;
     const INSET: f32 = 7.0;
+    let t = s.theme;
     let span = width - 2.0 * INSET;
     let place = |along: f32| INSET + along.clamp(0.0, 1.0) * span;
     let times = s.times();
@@ -192,44 +192,47 @@ fn tilt_stepper(s: &State) -> El {
         .child(arrow("tilt-up", "Higher tilt", up, vec![[1.5, 6.5], [5.0, 3.0], [8.5, 6.5]], 1))
 }
 
+/// What the radar measures, to choose one from.
 fn products(s: &State) -> El {
-    let t = s.theme;
-    let mut group = segments(t, "products", if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() });
+    let mut group = segments(s.theme, "products", if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() });
     for product in Product::ALL {
-        let on = s.is_on(Command::Show(product)) == Some(true);
-        let measured = s.can(Command::Show(product));
-        group = group.child(
-            row()
-                .key(product.name())
-                .role("radio")
-                .label(product.name())
-                .help(if measured { product.name().to_owned() } else { format!("{} isn\u{2019}t measured by airport radars", product.name()) })
-                .checked(on)
-                .disabled(!measured)
-                .h(23.0)
-                .px(8.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on || !measured { 0.0 } else { 0.04 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| s.choose(product))
-                .child(text(product.short_name()).font(CONTROL).color(if on {
-                    t.ink()
-                } else if measured {
-                    t.soft()
-                } else {
-                    t.soft().alpha(0.35)
-                })),
-        );
+        group = group.child(product_button(s, product));
     }
     group
 }
 
+fn product_button(s: &State, product: Product) -> El {
+    let (t, name) = (s.theme, product.name());
+    let (on, measured) = (s.is_on(Command::Show(product)) == Some(true), s.can(Command::Show(product)));
+    let ink = if on {
+        t.ink()
+    } else if measured {
+        t.soft()
+    } else {
+        t.soft().alpha(0.35)
+    };
+    row()
+        .key(name)
+        .role("radio")
+        .label(name)
+        .help(if measured { name.to_owned() } else { format!("{name} isn\u{2019}t measured by airport radars") })
+        .checked(on)
+        .disabled(!measured)
+        .h(23.0)
+        .px(8.0)
+        .items_center()
+        .radius(6.0)
+        .fill(if on { t.chosen() } else { t.tint(0.0) })
+        .hover(t.tint(if on || !measured { 0.0 } else { 0.04 }))
+        .focusable(true)
+        .on_press(move |s: &mut State| s.choose(product))
+        .child(text(product.short_name()).font(CONTROL).color(ink))
+}
+
 /// A product's scale, with a mark at the value under the pointer.
 pub fn legend(s: &State, product: Product, value: Option<f32>) -> El {
-    let t = s.theme;
     const STEPS: usize = 84;
+    let t = s.theme;
     let (lo, hi) = product.range();
     let place = |value: f32| ((value - lo) / (hi - lo)).clamp(0.0, 1.0) * LEGEND_W;
     let mut bar = row().key("bar").absolute(0.0, 9.0).w(LEGEND_W).h(8.0).clip_rounded(4.0);
@@ -288,27 +291,44 @@ pub fn nearest_city(at: geo::Point) -> &'static geo::Place {
     PLACES.iter().take_while(|p| p.population >= CITY).min_by(|a, b| away(a).total_cmp(&away(b))).expect("some are embedded")
 }
 
+/// The value under the pointer and where that is, or what to know about the product.
 fn readout(s: &State) -> El {
-    let unsure = s.product == Product::StormRelative && is_motion_unknown(s);
     let t = s.theme;
-    let echo = |v: Option<f32>| v.map_or_else(|| "No echo".to_owned(), |v| s.shown_product().format(v, s.units));
-    let (value, detail) = match (probe(s, s.product), s.sweep()) {
-        _ if s.national => match (national_probe(s), s.mosaic()) {
-            (Some((value, city)), _) => (echo(value), format!("Near {city}")),
-            (None, Some(_)) => ("dBZ".to_owned(), "All radars".to_owned()),
-            (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
-        },
-        (Some(p), _) if unsure => (echo(p.value), about(s, s.product)),
-        (Some(p), _) => (echo(p.value), whereabouts(s, &p)),
-        (None, Some(_)) => (s.product.unit(s.units).to_owned(), about(s, s.product)),
-        (None, None) => ("\u{2013}".to_owned(), "Waiting for radar".to_owned()),
-    };
+    let unsure = s.product == Product::StormRelative && is_motion_unknown(s);
+    let (value, detail) = if s.national { national_words(s) } else { probe_words(s, unsure) };
     col()
         .key("readout")
         .w(128.0)
         .gap(1.0)
         .child(text(value).font(VALUE).color(t.ink()))
         .child(text(detail).font(SMALL).color(if unsure { t.amber() } else { t.soft() }).w_full().truncate())
+}
+
+fn national_words(s: &State) -> (String, String) {
+    match (national_probe(s), s.mosaic()) {
+        (Some((value, city)), _) => (echo_words(s, value), format!("Near {city}")),
+        (None, Some(_)) => ("dBZ".to_owned(), "All radars".to_owned()),
+        (None, None) => waiting(),
+    }
+}
+
+/// `unsure` says the motion to take off isn't known, which matters more than where the pointer is.
+fn probe_words(s: &State, unsure: bool) -> (String, String) {
+    match (probe(s, s.product), s.sweep()) {
+        (Some(probe), _) if unsure => (echo_words(s, probe.value), about(s, s.product)),
+        (Some(probe), _) => (echo_words(s, probe.value), whereabouts(s, &probe)),
+        (None, Some(_)) => (s.product.unit(s.units).to_owned(), about(s, s.product)),
+        (None, None) => waiting(),
+    }
+}
+
+fn waiting() -> (String, String) {
+    ("\u{2013}".to_owned(), "Waiting for radar".to_owned())
+}
+
+/// A value of the product on show, or that nothing came back.
+pub fn echo_words(s: &State, value: Option<f32>) -> String {
+    value.map_or_else(|| "No echo".to_owned(), |value| s.shown_product().format(value, s.units))
 }
 
 /// A product on show takes off the storm's motion, and there's none to take: it's plain velocity.

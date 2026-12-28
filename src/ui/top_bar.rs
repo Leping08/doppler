@@ -2,11 +2,12 @@
 
 use super::*;
 
+const GAP: f32 = 8.0;
+
 /// The room the views' names take.
 fn showing_w(s: &State) -> f32 {
     if is_narrow(s) { 264.0 } else { 288.0 }
 }
-const GAP: f32 = 8.0;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Windows' own buttons are drawn over the map, and have to stand out from it as the controls do.
@@ -80,18 +81,25 @@ fn showing(s: &State) -> El {
     glass(t, words).radius(17.0)
 }
 
-fn site_button(s: &State) -> El {
-    let t = s.theme;
-    // A narrow window has the scan's age by the timeline instead, and only room here for short words when there's trouble.
-    let narrow = is_narrow(s);
-    let last = s.newest_ms().filter(|_| !narrow).map(|ms| format!(" \u{b7} last scan {}", clock(ms))).unwrap_or_default();
-    let (color, status) = match (s.shown_link(), s.age()) {
+/// How the radar is doing. Trouble comes with `last`, when the last scan was.
+fn site_status(s: &State, last: &str) -> (Color, String) {
+    let (t, narrow) = (s.theme, is_narrow(s));
+    match (s.shown_link(), s.age()) {
         (Link::Connecting, None) => (Color::srgb(0x7c8698), "Connecting".to_owned()),
         (Link::Connecting, _) => (t.amber(), format!("{}{last}", if narrow { "Retrying" } else { "Reconnecting" })),
         (Link::Offline, _) => (t.amber(), format!("{}{last}", if s.is_online() { "No signal" } else { "Offline" })),
         (Link::Live, Some(age)) if s.is_live() => (t.live(), ago(age)),
         (Link::Live, age) => (t.amber(), age.map_or_else(|| if narrow { "No echoes" } else { "No echoes yet" }.to_owned(), ago)),
-    };
+    }
+}
+
+/// The radar's name and how it's doing. A press opens the search for another.
+fn site_button(s: &State) -> El {
+    let t = s.theme;
+    // A narrow window has the scan's age by the timeline instead, and only room here for short words when there's trouble.
+    let narrow = is_narrow(s);
+    let last = s.newest_ms().filter(|_| !narrow).map(|ms| format!(" \u{b7} last scan {}", clock(ms))).unwrap_or_default();
+    let (color, status) = site_status(s, &last);
     let (name, detail) = if s.national { ("United States", "All radars") } else { (s.site.name, s.site.id) };
     let mut button = row()
         .key("site")

@@ -23,22 +23,21 @@ pub fn maps(s: &State) -> El {
     let [w, _] = s.map_size();
     let half = |side: Side| {
         // The left half is the whole map's element, so splitting it doesn't start another.
-        ground(s, side)
+        let half = ground(s, side)
             .key(side.pick("ground", "ground-right"))
             .role("group")
             .label(name(s, side))
             .absolute(side.pick(0.0, w), 0.0)
             .w(w)
             .clip_rounded(0.0)
-            .frame_motion(Anim::INSTANT)
-            .transition(Transition::none())
             .children(s.forecast.on.then(|| forecast::shade(s, side)))
             .child(crosshair(s, side))
-            .child(if s.forecast.on { forecast::header(s, side) } else { header(s, side) })
+            .child(if s.forecast.on { forecast::header(s, side) } else { header(s, side) });
+        pinned(half)
     };
     let line = el().w_full().h_full().fill(s.theme.tint(0.3));
     let divider = el().key("divider").absolute(w - 1.0, 0.0).w(2.0).h_full().fill(s.theme.surface()).inert().child(line);
-    layer.children(Side::BOTH.map(half)).child(divider.frame_motion(Anim::INSTANT).transition(Transition::none()))
+    layer.children(Side::BOTH.map(half)).child(pinned(divider))
 }
 
 /// What a half is called aloud.
@@ -104,7 +103,7 @@ fn crosshair(s: &State, side: Side) -> El {
     let arms = format!("M{REACH} 1V{near}M{REACH} {far}V{end}M1 {REACH}H{near}M{far} {REACH}H{end}", end = 2.0 * REACH - 1.0);
     let cross = Shape::new().stroke_svg(&arms, 3.6, LineCap::Round, t.surface().alpha(0.8)).stroke_svg(&arms, 1.6, LineCap::Round, t.ink());
     let cross = canvas(cross).size(2.0 * REACH, 2.0 * REACH);
-    layer.absolute(x - REACH, y - REACH).frame_motion(Anim::INSTANT).transition(Transition::none()).child(cross)
+    pinned(layer.absolute(x - REACH, y - REACH)).child(cross)
 }
 
 /// Which half the products beside it belong to. A press goes to the other.

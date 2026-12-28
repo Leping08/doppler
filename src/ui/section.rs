@@ -8,7 +8,7 @@ const MOST_W: f32 = 640.0;
 /// Its width where a wider one would hide the middle of the line.
 const NARROW_W: f32 = 440.0;
 const PAD: f32 = 12.0;
-/// The same before it grows.
+/// Room for the heights left of the picture, before it grows.
 const HEIGHTS_W: f32 = 58.0;
 const TITLE_H: f32 = 22.0;
 const DISTANCES_H: f32 = 22.0;
@@ -75,7 +75,7 @@ pub fn clip([a, b]: [[f32; 2]; 2], rect: [f32; 4]) -> Option<[[f32; 2]; 2]> {
 /// The slice's line across the map, with its ends lettered and the spot being pointed at marked.
 pub fn line(s: &State) -> El {
     let t = s.theme;
-    let mut layer = el().key("section-line").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("section-line");
     let Some(section) = s.sectioning() else { return layer };
     let place = |[x, y]: [f32; 2], size: f32, mark: El| mark.absolute(x - size / 2.0, y - size / 2.0).frame_motion(Anim::INSTANT);
     let points = points(s);
@@ -138,6 +138,15 @@ fn settle(clear: [f32; 4], h: f32, line: &[[f32; 2]], now: usize) -> (usize, [f3
     (best, places[best])
 }
 
+/// What the bars, the panels at the sides and the layers' notes leave clear.
+fn left_clear(s: &State) -> [f32; 4] {
+    let left = sun::right(s).map_or(MARGIN, |card| card + MARGIN);
+    let right = if beside_panels(s) - left > 420.0 { beside_panels(s) } else { beside_list(s) };
+    // Layers' notes keep their corner unless there's room beside them.
+    let lifted = if right - left < MOST_W + 2.0 * NOTES_W { notes_h(s) } else { 0.0 };
+    [left, clear_top(s), right, s.window[1] - dock_h(s) - 2.0 * MARGIN - lifted]
+}
+
 /// The slice, once the line has both its ends.
 pub fn panel(s: &State) -> Option<El> {
     let t = s.theme;
@@ -147,12 +156,7 @@ pub fn panel(s: &State) -> Option<El> {
     if section.line.grip.is_some() && geo::distance_bearing(from, to).0 < SHORTEST_M {
         return None;
     }
-    // What the bars and the panels at the sides leave clear.
-    let left = sun::right(s).map_or(MARGIN, |card| card + MARGIN);
-    let right = if beside_panels(s) - left > 420.0 { beside_panels(s) } else { beside_list(s) };
-    // Layers' notes keep their corner unless there's room beside them.
-    let lifted = if right - left < MOST_W + 2.0 * NOTES_W { notes_h(s) } else { 0.0 };
-    let clear = [left, clear_top(s), right, s.window[1] - dock_h(s) - 2.0 * MARGIN - lifted];
+    let clear = left_clear(s);
     let tall = (s.window[1] * 0.25).clamp(124.0, 220.0).floor();
     // Placed with room for the usual notes, so that one coming or going doesn't move it.
     let around = 2.0 * PAD + TITLE_H + 6.0 + DISTANCES_H + 4.0;
@@ -182,8 +186,20 @@ fn title(s: &State, slice: &Slice, w: f32) -> El {
         Some(at) => (pointed(s, slice, at), CLOCK, t.ink()),
         None => (format!("A to B is {} {toward}", s.units.distance(slice.length_m)), SMALL, t.soft()),
     };
+    row()
+        .w_full()
+        .h(TITLE_H)
+        .gap(10.0)
+        .items_center()
+        .child(text(if w > NARROW_W { s.product.name() } else { s.product.short_name() }).font(sized(TITLE)).color(t.ink()))
+        .child(spacer())
+        .child(text(detail).role("status").font(font).color(color))
+        .child(close_button(t))
+}
+
+fn close_button(t: Theme) -> El {
     let cross = Shape::new().stroke(vec![[1.5, 1.5], [8.5, 8.5]], 1.4, t.soft()).stroke(vec![[8.5, 1.5], [1.5, 8.5]], 1.4, t.soft());
-    let close = row()
+    row()
         .key("section-close")
         .role("button")
         .label("Close the cross-section")
@@ -194,16 +210,7 @@ fn title(s: &State, slice: &Slice, w: f32) -> El {
         .hover(t.tint(0.07))
         .focusable(true)
         .on_press(|s: &mut State| s.section = None)
-        .child(canvas(cross).size(10.0, 10.0));
-    row()
-        .w_full()
-        .h(TITLE_H)
-        .gap(10.0)
-        .items_center()
-        .child(text(if w > NARROW_W { s.product.name() } else { s.product.short_name() }).font(sized(TITLE)).color(t.ink()))
-        .child(spacer())
-        .child(text(detail).role("status").font(font).color(color))
-        .child(close)
+        .child(canvas(cross).size(10.0, 10.0))
 }
 
 /// The value, height and distance at a point on the picture.
@@ -224,6 +231,37 @@ pub fn pointed(s: &State, slice: &Slice, [along, down]: [f32; 2]) -> String {
 pub fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
     let t = s.theme;
     let mut area = el().w_full().h(h + DISTANCES_H * grown() + 6.0);
+    let label = |words: String| text(words).font(sized(TICK)).color(t.soft());
+    let mut rules = Shape::new();
+    for up_m in std::iter::once(0.0).chain(ticks(slice.top_m, 5.0, |m| s.units.height(m))) {
+        let y = h * (1.0 - (up_m / slice.top_m) as f32);
+        if up_m > 0.0 {
+            rules = rules.line([0.0, y], [w, y], 1.0, LineCap::Butt, t.tint(0.13));
+        }
+        let name = if up_m > 0.0 { s.units.height(up_m) } else { "Sea level".to_owned() };
+        let place = row().absolute(0.0, y + 6.0 - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown());
+        area = area.child(place.items_center().justify_end().child(label(name)));
+    }
+    for metres in ticks(slice.length_m, 6.0, |m| s.units.distance(m)) {
+        let x = w * (metres / slice.length_m) as f32;
+        rules = rules.line([x, h - 5.0], [x, h], 1.0, LineCap::Butt, t.tint(0.5));
+        // The letters have the ends.
+        if (36.0..w - 36.0).contains(&x) {
+            let place = row().absolute(heights_w() + x - 35.0, h + 10.0).w(70.0);
+            area = area.child(place.justify_center().child(label(s.units.distance(metres))));
+        }
+    }
+    if let Some([x, y]) = s.sectioning().and_then(|section| section.hover).map(|[x, y]| [x * w, y * h]) {
+        let color = t.ink().alpha(0.7);
+        rules = rules.line([x, 0.0], [x, h], 1.0, LineCap::Butt, color).line([0.0, y], [w, y], 1.0, LineCap::Butt, color);
+    }
+    let image = image(s, [w, h]).child(canvas(rules).absolute(0.0, 0.0).size(w, h).inert());
+    let end = |x: f32, letter| badge(t, letter).absolute(heights_w() + x, h + 9.0);
+    area.child(image).child(end(0.0, "A")).child(end(w - BADGE, "B"))
+}
+
+/// The picture itself, which is read by pointing at it or sliding a finger over it.
+fn image(s: &State, [w, h]: [f32; 2]) -> El {
     let mut image = el()
         .key("section-picture")
         .role("img")
@@ -231,14 +269,12 @@ pub fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
         .absolute(heights_w(), 6.0)
         .size(w, h)
         .radius(4.0)
-        .fill(t.surface())
+        .fill(s.theme.surface())
         .cursor(Cursor::Crosshair)
         .on_pointer_move_local(|s: &mut State, e, tx: &mut Tx| {
             tx.instant();
             (s.pointer, s.hovered_site) = (None, None);
-            if let Some(section) = &mut s.section {
-                section.hover = Some([(e.x / e.w).clamp(0.0, 1.0), (e.y / e.h).clamp(0.0, 1.0)]);
-            }
+            point_at(s, [e.x / e.w, e.y / e.h]);
         })
         .on_hover_change(|s: &mut State, inside, _: &mut Tx| {
             if let Some(section) = s.section.as_mut().filter(|_| !inside) {
@@ -248,63 +284,32 @@ pub fn picture(s: &State, slice: &Slice, [w, h]: [f32; 2]) -> El {
     if phone::is_on() {
         image = image.on_drag(|s: &mut State, d, tx| {
             tx.instant();
-            if let Some(section) = &mut s.section {
-                section.hover = Some([(d.x / d.w).clamp(0.0, 1.0), (d.y / d.h).clamp(0.0, 1.0)]);
-            }
+            point_at(s, [d.x / d.w, d.y / d.h]);
         });
     }
-    if let Some(section) = s.sectioning() {
-        image = image.pixels(&section.picture);
+    match s.sectioning() {
+        Some(section) => image.pixels(&section.picture),
+        None => image,
     }
-    let label = |words: String| text(words).font(sized(TICK)).color(t.soft());
-    let mut rules = Shape::new();
-    for up_m in std::iter::once(0.0).chain(ticks(slice.top_m, 5.0, |m| s.units.height(m))) {
-        let y = h * (1.0 - (up_m / slice.top_m) as f32);
-        if up_m > 0.0 {
-            rules = rules.line([0.0, y], [w, y], 1.0, LineCap::Butt, t.tint(0.13));
-        }
-        let name = if up_m > 0.0 { s.units.height(up_m) } else { "Sea level".to_owned() };
-        area = area.child(row().absolute(0.0, y + 6.0 - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown()).items_center().justify_end().child(label(name)));
+}
+
+fn point_at(s: &mut State, spot: [f32; 2]) {
+    if let Some(section) = &mut s.section {
+        section.hover = Some(spot.map(|share| share.clamp(0.0, 1.0)));
     }
-    for metres in ticks(slice.length_m, 6.0, |m| s.units.distance(m)) {
-        let x = w * (metres / slice.length_m) as f32;
-        rules = rules.line([x, h - 5.0], [x, h], 1.0, LineCap::Butt, t.tint(0.5));
-        // The letters have the ends.
-        if (36.0..w - 36.0).contains(&x) {
-            area = area.child(row().absolute(heights_w() + x - 35.0, h + 10.0).w(70.0).justify_center().child(label(s.units.distance(metres))));
-        }
-    }
-    if let Some([x, y]) = s.sectioning().and_then(|c| c.hover).map(|[x, y]| [x * w, y * h]) {
-        let color = t.ink().alpha(0.7);
-        rules = rules.line([x, 0.0], [x, h], 1.0, LineCap::Butt, color).line([0.0, y], [w, y], 1.0, LineCap::Butt, color);
-    }
-    let end = |x: f32, letter| badge(t, letter).absolute(heights_w() + x, h + 9.0);
-    area.child(image.child(canvas(rules).absolute(0.0, 0.0).size(w, h).inert())).child(end(0.0, "A")).child(end(w - BADGE, "B"))
 }
 
 /// What the slice was made from, and what it lacks.
 pub fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
     let t = s.theme;
-    let mut notes = Vec::new();
     let Some([first, last]) = slice.scanned else {
         let why = if s.sweep().is_none() { "Waiting for radar" } else { "The radar has no scan of this line" };
         return vec![(why.to_owned(), t.amber())];
     };
     let (from, to) = (clock(first), clock(last));
     let when = if from == to { from } else { format!("{from} to {to}") };
-    // A pattern's tilts arrive one by one, and a tilt's products not all at once.
-    let bearings = s.section_ends().map(|(a, b)| [a, b].map(|end| geo::distance_bearing(s.site.at, end).1));
-    let reached = |sweep: &Sweep| bearings.into_iter().flatten().any(|b| sweep.row_ms(sweep.row_at(b)) > 0);
-    let has_come = |scan: &Scan| scan.sweeps[s.product.moment() as usize].as_ref().is_some_and(|sweep| reached(sweep));
-    let come = s.radar.tilts.iter().filter(|t| s.radar.scans.iter().any(|scan| same_tilt(scan.tilt, **t) && has_come(scan))).count();
-    let count = match s.radar.tilts.len() {
-        all if s.is_at_newest() && all > come => format!("{come} of {all} tilts so far"),
-        // Steep beams pass over what's far off.
-        all if s.is_at_newest() && all > slice.tilts && !slice.left_out => format!("{} of {all} tilts reach this line", slice.tilts),
-        _ => format!("{} tilt{}", slice.tilts, if slice.tilts == 1 { "" } else { "s" }),
-    };
     let old = !s.is_at_newest() || !s.is_live();
-    notes.push((format!("Scanned {when} \u{b7} {count}"), if old { t.amber() } else { t.soft() }));
+    let mut notes = vec![(format!("Scanned {when} \u{b7} {}", tilts_said(s, slice)), if old { t.amber() } else { t.soft() })];
     if !s.is_at_newest() {
         notes.push((format!("Only the {:.1}\u{b0} tilt keeps its past scans. Go back to live for the rest", s.radar.tilt), t.amber()));
     }
@@ -322,6 +327,21 @@ pub fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
         notes.push(("Heights are above sea level. Striped areas weren\u{2019}t scanned".to_owned(), t.soft()));
     }
     notes
+}
+
+/// How many tilts the slice is of, and whether there are more to come.
+fn tilts_said(s: &State, slice: &Slice) -> String {
+    // A pattern's tilts arrive one by one, and a tilt's products not all at once.
+    let bearings = s.section_ends().map(|(a, b)| [a, b].map(|end| geo::distance_bearing(s.site.at, end).1));
+    let reached = |sweep: &Sweep| bearings.into_iter().flatten().any(|b| sweep.row_ms(sweep.row_at(b)) > 0);
+    let has_come = |scan: &Scan| scan.sweeps[s.product.moment() as usize].as_ref().is_some_and(|sweep| reached(sweep));
+    let come = s.radar.tilts.iter().filter(|t| s.radar.scans.iter().any(|scan| same_tilt(scan.tilt, **t) && has_come(scan))).count();
+    match s.radar.tilts.len() {
+        all if s.is_at_newest() && all > come => format!("{come} of {all} tilts so far"),
+        // Steep beams pass over what's far off.
+        all if s.is_at_newest() && all > slice.tilts && !slice.left_out => format!("{} of {all} tilts reach this line", slice.tilts),
+        _ => format!("{} tilt{}", slice.tilts, if slice.tilts == 1 { "" } else { "s" }),
+    }
 }
 
 /// A made-up storm east of the radar, with a slice through it.

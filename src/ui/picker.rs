@@ -1,20 +1,11 @@
 //! The radar search: the field, the radars it finds, and the way to another that covers the same spot.
 
 use super::*;
+use crate::picker::Picker;
 
-pub fn panel(s: &State, cx: &mut Cx<State>) -> El {
+pub fn panel(s: &State, picker: &Picker, cx: &Cx<State>) -> El {
     let t = s.theme;
-    let Some(picker) = &s.picker else { return el() };
-    let field = text_input(&picker.query, TextStyle::new(14.5, 450.0))
-        .key("search")
-        .label("Find a radar")
-        .placeholder("Find a radar by city or ID", t.soft())
-        .color(t.ink())
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .on_edit(|s: &mut State| &mut s.picker.get_or_insert_default().query)
-        .on_key(|s: &mut State, e, _: &mut Tx| s.on_picker_key(e));
+    let field = search(t, picker, TextStyle::new(14.5, 450.0), "Find a radar by city or ID").w_full().px(14.0).py(12.0);
     let mut rows = col().w_full().padding(6.0).gap(1.0);
     let found = s.matches();
     if found.is_empty() {
@@ -50,6 +41,17 @@ pub fn panel(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .on_press(|s: &mut State| s.picker = None)
         .child(panel.absolute(left, 52.0).on_press(|_: &mut State| {}))
+}
+
+/// Where the search is typed. The caller says how large it is.
+pub fn search(t: Theme, picker: &Picker, font: TextStyle, hint: &'static str) -> El {
+    text_input(&picker.query, font)
+        .key("search")
+        .label("Find a radar")
+        .placeholder(hint, t.soft())
+        .color(t.ink())
+        .on_edit(|s: &mut State| &mut s.picker.get_or_insert_default().query)
+        .on_key(|s: &mut State, e, _: &mut Tx| s.on_picker_key(e))
 }
 
 fn site_row(s: &State, site: &'static Site, highlighted: bool) -> El {

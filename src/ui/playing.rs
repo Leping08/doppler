@@ -44,6 +44,17 @@ fn color(s: &State, ready: bool) -> Color {
     if ready { s.theme.ink() } else { s.theme.soft().alpha(0.5) }
 }
 
+/// What a press on play does now.
+pub fn play_name(s: &State) -> &'static str {
+    if s.is_on(Command::Play) == Some(true) {
+        "Pause"
+    } else if s.forecast.on {
+        "Play the forecast"
+    } else {
+        "Play the past hour"
+    }
+}
+
 fn play_button(s: &State) -> El {
     let (ready, playing) = (s.can(Command::Play), s.is_on(Command::Play) == Some(true));
     let color = color(s, ready);
@@ -52,14 +63,7 @@ fn play_button(s: &State) -> El {
     } else {
         Shape::new().fill(vec![[2.4, 0.8], [12.8, 7.0], [2.4, 13.2]], color)
     };
-    let name = if playing {
-        "Pause"
-    } else if s.forecast.on {
-        "Play the forecast"
-    } else {
-        "Play the past hour"
-    };
-    button(s, "play", name, PLAY_W, ready)
+    button(s, "play", play_name(s), PLAY_W, ready)
         .fill(s.theme.tint(if ready { 0.09 } else { 0.0 }))
         .on_press(|s: &mut State, tx: &mut Tx| s.run(Command::Play, tx))
         .child(canvas(icon).size(14.0, 14.0))
@@ -105,12 +109,8 @@ pub fn card(s: &State) -> Option<El> {
     let (t, pace) = (s.theme, s.playback.pace);
     let speeds = Speed::ALL.map(|speed| (speed, speed.short_name(), speed.name()));
     let endings = Ending::ALL.map(|ending| (ending, ending.short_name(), ending.name()));
-    let rows = col().w(CARD_W).padding(6.0).child(settings::choice(t, "Speed", &speeds, pace.speed, State::set_speed)).child(settings::choice(
-        t,
-        "At the end",
-        &endings,
-        pace.ending,
-        State::set_ending,
-    ));
+    let speed = settings::choice(t, "Speed", &speeds, pace.speed, State::set_speed);
+    let ending = settings::choice(t, "At the end", &endings, pace.ending, State::set_ending);
+    let rows = col().w(CARD_W).padding(6.0).child(speed).child(ending);
     Some(above(s, "pace-card", dock_left(s), CARD_H, rows))
 }

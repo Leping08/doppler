@@ -10,6 +10,7 @@ use crate::tiles::{Ground, Piece};
 const STREET: TextStyle = TextStyle::new(11.0, 550.0).tracking(0.15);
 const AREA: TextStyle = TextStyle::new(11.0, 600.0).tracking(0.5);
 const CREDIT: TextStyle = TextStyle::new(9.5, 500.0);
+const CREDIT_H: f32 = 13.0;
 /// From here highway numbers come with the streets. Further out, Doppler's own interstates are better spaced.
 pub const NUMBERS_FROM: f64 = 18.5;
 /// The zoom each rank of street is named from, the biggest first.
@@ -126,7 +127,7 @@ fn far_from(others: &[(&str, [f32; 2])], name: &str, at: [f32; 2]) -> bool {
 /// Streets' names, each along its street and clear of everything else, `lines` included.
 pub fn names(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>, lines: &[[[f32; 2]; 2]]) -> El {
     let t = s.theme;
-    let mut layer = el().key("streets").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("streets");
     let zoom = s.camera.zoom;
     if !s.layers.names || zoom < NAMED_FROM[0] {
         return layer;
@@ -146,7 +147,7 @@ pub fn names(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>, lines: &[[[f
                     }
                     let Some(stretch) = way.stretch(spot, width) else { continue };
                     let room = boxes(&stretch);
-                    if room.iter().any(|r| taken.iter().any(|t| overlap(*r, *t)) || lines.iter().any(|l| section::clip(*l, *r).is_some())) {
+                    if !room.iter().all(|part| is_free(*part, taken) && !is_crossed(*part, lines)) {
                         continue;
                     }
                     taken.extend(room);
@@ -188,17 +189,17 @@ fn along(text: El, stretch: &[[f32; 2]], middle: [f32; 2], width: f32) -> El {
         let (x, y) = (tidy(p[0] - middle[0]) + half, tidy(p[1] - middle[1]) + half);
         path = if i == 0 { path.move_to([x, y]) } else { path.line_to([x, y]) };
     }
-    text.text_path(TextPath::new(path).anchor(TextAnchor::Middle).start_offset_frac(0.5).baseline_offset(DOWN))
+    let text = text
+        .text_path(TextPath::new(path).anchor(TextAnchor::Middle).start_offset_frac(0.5).baseline_offset(DOWN))
         .pixel_snap(false)
         .absolute(middle[0] - half, middle[1] - half)
-        .size(2.0 * half, 2.0 * half)
-        .frame_motion(Anim::INSTANT)
-        .transition(Transition::none())
+        .size(2.0 * half, 2.0 * half);
+    pinned(text)
 }
 
 /// Highway numbers along their roads.
 pub fn numbers(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>) -> El {
-    let mut layer = el().key("numbers").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("numbers");
     if !s.layers.names || s.camera.zoom < NUMBERS_FROM {
         return layer;
     }
@@ -229,7 +230,7 @@ pub fn numbers(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>) -> El {
 /// Suburbs, neighbourhoods and places too small for Doppler's own list.
 pub fn areas(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>) -> El {
     let t = s.theme;
-    let mut layer = el().key("areas").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("areas");
     let zoom = s.camera.zoom;
     for piece in &ground.streets {
         let (place, bounds, id) = (placer(s, piece), bounds(s, piece), piece.tile.key.1);
@@ -237,13 +238,13 @@ pub fn areas(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>) -> El {
             let [x, y] = place(area.at);
             let half = rune::text::measure(&area.name, &[], AREA, None).0 / 2.0;
             let room = [x - half - 10.0, y - 11.0, x + half + 10.0, y + 11.0];
-            if !is_in(bounds, [x, y]) || taken.iter().any(|t| overlap(room, *t)) {
+            if !is_in(bounds, [x, y]) || !is_free(room, taken) {
                 continue;
             }
             taken.push(room);
             let name = text(area.name.clone()).font(AREA).color(t.area()).text_stroke(1.6, t.name_halo());
             let name = name.key(format!("area-{}-{}-{}-{i}", id.z, id.x, id.y)).absolute((x - half).round(), (y - 7.5).round());
-            layer = layer.child(name.frame_motion(Anim::INSTANT).transition(Transition::none()));
+            layer = layer.child(pinned(name));
         }
     }
     layer
@@ -279,53 +280,36 @@ pub fn credit_words(s: &State) -> El {
     row().key("credits").w_full().px(10.0).gap(5.0).justify_end().flex_wrap().children(whose(s))
 }
 
-const CREDIT_H: f32 = 13.0;
-
 fn whose(s: &State) -> Vec<El> {
     let t = s.theme;
     let (streets, photos) = s.credits();
-    let link = |words: &'static str, url: &'static str| {
-        let words = text(words).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
-        row()
-            .key(url)
-            .role("link")
-            .label(url)
-            .h(CREDIT_H)
-            .items_center()
-            .cursor(Cursor::Pointer)
-            .on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url))
-            .child(words)
-    };
-    let mut all = Vec::new();
-    for (credit, _) in forecast::credits(s) {
-        let words = text(credit.short).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
-        let open = |s: &mut State| {
-            s.close_menu();
-            s.forecast.credit_open = !s.forecast.credit_open;
-        };
-        all.push(
-            row()
-                .key(credit.short)
-                .role("button")
-                .label(credit.short)
-                .help("Its licence, and what Doppler changes")
-                .h(CREDIT_H)
-                .items_center()
-                .cursor(Cursor::Pointer)
-                .focusable(true)
-                .on_press(open)
-                .child(words),
-        );
-    }
+    let mut all: Vec<El> = forecast::credits(s).into_iter().map(|(credit, _)| model_credit(t, credit.short)).collect();
     if streets {
-        all.push(link("OpenFreeMap", "https://openfreemap.org"));
-        all.push(link("\u{a9} OpenMapTiles", "https://www.openmaptiles.org/"));
-        all.push(link("Data from OpenStreetMap", "https://www.openstreetmap.org/copyright"));
+        all.push(link(t, "OpenFreeMap", "https://openfreemap.org"));
+        all.push(link(t, "\u{a9} OpenMapTiles", "https://www.openmaptiles.org/"));
+        all.push(link(t, "Data from OpenStreetMap", "https://www.openstreetmap.org/copyright"));
     }
     if photos {
-        all.push(link("Photos: USGS and USDA", "https://www.usgs.gov/programs/national-geospatial-program/national-map"));
+        all.push(link(t, "Photos: USGS and USDA", "https://www.usgs.gov/programs/national-geospatial-program/national-map"));
     }
     all
+}
+
+/// A forecast model's credit, which opens what its licence asks for.
+fn model_credit(t: Theme, name: &'static str) -> El {
+    credit(t, name, name).role("button").help("Its licence, and what Doppler changes").focusable(true).on_press(|s: &mut State| {
+        s.close_menu();
+        s.forecast.credit_open = !s.forecast.credit_open;
+    })
+}
+
+fn link(t: Theme, words: &'static str, url: &'static str) -> El {
+    credit(t, url, words).role("link").on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url))
+}
+
+fn credit(t: Theme, key: &'static str, words: &'static str) -> El {
+    let words = text(words).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
+    row().key(key).label(key).h(CREDIT_H).items_center().cursor(Cursor::Pointer).child(words)
 }
 
 #[cfg(test)]

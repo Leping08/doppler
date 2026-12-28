@@ -3,13 +3,22 @@
 use rune::{Key, KeyEvent, SharedWindowSpec, WindowOptions};
 
 use super::*;
-use crate::command::Command;
 use crate::prefs;
 use crate::theme::Appearance;
-use crate::units::{Distance, Height, Temperature, Units, Wind};
 
 pub const KEY: &str = "settings";
 const W: f32 = 440.0;
+/// Each unit as written and as spoken.
+pub const DISTANCES: [(Distance, &str, &str); 2] = [(Distance::Miles, "mi", "Miles"), (Distance::Kilometres, "km", "Kilometres")];
+pub const HEIGHTS: [(Height, &str, &str); 2] = [(Height::Feet, "ft", "Feet"), (Height::Metres, "m", "Metres")];
+pub const WINDS: [(Wind, &str, &str); 4] = [
+    (Wind::Knots, "kt", "Knots"),
+    (Wind::MilesPerHour, "mph", "Miles per hour"),
+    (Wind::KilometresPerHour, "km/h", "Kilometres per hour"),
+    (Wind::MetresPerSecond, "m/s", "Metres per second"),
+];
+pub const TEMPERATURES: [(Temperature, &str, &str); 2] = [(Temperature::Fahrenheit, "\u{b0}F", "Fahrenheit"), (Temperature::Celsius, "\u{b0}C", "Celsius")];
+
 const SWITCHES: [Command; 2] = [Command::Smooth, Command::Dealias];
 
 pub fn window() -> SharedWindowSpec<State> {
@@ -46,30 +55,21 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     prefs::follow_system(s, &s.heard_dark[1], cx);
-    let (t, units) = (s.theme, s.units);
+    let t = s.theme;
     let maps = [
         (Appearance::System, "Match system", "Match system, dark or white"),
         (Appearance::Dark, "Dark", "Dark"),
         (Appearance::Light, "White", "White"),
         (Appearance::Satellite, "Satellite", "Satellite"),
     ];
-    let distances = [(Distance::Miles, "mi", "Miles"), (Distance::Kilometres, "km", "Kilometres")];
-    let heights = [(Height::Feet, "ft", "Feet"), (Height::Metres, "m", "Metres")];
-    let winds = [
-        (Wind::Knots, "kt", "Knots"),
-        (Wind::MilesPerHour, "mph", "Miles per hour"),
-        (Wind::KilometresPerHour, "km/h", "Kilometres per hour"),
-        (Wind::MetresPerSecond, "m/s", "Metres per second"),
-    ];
-    let temperatures = [(Temperature::Fahrenheit, "\u{b0}F", "Fahrenheit"), (Temperature::Celsius, "\u{b0}C", "Celsius")];
     let map = [choice(t, "Map", &maps, s.appearance, State::set_appearance)];
     let units = [
-        choice(t, "Distance and rainfall", &distances, units.distance, |s, distance| s.units = Units { distance, ..s.units }),
-        choice(t, "Height", &heights, units.height, |s, height| s.units = Units { height, ..s.units }),
-        choice(t, "Wind and radar velocity", &winds, units.wind, |s, wind| s.units = Units { wind, ..s.units }),
-        choice(t, "Temperature", &temperatures, units.temperature, |s, temperature| s.units = Units { temperature, ..s.units }),
+        choice(t, "Distance and rainfall", &DISTANCES, s.units.distance, set_distance),
+        choice(t, "Height", &HEIGHTS, s.units.height, set_height),
+        choice(t, "Wind and radar velocity", &WINDS, s.units.wind, set_wind),
+        choice(t, "Temperature", &TEMPERATURES, s.units.temperature, set_temperature),
     ];
-    let radar = SWITCHES.map(|c| switch_row(s, c));
+    let radar = SWITCHES.map(|command| switch_row(s, command));
     let note = "Doppler reopens with the radar, view and layers you left. Wording quoted from the Weather Service keeps its own units.";
     col()
         .w_full()
@@ -81,6 +81,22 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(group(t, Some("Units"), units.into()))
         .child(group(t, Some("Radar"), radar.into()))
         .child(text(note).font(SMALL).color(t.soft()).wrap().w_full().px(10.0).pt(12.0))
+}
+
+pub fn set_distance(s: &mut State, distance: Distance) {
+    s.units = Units { distance, ..s.units };
+}
+
+pub fn set_height(s: &mut State, height: Height) {
+    s.units = Units { height, ..s.units };
+}
+
+pub fn set_wind(s: &mut State, wind: Wind) {
+    s.units = Units { wind, ..s.units };
+}
+
+pub fn set_temperature(s: &mut State, temperature: Temperature) {
+    s.units = Units { temperature, ..s.units };
 }
 
 fn group(t: Theme, name: Option<&'static str>, rows: Vec<El>) -> El {

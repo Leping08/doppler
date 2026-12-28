@@ -23,13 +23,13 @@ fn counties_from(s: &State) -> f64 {
 }
 
 /// In the window and below the top bar, where only pieces would show between the buttons.
-fn in_view(s: &State, [x, y]: [f32; 2], half: f32) -> bool {
+fn is_in_view(s: &State, [x, y]: [f32; 2], half: f32) -> bool {
     x > -half && y > TOP_H + SHIELD_H / 2.0 && x < s.size[0] + half && y < s.size[1] + SHIELD_H
 }
 
 /// Interstate numbers along their roads, from Doppler's own list.
 pub fn shields(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
-    let mut layer = el().key("shields").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("shields");
     let zoom = s.camera.zoom;
     if !s.layers.names || zoom < SHIELDS_FROM {
         return layer;
@@ -38,7 +38,7 @@ pub fn shields(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let cities: Vec<_> = cities.filter(|r| overlap(*r, [-EDGE, -EDGE, s.size[0] + EDGE, s.size[1] + EDGE])).collect();
     for (i, shield) in names::shields(zoom) {
         let [x, y] = s.camera.project(shield.at, s.size);
-        if !in_view(s, [x, y], shield_width(shield.number)) || cities.iter().any(|c| overlap(room(shield.number, [x, y]), *c)) {
+        if !is_in_view(s, [x, y], shield_width(shield.number)) || cities.iter().any(|c| overlap(room(shield.number, [x, y]), *c)) {
             continue;
         }
         layer = layer.children(sign(s.theme, Network::Interstate, shield.number, [x, y], taken).map(|sign| sign.key(format!("shield-{i}"))));
@@ -54,7 +54,7 @@ fn room(number: &str, [x, y]: [f32; 2]) -> [f32; 4] {
 /// A highway's number on its sign, if there's room for it.
 pub fn sign(t: Theme, network: Network, number: &str, at: [f32; 2], taken: &mut Vec<[f32; 4]>) -> Option<El> {
     let (w, rect) = (shield_width(number), room(number, at));
-    if taken.iter().any(|t| overlap(rect, *t)) {
+    if !is_free(rect, taken) {
         return None;
     }
     taken.push(rect);
@@ -68,7 +68,7 @@ pub fn sign(t: Theme, network: Network, number: &str, at: [f32; 2], taken: &mut 
     };
     let number = text(number.to_owned()).font(NUMBER).color(ink);
     let sign = row().w(w).h(SHIELD_H).pb(down).items_center().justify_center().child(canvas(shape).absolute(0.0, 0.0).size(w, SHIELD_H)).child(number);
-    Some(sign.absolute((at[0] - w / 2.0).round(), (at[1] - SHIELD_H / 2.0).round()).frame_motion(Anim::INSTANT).transition(Transition::none()))
+    Some(pinned(sign.absolute((at[0] - w / 2.0).round(), (at[1] - SHIELD_H / 2.0).round())))
 }
 
 fn shield_width(number: &str) -> f32 {
@@ -109,7 +109,7 @@ fn outline(w: f32, fill: Color, rim: Color) -> Shape {
 /// County names, each only where it fits inside its county and clear of everything else, `lines` included.
 pub fn counties(s: &State, taken: &mut Vec<[f32; 4]>, lines: &[[[f32; 2]; 2]]) -> El {
     let t = s.theme;
-    let mut layer = el().key("counties").absolute(0.0, 0.0).w_full().h_full().inert();
+    let mut layer = over_map("counties");
     let zoom = s.camera.zoom;
     if !s.layers.names || zoom < counties_from(s) {
         return layer;
@@ -119,14 +119,13 @@ pub fn counties(s: &State, taken: &mut Vec<[f32; 4]>, lines: &[[[f32; 2]; 2]]) -
         let clear = county.spots.iter().filter(|spot| spot.fits <= zoom).find_map(|spot| {
             let [x, y] = s.camera.project(spot.at, s.size);
             let rect = [x - half - 4.0, y - 8.0, x + half + 4.0, y + 8.0];
-            (in_view(s, [x, y], half) && !taken.iter().any(|t| overlap(rect, *t)) && !lines.iter().any(|l| section::clip(*l, rect).is_some()))
-                .then_some(([x, y], rect))
+            (is_in_view(s, [x, y], half) && is_free(rect, taken) && !is_crossed(rect, lines)).then_some(([x, y], rect))
         });
         let Some(([x, y], rect)) = clear else { continue };
         taken.push(rect);
         let name = text(county.name.as_str()).font(COUNTY).color(t.county()).text_stroke(1.6, t.name_halo());
         let place = row().key(format!("county-{i}")).w(2.0 * half).h(12.0).items_center().justify_center().child(name);
-        layer = layer.child(place.absolute((x - half).round(), (y - 6.0).round()).frame_motion(Anim::INSTANT).transition(Transition::none()));
+        layer = layer.child(pinned(place.absolute((x - half).round(), (y - 6.0).round())));
     }
     layer
 }
