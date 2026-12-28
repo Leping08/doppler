@@ -2,8 +2,8 @@
 //! days' rain are in the model's own 13 km cells, and the rest in quarter-degree ones.
 
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, TEN_M, TWO_M, Time};
-use super::{Earlier, Found, Lead, Model, Part, Run};
+use super::noaa::{self, AS_IS, CELSIUS, GROUND, HECTOPASCALS, SEA_LEVEL, TEN_M, TWO_M, Time};
+use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Gfs;
@@ -16,7 +16,7 @@ const FINE_RAIN_HOURS: u16 = 48;
 
 impl Gfs {
     /// What every file of a run begins with. The finer files hold the model's own cells, which the others are worked out from.
-    fn folder(run: Run) -> String {
+    fn prefix(run: Run) -> String {
         run.stamp(if run.fine { "gfs.%Y%m%d/%H/atmos/gfs.t%Hz.sfluxgrbf" } else { "gfs.%Y%m%d/%H/atmos/gfs.t%Hz.pgrb2.0p25.f" })
     }
 
@@ -31,38 +31,20 @@ impl Gfs {
     }
 
     fn find_fine(contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
-        let (now, hour) = (Time::At(lead), lead.in_hours());
-        let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
-        let mut earlier = None;
-        let pieces = match field {
-            _ if !Self::is_fine(hour, field) => return Err(format!("GFS's finer files have no {}", field.name()).into()),
+        if !Self::is_fine(lead.in_hours(), field) {
+            return Err(format!("GFS's finer files have no {}", field.name()).into());
+        }
+        let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
+        let wanted = match field {
             Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)][..],
             Field::DewPoint => &[("SPFH", TWO_M, now, Part::Humidity), ("PRES", GROUND, now, Part::GroundPressure)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-            // The average rate since it last started again, each second.
-            _ => {
-                earlier = (since > 0).then_some(Earlier::Rest(Lead::hours(since)));
-                &[("PRATE", GROUND, Time::Over { from: Lead::hours(since), to: lead, what: "ave" }, Part::Value(fallen(hour - since)?))]
-            }
+            // Rain is the average rate since it last started again, each second.
+            _ => &[("PRATE", GROUND, Time::average(since, lead), Part::Value(fallen(lead.in_hours() - since.in_hours())?))],
         };
-        Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
+        let earlier = if field.is_total() { noaa::rest(since) } else { None };
+        Ok(Found { pieces: noaa::pieces(contents, run, wanted)?, earlier })
     }
-}
-
-/// What has fallen after some hours at a rate for each second.
-fn fallen(hours: u16) -> Result<fn(f32) -> f32> {
-    fn after<const HOURS: u16>(rate: f32) -> f32 {
-        rate * (HOURS as f32 * 3600.0)
-    }
-    Ok(match hours {
-        1 => after::<1>,
-        2 => after::<2>,
-        3 => after::<3>,
-        4 => after::<4>,
-        5 => after::<5>,
-        6 => after::<6>,
-        _ => return Err(format!("an average over {hours} hours").into()),
-    })
 }
 
 impl Model for Gfs {
@@ -132,15 +114,15 @@ impl Model for Gfs {
     }
 
     fn listing(&self, run: Run) -> String {
-        format!("?list-type=2&prefix={}", Self::folder(run))
+        format!("?list-type=2&prefix={}", Self::prefix(run))
     }
 
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run))?.strip_suffix(if run.fine { ".grib2.idx" } else { ".idx" })?.parse().ok()
+        key.strip_prefix(&Self::prefix(run))?.strip_suffix(if run.fine { ".grib2.idx" } else { ".idx" })?.parse().ok()
     }
 
     fn file(&self, run: Run, lead: Lead, _: Field) -> String {
-        format!("{}{:03}{}", Self::folder(run), lead.in_hours(), if run.fine { ".grib2" } else { "" })
+        format!("{}{:03}{}", Self::prefix(run), lead.in_hours(), if run.fine { ".grib2" } else { "" })
     }
 
     fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
@@ -151,40 +133,53 @@ impl Model for Gfs {
         if run.fine {
             return Self::find_fine(contents, run, lead, field);
         }
-        let (now, hour) = (Time::At(lead), lead.in_hours());
-        let since = hour.saturating_sub(1) / TOTAL_HOURS * TOTAL_HOURS;
-        let mut earlier = None;
-        let pieces = match field {
+        let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
+        let wanted = match field {
             Field::Radar => &noaa::radar(now)[..],
-            Field::Precipitation => &[("APCP", GROUND, Time::Over { from: Lead::hours(0), to: lead, what: "acc" }, AS_IS)],
+            Field::Precipitation => &[("APCP", GROUND, Time::total(Lead::START, lead), AS_IS)],
             // It gives no snowfall, only whether it mostly snowed since its short totals last started again.
-            Field::Snowfall => {
-                earlier = (since > 0).then_some(Earlier::Rest(Lead::hours(since)));
-                &[
-                    ("CSNOW", GROUND, Time::Over { from: Lead::hours(since), to: lead, what: "ave" }, Part::Share(|snowed| snowed)),
-                    ("APCP", GROUND, Time::Over { from: Lead::hours(since), to: lead, what: "acc" }, Part::Value(|mm| mm * 10.0)),
-                ]
-            }
+            Field::Snowfall => &[
+                ("CSNOW", GROUND, Time::average(since, lead), Part::Share(|snowed| snowed)),
+                ("APCP", GROUND, Time::total(since, lead), Part::Value(|mm| mm * 10.0)),
+            ],
             Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
             Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
             Field::Gusts => &[("GUST", GROUND, now, AS_IS)],
             // Not PRMSL, which over high, cold ground makes highs of 1050 that aren't there.
-            Field::Pressure => &[("MSLET", "mean sea level", now, noaa::HECTOPASCALS)],
+            Field::Pressure => &[("MSLET", SEA_LEVEL, now, HECTOPASCALS)],
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
-            Field::TemperatureAloft => &[&[noaa::ground(now)][..], &noaa::aloft(field, now)].concat(),
+            Field::TemperatureAloft => &noaa::aloft_and_ground(field, now),
             Field::JetStream | Field::Spin | Field::Moisture => &noaa::aloft(field, now),
             Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead | Field::Spread(_) | Field::Chance(_) => {
                 return Err(format!("GFS has no {}", field.name()).into());
             }
         };
-        Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
+        let earlier = if field == Field::Snowfall { noaa::rest(since) } else { None };
+        Ok(Found { pieces: noaa::pieces(contents, run, wanted)?, earlier })
     }
+}
+
+/// What has fallen after some hours at a rate for each second.
+fn fallen(hours: u16) -> Result<fn(f32) -> f32> {
+    fn after<const HOURS: u16>(rate: f32) -> f32 {
+        rate * (HOURS as f32 * 3600.0)
+    }
+    Ok(match hours {
+        1 => after::<1>,
+        2 => after::<2>,
+        3 => after::<3>,
+        4 => after::<4>,
+        5 => after::<5>,
+        6 => after::<6>,
+        _ => return Err(format!("an average over {hours} hours").into()),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::Earlier;
 
     /// 2026-12-26 06:00 UTC.
     const RUN: Run = Run::new(1_798_264_800_000);
@@ -246,8 +241,7 @@ mod tests {
 
     #[test]
     fn every_field_is_found() {
-        let places =
-            |field| Gfs.find(LIST, RUN, Lead::hours(123), field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
+        let places = |field| noaa::places(&Gfs.find(LIST, RUN, Lead::hours(123), field).unwrap_or_else(|e| panic!("{field:?}: {e}")));
         for field in Gfs.fields() {
             places(*field);
         }
@@ -271,7 +265,7 @@ mod tests {
     #[test]
     fn snow_is_added_up_six_hours_at_a_time() {
         let snow = Gfs.find(LIST, RUN, Lead::hours(123), Field::Snowfall).unwrap();
-        assert_eq!(snow.pieces.iter().map(|p| p.from).collect::<Vec<_>>(), [429951080, 427747522]);
+        assert_eq!(noaa::places(&snow), [429951080, 427747522]);
         assert_eq!(snow.earlier, Some(Earlier::Rest(Lead::hours(120))));
         let list = |span: &str| format!("1:0:d=2026122606:APCP:surface:{span} acc fcst:\n2:9:d=2026122606:CSNOW:surface:{span} ave fcst:\n");
         for (hour, span, earlier) in
@@ -304,7 +298,7 @@ mod tests {
     #[test]
     fn the_finer_files_have_some_fields_and_rain_for_a_while() {
         let find = |hour, field| Gfs.find(FINE_LIST, RUN.finer(), Lead::hours(hour), field);
-        let places = |field| find(9, field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
+        let places = |field| noaa::places(&find(9, field).unwrap_or_else(|e| panic!("{field:?}: {e}")));
         assert_eq!(places(Field::Temperature), [67905459]);
         assert_eq!(places(Field::DewPoint), [71460286, 16932066]);
         assert_eq!(places(Field::Wind), [88594085, 92283180]);

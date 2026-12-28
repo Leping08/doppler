@@ -23,6 +23,13 @@ const MOST_BYTES: u64 = 16 << 20;
 /// Millimetres of snow from each millimetre of water in it. ECMWF gives only the water.
 const SNOW_RATIO: f32 = 10.0;
 
+pub const AS_IS: Part = Part::Value(|value| value);
+pub const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
+const CELSIUS: Part = Part::Value(|kelvin| kelvin - 273.15);
+
+/// A field's name and level as an index has them, and what it's for. What's on no level has an empty one.
+pub type Wanted<'a> = (&'a str, &'a str, Part);
+
 impl Ecmwf {
     fn folder(self) -> &'static str {
         match self {
@@ -36,7 +43,7 @@ impl Ecmwf {
         run.hour().is_multiple_of(12)
     }
 
-    /// Every file of a run starts with this.
+    /// What every file of a run begins with.
     fn prefix(self, run: Run) -> String {
         let grid = if run.fine { "0p1" } else { "0p25" };
         format!("{}/{}/{grid}/oper/{}-", run.stamp("%Y%m%d/%Hz"), self.folder(), run.stamp("%Y%m%d%H0000"))
@@ -56,7 +63,7 @@ impl Ecmwf {
 
     /// The hour before one of a run's, or its start.
     fn before(self, run: Run, lead: Lead) -> Lead {
-        self.leads(run).into_iter().take_while(|before| *before < lead).last().unwrap_or(Lead::hours(0))
+        self.leads(run).into_iter().take_while(|before| *before < lead).last().unwrap_or(Lead::START)
     }
 
     /// Turns a total into millimetres of water. IFS counts in metres, and AIFS in kilograms on each square metre,
@@ -183,31 +190,30 @@ impl Model for Ecmwf {
 
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         const ICE: Part = Part::Falling(|code| ice(code).then_some(Kind::Mix));
-        let (as_is, celsius) = (Part::Value(|value| value), Part::Value(|kelvin| kelvin - 273.15));
         let (rain, snow) = (("tp", "", Part::Value(self.water())), ("sf", "", Part::Snow(self.water())));
-        let wanted: &[(&str, &str, Part)] = match (field, self) {
+        let wanted: &[Wanted<'_>] = match (field, self) {
             (Field::Rate, Ecmwf::Ifs) => &[rain, snow, ("ptype", "", ICE)],
             (Field::Rate, Ecmwf::Aifs) => &[rain, snow],
             (Field::Precipitation, _) => &[rain],
             (Field::Snowfall, Ecmwf::Ifs) => &[("sf", "", Part::Value(|metres| metres * 1000.0 * SNOW_RATIO))],
             (Field::Snowfall, Ecmwf::Aifs) => &[("sf", "", Part::Value(|mm| mm * SNOW_RATIO))],
-            (Field::Temperature, _) => &[("2t", "", celsius)],
-            (Field::DewPoint, _) => &[("2d", "", celsius)],
+            (Field::Temperature, _) => &[("2t", "", CELSIUS)],
+            (Field::DewPoint, _) => &[("2d", "", CELSIUS)],
             (Field::Wind, _) => &[("10u", "", Part::East), ("10v", "", Part::North)],
-            (Field::Gusts, Ecmwf::Ifs) => &[("10fg", "", as_is)],
-            (Field::Pressure, _) => &[("msl", "", Part::Value(|pascals| pascals / 100.0))],
-            (Field::Cape, Ecmwf::Ifs) => &[("mucape", "", as_is)],
+            (Field::Gusts, Ecmwf::Ifs) => &[("10fg", "", AS_IS)],
+            (Field::Pressure, _) => &[("msl", "", HECTOPASCALS)],
+            (Field::Cape, Ecmwf::Ifs) => &[("mucape", "", AS_IS)],
             (Field::JetStream, _) => &[("u", "250", Part::East), ("v", "250", Part::North)],
             (Field::Spin, Ecmwf::Ifs) => &[("gh", "500", Part::Height), ("vo", "500", Part::Value(|a_second| a_second * 1e5))],
             (Field::Spin, Ecmwf::Aifs) => &[("gh", "500", Part::Height), ("u", "500", Part::East), ("v", "500", Part::North)],
             // The pressure at the ground is in the other file.
-            (Field::TemperatureAloft, _) if run.fine => &[("t", "850", celsius), ("u", "850", Part::East), ("v", "850", Part::North)],
-            (Field::TemperatureAloft, _) => &[("sp", "", Part::GroundPressure), ("t", "850", celsius), ("u", "850", Part::East), ("v", "850", Part::North)],
-            (Field::Moisture, Ecmwf::Ifs) => &[("tcwv", "", as_is)],
+            (Field::TemperatureAloft, _) if run.fine => &[("t", "850", CELSIUS), ("u", "850", Part::East), ("v", "850", Part::North)],
+            (Field::TemperatureAloft, _) => &[("sp", "", Part::GroundPressure), ("t", "850", CELSIUS), ("u", "850", Part::East), ("v", "850", Part::North)],
+            (Field::Moisture, Ecmwf::Ifs) => &[("tcwv", "", AS_IS)],
             _ => return Err(format!("{} has no {}", self.name(), field.name()).into()),
         };
         let before = self.before(run, lead);
-        let earlier = (field == Field::Rate && before > Lead::hours(0)).then_some(Earlier::Before(before));
+        let earlier = (field == Field::Rate && before > Lead::START).then_some(Earlier::Before(before));
         Ok(Found { pieces: pieces(contents, run, lead, wanted)?, earlier })
     }
 
@@ -220,16 +226,16 @@ impl Model for Ecmwf {
     }
 }
 
-/// Where each of these lies, from an index: its name, its level if it's on one, and what it's for.
-fn pieces(contents: &str, run: Run, lead: Lead, wanted: &[(&str, &str, Part)]) -> Result<Vec<Piece>> {
+/// Where each of these lies, from an index.
+fn pieces(contents: &str, run: Run, lead: Lead, wanted: &[Wanted<'_>]) -> Result<Vec<Piece>> {
     pieces_of(contents, run, &lead.in_hours().to_string(), "fc", wanted)
 }
 
 /// The same for what's made in one way, and for a time as the index has it: "24", or "0-24" for all of the time up to it. An
 /// ensemble's average and spread go by the same names as the forecast itself, and only how they're made tells them apart.
-pub fn pieces_of(contents: &str, run: Run, step: &str, made: &str, wanted: &[(&str, &str, Part)]) -> Result<Vec<Piece>> {
+pub fn pieces_of(contents: &str, run: Run, step: &str, made: &str, wanted: &[Wanted<'_>]) -> Result<Vec<Piece>> {
     let lines = lines(contents, run, step, made)?;
-    let find = |(name, level, part): &(&str, &str, Part)| {
+    let find = |(name, level, part): &Wanted<'_>| {
         // Gusts since three hours before have that in their name, from hour 93 to 144.
         let is = |line: &&Line| line.level == *level && (line.param == *name || *name == "10fg" && line.param == "10fg3");
         let line = lines.iter().find(is).ok_or_else(|| format!("no {name}{level} at {step}"))?;
@@ -396,6 +402,18 @@ mod tests {
         assert!(find(&good.replace("\"_offset\": 1000", "\"_offset\": 18446744073709551615"), 6).is_err());
     }
 
+    /// The same storm in each model's units.
+    #[test]
+    fn both_models_count_water_in_millimetres() {
+        assert_eq!((Ecmwf::Ifs.water()(0.025), Ecmwf::Aifs.water()(25.0)), (25.0, 25.0));
+        let run = run("2026-12-26T00:00:00Z");
+        for (model, inch) in [(Ecmwf::Ifs, 0.0254), (Ecmwf::Aifs, 25.4)] {
+            let found = model.find(&index("20261226", 6, &["sf"]), run, Lead::hours(6), Field::Snowfall).unwrap();
+            let Part::Value(depth) = found.pieces[0].part else { panic!("a depth") };
+            assert!((depth(inch) - 254.0).abs() < 1e-3, "an inch of water makes ten of snow");
+        }
+    }
+
     /// Every field of the newest whole run, in each size of cell, from the index to the finished picture. `$OUT` names a
     /// folder for the values and kinds, to compare with another decoder.
     #[test]
@@ -453,18 +471,6 @@ mod tests {
                     }
                 });
             }
-        }
-    }
-
-    /// The same storm in each model's units.
-    #[test]
-    fn both_models_count_water_in_millimetres() {
-        assert_eq!((Ecmwf::Ifs.water()(0.025), Ecmwf::Aifs.water()(25.0)), (25.0, 25.0));
-        let run = run("2026-12-26T00:00:00Z");
-        for (model, inch) in [(Ecmwf::Ifs, 0.0254), (Ecmwf::Aifs, 25.4)] {
-            let found = model.find(&index("20261226", 6, &["sf"]), run, Lead::hours(6), Field::Snowfall).unwrap();
-            let Part::Value(depth) = found.pieces[0].part else { panic!("a depth") };
-            assert!((depth(inch) - 254.0).abs() < 1e-3, "an inch of water makes ten of snow");
         }
     }
 }

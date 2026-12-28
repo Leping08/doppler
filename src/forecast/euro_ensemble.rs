@@ -1,7 +1,7 @@
 //! ECMWF's ensemble, IFS ENS: 51 forecasts of the whole world by the Euro's own model, 15 days out, twice a day. ECMWF works out
 //! their averages, spreads and chances itself, all in two files for each run: one up to 240 hours, and one past that.
 
-use super::ecmwf::{self, Ecmwf};
+use super::ecmwf::{self, AS_IS, Ecmwf, HECTOPASCALS};
 use super::ensemble::{Chance, Spread};
 use super::field::Field;
 use super::{Credit, Found, Lead, Model, Part, Piece, Run};
@@ -12,15 +12,19 @@ pub struct EuroEnsemble;
 /// The last hour in the first of a run's two files, and in the second.
 const FILES: [u16; 2] = [240, 360];
 
-const AS_IS: Part = Part::Value(|value| value);
-const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
-
 impl EuroEnsemble {
-    fn stem(run: Run, up_to: u16) -> String {
-        format!("{}/ifs/0p25/enfo/{}-{up_to}h-enfo-ep", run.stamp("%Y%m%d/%Hz"), run.stamp("%Y%m%d%H0000"))
+    /// What both files of a run begin with.
+    fn prefix(run: Run) -> String {
+        format!("{}/ifs/0p25/enfo/{}-", run.stamp("%Y%m%d/%Hz"), run.stamp("%Y%m%d%H0000"))
     }
 
-    fn file_for(run: Run, lead: Lead) -> String {
+    /// The file that ends at an hour, up to the dot.
+    fn stem(run: Run, up_to: u16) -> String {
+        format!("{}{up_to}h-enfo-ep", Self::prefix(run))
+    }
+
+    /// The same for the file with a time.
+    fn stem_with(run: Run, lead: Lead) -> String {
         Self::stem(run, if lead <= Lead::hours(FILES[0]) { FILES[0] } else { FILES[1] })
     }
 }
@@ -104,9 +108,7 @@ impl Model for EuroEnsemble {
     }
 
     fn listing(&self, run: Run) -> String {
-        let stem = Self::stem(run, FILES[0]);
-        // Up to the hour, for both.
-        format!("?list-type=2&prefix={}", stem.trim_end_matches("240h-enfo-ep"))
+        format!("?list-type=2&prefix={}", Self::prefix(run))
     }
 
     /// The last of the hours in a file. See [`Model::listed_hours`].
@@ -121,11 +123,11 @@ impl Model for EuroEnsemble {
     }
 
     fn file(&self, run: Run, lead: Lead, _: Field) -> String {
-        Self::file_for(run, lead) + ".grib2"
+        Self::stem_with(run, lead) + ".grib2"
     }
 
     fn contents(&self, run: Run, lead: Lead, _: Field) -> String {
-        Self::file_for(run, lead) + ".index"
+        Self::stem_with(run, lead) + ".index"
     }
 
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
@@ -158,8 +160,8 @@ impl Model for EuroEnsemble {
         (field.level_mb() == Some(850.0)).then(|| [Ecmwf::Ifs.file(run, lead, Field::Pressure), Ecmwf::Ifs.contents(run, lead, Field::Pressure)])
     }
 
-    fn find_beside(&self, contents: &str, run: Run, lead: Lead, _: Field) -> Result<Vec<Piece>> {
-        ecmwf::pieces_of(contents, run, &lead.in_hours().to_string(), "fc", &[("sp", "", Part::GroundPressure)])
+    fn find_beside(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Vec<Piece>> {
+        Ecmwf::Ifs.find_beside(contents, run, lead, field)
     }
 }
 

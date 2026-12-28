@@ -2,8 +2,8 @@
 //! lower 48 states in 2.5 km cells, 11 days out.
 
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, TEN_M, TWO_M, Time};
-use super::{Earlier, Found, Lead, Model, Part, Run};
+use super::noaa::{self, AS_IS, CELSIUS, GROUND, MILLIMETRES, TEN_M, TWO_M, Time};
+use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
 pub struct Nbm;
@@ -12,7 +12,7 @@ pub struct Nbm;
 const TOTAL_HOURS: u16 = 6;
 
 impl Nbm {
-    fn folder(run: Run) -> String {
+    fn prefix(run: Run) -> String {
         run.stamp("blend.%Y%m%d/%H/core/blend.t%Hz.core.f")
     }
 }
@@ -75,16 +75,16 @@ impl Model for Nbm {
     }
 
     fn listing(&self, run: Run) -> String {
-        format!("?list-type=2&prefix={}", Self::folder(run))
+        format!("?list-type=2&prefix={}", Self::prefix(run))
     }
 
     /// Alaska's and the islands' files are in the same folder.
     fn listed(&self, run: Run, key: &str) -> Option<u16> {
-        key.strip_prefix(&Self::folder(run))?.strip_suffix(".co.grib2.idx")?.parse().ok()
+        key.strip_prefix(&Self::prefix(run))?.strip_suffix(".co.grib2.idx")?.parse().ok()
     }
 
     fn file(&self, run: Run, lead: Lead, _: Field) -> String {
-        format!("{}{:03}.co.grib2", Self::folder(run), lead.in_hours())
+        format!("{}{:03}.co.grib2", Self::prefix(run), lead.in_hours())
     }
 
     fn contents(&self, run: Run, lead: Lead, field: Field) -> String {
@@ -95,12 +95,10 @@ impl Model for Nbm {
         if !self.has(run, lead, field) {
             return Err(format!("the Blend has no {} {lead} after its start", field.name()).into());
         }
-        let (now, hour) = (Time::At(lead), lead.in_hours());
-        let since = hour.saturating_sub(TOTAL_HOURS);
-        let lately = Time::Over { from: Lead::hours(since), to: lead, what: "acc" };
-        let pieces = match field {
-            Field::Precipitation => &[("APCP", GROUND, lately, AS_IS)][..],
-            Field::Snowfall => &[("ASNOW", GROUND, lately, noaa::MILLIMETRES)],
+        let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
+        let wanted = match field {
+            Field::Precipitation => &[("APCP", GROUND, Time::total(since, lead), AS_IS)][..],
+            Field::Snowfall => &[("ASNOW", GROUND, Time::total(since, lead), MILLIMETRES)],
             Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
             Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
             Field::Wind => &[("WIND", TEN_M, now, AS_IS), ("WDIR", TEN_M, now, Part::Bearing)],
@@ -109,14 +107,15 @@ impl Model for Nbm {
             Field::Moisture => &noaa::aloft(field, now),
             _ => return Err(format!("the Blend has no {}", field.name()).into()),
         };
-        let earlier = (field.is_total() && since > 0).then_some(Earlier::Rest(Lead::hours(since)));
-        Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
+        let earlier = if field.is_total() { noaa::rest(since) } else { None };
+        Ok(Found { pieces: noaa::pieces(contents, run, wanted)?, earlier })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forecast::Earlier;
 
     /// 2026-12-26 12:00 UTC.
     const RUN: Run = Run::new(1_798_286_400_000);
@@ -165,7 +164,7 @@ mod tests {
         assert_eq!(known.len(), Nbm.fields().len());
         for (field, places, earlier) in known {
             let found = Nbm.find(LIST, RUN, Lead::hours(36), field).unwrap_or_else(|e| panic!("{field:?}: {e}"));
-            assert_eq!(found.pieces.iter().map(|p| p.from).collect::<Vec<_>>(), places, "{field:?}");
+            assert_eq!(noaa::places(&found), places, "{field:?}");
             assert_eq!(found.earlier, earlier.map(|hour| Earlier::Rest(Lead::hours(hour))));
         }
         assert!(Nbm.find(LIST, RUN, Lead::hours(36), Field::Radar).is_err() && Nbm.find(LIST, RUN, Lead::hours(30), Field::Gusts).is_err());
