@@ -45,6 +45,14 @@ ZONES = {
 URLS |= {name: f"{WSOM}/{'County' if name.startswith('c_') else 'WSOM'}/" for name in ZONES}
 METRE = 1 / 40_075_017 / math.cos(math.radians(38))
 WEST, SOUTH, EAST, NORTH = -180, 7, -50, 74
+# The map's lines are kept in squares this wide, so that only those in view are drawn.
+CELL = 1 / 96
+# Steps across the world: about 60 metres each at 38°N.
+ZONE_GRID = 1 << 19
+GREAT_LAKES = ("Lake Superior", "Lake Michigan", "Lake Huron", "Lake Erie", "Lake Ontario")
+# Where the radar list's own name is misspelled, abbreviated, or no longer says which city it's for.
+AIRPORT_NAMES = {"TBWI": "Baltimore", "TCMH": "Columbus", "TDFW": "Dallas/Fort Worth", "TDJT": "West Palm Beach", "TICH": "Wichita",
+                 "TLVE": "Cleveland", "TSDF": "Louisville"}
 
 
 def merc(xy):
@@ -301,10 +309,6 @@ def zone_rings(name, code):
     return rings
 
 
-# Steps across the world: about 60 metres each at 38°N.
-ZONE_GRID = 1 << 19
-
-
 def write_zones():
     """Each zone's code, how many rings it has, and each ring's corners: the first where it is, the others as steps
     from the one before. A fire weather zone that is the same ground as the forecast zone of its code has no rings."""
@@ -325,117 +329,160 @@ def write_zones():
     print("zones", len(zones), "of them shared", shared, "corners", sum(len(r) for z in zones.values() for r in z), "bytes", (OUT / "zones.bin").stat().st_size, "from", len(raw))
 
 
-if sys.argv[2:] == ["zones"]:
-    write_zones()
-    sys.exit()
-counties = with_old_connecticut(list(area(load("cb_2023_us_county_500k.zip"))))
-simple = shapely.coverage_simplify([g for _, g in counties], 160 * METRE)
-if sys.argv[2:] == ["names"]:
-    write_names(counties, simple)
-    sys.exit()
-by_state = defaultdict(list)
-for (record, _), geometry in zip(counties, simple):
-    by_state[record["STUSPS"]].append(geometry)
-states = [shapely.coverage_union_all(g) for g in by_state.values()]
-state_lines = shared_edges(states)
-state_set = {tuple(e) for e in state_lines}
-county_lines = np.array([e for e in shared_edges(simple) if tuple(e) not in state_set])
+def state_and_county_lines(counties, simple):
+    """The states, the borders between them, and those between counties that aren't also a state's."""
+    by_state = defaultdict(list)
+    for (record, _), geometry in zip(counties, simple):
+        by_state[record["STUSPS"]].append(geometry)
+    states = [shapely.coverage_union_all(g) for g in by_state.values()]
+    state_lines = shared_edges(states)
+    state_set = {tuple(e) for e in state_lines}
+    county_lines = np.array([e for e in shared_edges(simple) if tuple(e) not in state_set])
+    return states, state_lines, county_lines
 
-us = unary_union(states)
-countries = list(area(load("ne_10m_admin_0_countries_lakes.zip")))
-ne_us = unary_union([g for r, g in countries if r["ADM0_A3"] == "USA"])
-abroad = unary_union([g for r, g in countries if r["ADM0_A3"] not in ("USA", "PRI", "VIR")])
-border = ne_us.boundary.intersection(abroad.buffer(20 * METRE))
-seam = border.buffer(5000 * METRE)
-lakes = unary_union([g for r, g in area(load("ne_10m_lakes.zip", lambda r: r["scalerank"] <= 4))
-                     if r["name"] not in ("Lake Superior", "Lake Michigan", "Lake Huron", "Lake Erie", "Lake Ontario")])
-land = unary_union([us, abroad.simplify(200 * METRE), seam]).difference(lakes)
-land = unary_union([p for p in polygons(land) if p.area > (900 * METRE) ** 2]).simplify(60 * METRE)
-national = us.boundary.intersection(seam)
 
-vertices, indices = [], []
-for polygon in polygons(land):
-    rings = [np.asarray(r.coords)[:-1] for r in [polygon.exterior, *polygon.interiors]]
-    points = np.vstack(rings)
-    tris = mapbox_earcut.triangulate_float64(points, np.cumsum([len(r) for r in rings]).astype(np.uint32))
-    indices.append(tris + sum(map(len, vertices)))
-    vertices.append(points)
-vertices, indices = np.vstack(vertices) - ORIGIN, np.concatenate(indices).astype("<u4")
+def land_and_border(states):
+    """All the land, without its larger lakes, and where the states meet Canada and Mexico."""
+    us = unary_union(states)
+    countries = list(area(load("ne_10m_admin_0_countries_lakes.zip")))
+    ne_us = unary_union([g for r, g in countries if r["ADM0_A3"] == "USA"])
+    abroad = unary_union([g for r, g in countries if r["ADM0_A3"] not in ("USA", "PRI", "VIR")])
+    border = ne_us.boundary.intersection(abroad.buffer(20 * METRE))
+    seam = border.buffer(5000 * METRE)
+    lakes = unary_union([g for r, g in area(load("ne_10m_lakes.zip", lambda r: r["scalerank"] <= 4))
+                         if r["name"] not in GREAT_LAKES])
+    land = unary_union([us, abroad.simplify(200 * METRE), seam]).difference(lakes)
+    land = unary_union([p for p in polygons(land) if p.area > (900 * METRE) ** 2]).simplify(60 * METRE)
+    return land, us.boundary.intersection(seam)
 
-roads = []
-for _, geometry in load("tl_2023_us_primaryroads.zip", lambda r: r["RTTYP"] == "I"):
-    line = shapely.transform(shape(geometry), merc).simplify(90 * METRE)
-    roads.append(line)
-merged = linemerge([part for r in roads for part in lines(r)])
 
-coast = segments([shapely.LineString(r.coords) for p in polygons(land) for r in [p.exterior, *p.interiors]])
-layers = [coast, county_lines, np.vstack([state_lines, segments(lines(national))]), segments(lines(merged))]
+def triangles(land):
+    """The corners of the land, from ORIGIN, and which three make each triangle that fills it."""
+    vertices, indices = [], []
+    for polygon in polygons(land):
+        rings = [np.asarray(r.coords)[:-1] for r in [polygon.exterior, *polygon.interiors]]
+        points = np.vstack(rings)
+        tris = mapbox_earcut.triangulate_float64(points, np.cumsum([len(r) for r in rings]).astype(np.uint32))
+        indices.append(tris + sum(map(len, vertices)))
+        vertices.append(points)
+    return np.vstack(vertices) - ORIGIN, np.concatenate(indices).astype("<u4")
 
-CELL = 1 / 96
-chunks, table = [], []
-start = 0
-for layer, segs in enumerate(layers):
-    cells = defaultdict(list)
-    for s in segs - np.tile(ORIGIN, 2):
-        cells[int(s[0] // CELL), int(s[1] // CELL)].append(s)
-    for members in cells.values():
-        m = np.array(members)
-        lo, hi = np.minimum(m[:, :2], m[:, 2:]).min(0), np.maximum(m[:, :2], m[:, 2:]).max(0)
-        table.append(struct.pack("<4f3I", *lo, *hi, layer, start, len(m)))
-        chunks.append(m.astype("<f4"))
-        start += len(m)
 
-with open(OUT / "basemap.bin", "wb") as f:
-    f.write(struct.pack("<4I", len(vertices), len(indices), len(table), start))
-    f.write(vertices.astype("<f4").tobytes() + indices.tobytes() + b"".join(table) + np.vstack(chunks).tobytes())
-print("land", len(vertices), len(indices) // 3, "segments", [len(x) for x in layers], "cells", len(table))
+def interstates():
+    roads = []
+    for _, geometry in load("tl_2023_us_primaryroads.zip", lambda r: r["RTTYP"] == "I"):
+        line = shapely.transform(shape(geometry), merc).simplify(90 * METRE)
+        roads.append(line)
+    return linemerge([part for r in roads for part in lines(r)])
 
-# Natural Earth ranks cities by metro population; Census adds every incorporated US town.
-places = {}
-metros = []
-for r, _ in load("ne_10m_populated_places.zip", lambda r: r["ADM0_A3"] in ("USA", "PRI", "CAN", "MEX", "CUB", "BHS")):
-    lon, lat = r["LONGITUDE"], r["LATITUDE"]
-    if WEST < lon < EAST and SOUTH < lat < NORTH:
-        metros.append((r["NAME"], lat, lon, int(r["POP_MAX"])))
-populations = {r["STATE"] + r["PLACE"]: int(r["POPESTIMATE2023"])
-               for r in csv.DictReader(open(fetch("sub-est2023.csv"), encoding="latin-1")) if r["SUMLEV"] == "162"}
-with zipfile.ZipFile(fetch("2023_Gaz_place_national.zip")) as z:
-    gazetteer = z.read(z.namelist()[0]).decode("utf-8-sig")
-for r in csv.DictReader(io.StringIO(gazetteer), delimiter="\t"):
-    r = {k.strip(): v.strip() for k, v in r.items() if k}
-    population = populations.get(r["GEOID"], 0)
-    if population < 1500:
-        continue
-    name = r["NAME"].removesuffix(" (balance)")
+
+def in_cells(layers):
+    """The segments of every layer, sorted into cells, and a table of where each cell's are and what they span."""
+    chunks, table, start = [], [], 0
+    for layer, segs in enumerate(layers):
+        cells = defaultdict(list)
+        for s in segs - np.tile(ORIGIN, 2):
+            cells[int(s[0] // CELL), int(s[1] // CELL)].append(s)
+        for members in cells.values():
+            m = np.array(members)
+            lo, hi = np.minimum(m[:, :2], m[:, 2:]).min(0), np.maximum(m[:, :2], m[:, 2:]).max(0)
+            table.append(struct.pack("<4f3I", *lo, *hi, layer, start, len(m)))
+            chunks.append(m.astype("<f4"))
+            start += len(m)
+    return table, chunks, start
+
+
+def write_basemap(counties, simple):
+    states, state_lines, county_lines = state_and_county_lines(counties, simple)
+    land, border = land_and_border(states)
+    vertices, indices = triangles(land)
+    coast = segments([shapely.LineString(r.coords) for p in polygons(land) for r in [p.exterior, *p.interiors]])
+    layers = [coast, county_lines, np.vstack([state_lines, segments(lines(border))]), segments(lines(interstates()))]
+    table, chunks, total = in_cells(layers)
+    with open(OUT / "basemap.bin", "wb") as f:
+        f.write(struct.pack("<4I", len(vertices), len(indices), len(table), total))
+        f.write(vertices.astype("<f4").tobytes() + indices.tobytes() + b"".join(table) + np.vstack(chunks).tobytes())
+    print("land", len(vertices), len(indices) // 3, "segments", [len(x) for x in layers], "cells", len(table))
+
+
+def metro_areas():
+    metros = []
+    for r, _ in load("ne_10m_populated_places.zip", lambda r: r["ADM0_A3"] in ("USA", "PRI", "CAN", "MEX", "CUB", "BHS")):
+        lon, lat = r["LONGITUDE"], r["LATITUDE"]
+        if WEST < lon < EAST and SOUTH < lat < NORTH:
+            metros.append((r["NAME"], lat, lon, int(r["POP_MAX"])))
+    return metros
+
+
+def town_name(full):
+    """A town as people call it: "Nashville", from "Nashville-Davidson metropolitan government (balance)"."""
+    name = full.removesuffix(" (balance)")
     for suffix in (" city", " town", " village", " borough", " municipality", " metropolitan government", " metro government",
                    " consolidated government", " unified government", " urban county"):
         name = name.removesuffix(suffix)
-    if "(balance)" in r["NAME"] or "government" in r["NAME"] or "urban county" in r["NAME"]:
+    if "(balance)" in full or "government" in full or "urban county" in full:
         name = name.split("-")[0].split("/")[0]
-    lat, lon = float(r["INTPTLAT"]), float(r["INTPTLONG"])
-    if WEST < lon < EAST:
-        places[name, round(lat, 4), round(lon, 4)] = population
-for name, lat, lon, population in metros:
-    twin = next((k for k in places if k[0] == name and abs(k[1] - lat) < 0.4 and abs(k[2] - lon) < 0.4), None)
-    key = twin or (name, round(lat, 4), round(lon, 4))
-    places[key] = max(places.get(key, 0), population)
-ranked = sorted(places.items(), key=lambda p: -p[1])
-(OUT / "places.tsv").write_text("".join(f"{n}\t{a}\t{o}\t{p}\n" for (n, a, o), p in ranked))
+    return name
 
-request = urllib.request.Request("https://api.weather.gov/radar/stations", headers={"User-Agent": "doppler-basemap"})
-# Where the list's own name is misspelled, abbreviated, or no longer says which city it's for.
-AIRPORT_NAMES = {"TBWI": "Baltimore", "TCMH": "Columbus", "TDFW": "Dallas/Fort Worth", "TDJT": "West Palm Beach", "TICH": "Wichita",
-                 "TLVE": "Cleveland", "TSDF": "Louisville"}
-sites, airports = [], []
-for f in json.load(urllib.request.urlopen(request))["features"]:
-    p, (lon, lat) = f["properties"], f["geometry"]["coordinates"]
-    row = (p["id"], AIRPORT_NAMES.get(p["id"], re.sub(r",(?=\S)", ", ", p["name"])), round(lat, 5), round(lon, 5), round(p["elevation"]["value"] or 0))
-    if p["stationType"] == "WSR-88D" and -180 < lon < -60:
-        sites.append(row)
-    elif p["stationType"] == "TDWR":
-        airports.append((*row, "airport"))
-# The airports' radars go last, which the map counts on to draw them apart.
-(OUT / "sites.tsv").write_text("".join("\t".join(map(str, s)) + "\n" for s in sorted(sites) + sorted(airports)))
-print("places", len(places), "sites", len(sites))
-write_names(counties, simple)
-write_zones()
+
+def census_towns():
+    """How many people live in every incorporated US town of some size, by its name and where it is."""
+    populations = {r["STATE"] + r["PLACE"]: int(r["POPESTIMATE2023"])
+                   for r in csv.DictReader(open(fetch("sub-est2023.csv"), encoding="latin-1")) if r["SUMLEV"] == "162"}
+    with zipfile.ZipFile(fetch("2023_Gaz_place_national.zip")) as z:
+        gazetteer = z.read(z.namelist()[0]).decode("utf-8-sig")
+    places = {}
+    for r in csv.DictReader(io.StringIO(gazetteer), delimiter="\t"):
+        r = {k.strip(): v.strip() for k, v in r.items() if k}
+        population = populations.get(r["GEOID"], 0)
+        if population < 1500:
+            continue
+        lat, lon = float(r["INTPTLAT"]), float(r["INTPTLONG"])
+        if WEST < lon < EAST:
+            places[town_name(r["NAME"]), round(lat, 4), round(lon, 4)] = population
+    return places
+
+
+def write_places():
+    """Natural Earth ranks cities by metro population; Census adds every incorporated US town."""
+    metros, places = metro_areas(), census_towns()
+    for name, lat, lon, population in metros:
+        twin = next((k for k in places if k[0] == name and abs(k[1] - lat) < 0.4 and abs(k[2] - lon) < 0.4), None)
+        key = twin or (name, round(lat, 4), round(lon, 4))
+        places[key] = max(places.get(key, 0), population)
+    ranked = sorted(places.items(), key=lambda p: -p[1])
+    (OUT / "places.tsv").write_text("".join(f"{n}\t{a}\t{o}\t{p}\n" for (n, a, o), p in ranked))
+    print("places", len(places))
+
+
+def write_sites():
+    request = urllib.request.Request("https://api.weather.gov/radar/stations", headers={"User-Agent": "doppler-basemap"})
+    sites, airports = [], []
+    for f in json.load(urllib.request.urlopen(request))["features"]:
+        p, (lon, lat) = f["properties"], f["geometry"]["coordinates"]
+        row = (p["id"], AIRPORT_NAMES.get(p["id"], re.sub(r",(?=\S)", ", ", p["name"])), round(lat, 5), round(lon, 5), round(p["elevation"]["value"] or 0))
+        if p["stationType"] == "WSR-88D" and -180 < lon < -60:
+            sites.append(row)
+        elif p["stationType"] == "TDWR":
+            airports.append((*row, "airport"))
+    # The airports' radars go last, which the map counts on to draw them apart.
+    (OUT / "sites.tsv").write_text("".join("\t".join(map(str, s)) + "\n" for s in sorted(sites) + sorted(airports)))
+    print("sites", len(sites))
+
+
+def main(only):
+    if only == ["zones"]:
+        return write_zones()
+    counties = with_old_connecticut(list(area(load("cb_2023_us_county_500k.zip"))))
+    simple = shapely.coverage_simplify([g for _, g in counties], 160 * METRE)
+    if only == ["names"]:
+        return write_names(counties, simple)
+    write_basemap(counties, simple)
+    write_places()
+    write_sites()
+    write_names(counties, simple)
+    write_zones()
+
+
+if __name__ == "__main__":
+    main(sys.argv[2:])
