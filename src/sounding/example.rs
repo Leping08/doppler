@@ -85,9 +85,9 @@ pub enum Example {
 impl Example {
     pub fn profile(self) -> Profile {
         let (rows, ground_m): (&[Row], f64) = match self {
-            Self::Stormy => (&STORMY, 360.0),
-            Self::Capped => (&CAPPED, 980.0),
-            Self::Icy => (&ICY, 180.0),
+            Example::Stormy => (&STORMY, 360.0),
+            Example::Capped => (&CAPPED, 980.0),
+            Example::Icy => (&ICY, 180.0),
         };
         // Each level is as far over the last as the weight of air between them says, near enough for a picture.
         let mut height_m = ground_m;
@@ -114,5 +114,5 @@ impl Example {
 
 /// As if it were from the RAP for the HRRR's run on the map.
 pub fn choice(run: Run, hour: u16) -> Choice {
-    Choice { ask: Want { maker: Maker::Rap, run, hour, corner: [0, 0] }, other: Other::Parent, older: Older::No }
+    Choice { want: Want { maker: Maker::Rap, run, hour, corner: [0, 0] }, other: Other::Parent, older: Older::No }
 }
