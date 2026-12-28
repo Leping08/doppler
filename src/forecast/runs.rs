@@ -59,6 +59,20 @@ pub struct Stand {
     pub has: Option<Result<Source, Why>>,
 }
 
+impl Stand {
+    /// It's known to have nothing for the time.
+    fn is_ruled_out(&self) -> bool {
+        matches!(self.has, Some(Err(_)))
+    }
+}
+
+/// Word of a run, and when that came.
+struct Heard {
+    model: usize,
+    listed: Listed,
+    at_ms: i64,
+}
+
 /// The run on show in place of the newest.
 struct Chosen {
     ms: i64,
@@ -87,8 +101,8 @@ pub struct Older {
     steps: i32,
     /// The list of runs is open in its card.
     pub listing: bool,
-    /// Every run there has been word of, by its model, and when that was.
-    heard: Vec<(usize, Listed, i64)>,
+    /// Every run there has been word of.
+    heard: Vec<Heard>,
     /// What the feed was last told to look for.
     asked: Vec<(usize, Run)>,
 }
@@ -136,8 +150,8 @@ impl Forecast {
     /// The same, if a newer run has the time on show. Playing the runs ends on one that none is newer than.
     pub fn older_run(&self, now_ms: i64) -> Option<i64> {
         let chosen = self.chosen_run()?;
-        let is_newest = || self.step(now_ms).and_then(|step| self.newest_at(step.ms)).is_some_and(|newest| newest.run.ms <= chosen);
-        (!(self.older.through == Through::Runs && is_newest())).then_some(chosen)
+        let is_newest = || self.time_on_show(now_ms).and_then(|at| self.newest_at(at)).is_some_and(|newest| newest.run.ms <= chosen);
+        (!(self.goes_by_runs() && is_newest())).then_some(chosen)
     }
 
     /// The run that a half is on, even if it has nothing for the time.
@@ -162,7 +176,7 @@ impl Forecast {
 
     /// Pictures must be from the very run they're said to be, or going through the runs would show some twice.
     pub(super) fn is_exact(&self) -> bool {
-        self.older.chosen.is_some() || self.older.through == Through::Runs
+        self.older.chosen.is_some() || self.goes_by_runs()
     }
 
     fn newest_runs(&self) -> &[Listed] {
@@ -179,6 +193,11 @@ impl Forecast {
             .find(|from| !is_live || self.fault(&self.frame(self.model, *from)).is_none())
     }
 
+    /// When the run that a time comes from started: the one that was chosen, or else the newest that has it.
+    pub fn run_on_show(&self, at: i64) -> Option<i64> {
+        self.chosen_run().or(self.newest_at(at).map(|newest| newest.run.ms))
+    }
+
     // ---- one run
 
     /// The files a run may have by now, the finer first.
@@ -188,7 +207,7 @@ impl Forecast {
     }
 
     fn listed(&self, run: Run) -> Option<&Listed> {
-        let heard = self.older.heard.iter().filter(|heard| heard.0 == self.model).map(|heard| &heard.1);
+        let heard = self.older.heard.iter().filter(|heard| heard.model == self.model).map(|heard| &heard.listed);
         heard.chain(&self.runs[self.model]).find(|listed| listed.run == run)
     }
 
@@ -228,24 +247,31 @@ impl Forecast {
             files.push(self.listed(run)?);
         }
         let mut why = Why::Lacks;
-        for listed in files {
-            let Some(from) = source_at(self.model, listed, field, at) else { continue };
-            match self.beside_newest(listed, from, field, &mut Schedules::new()) {
-                Err(not) => why = not,
-                Ok(from) => match self.fault(&self.frame(self.model, from)) {
-                    None => return Some(Ok(from)),
-                    Some(Fault::Missing) => why = Why::Gone,
-                    Some(Fault::Damaged) => why = Why::Damaged,
-                },
+        for found in files.into_iter().filter_map(|listed| self.found_in(listed, field, at)) {
+            match found {
+                Ok(from) => return Some(Ok(from)),
+                Err(reason) => why = reason,
             }
         }
         Some(Err(why))
     }
 
+    /// What one of a run's files has for a moment, or why that can't be shown. `None` if it lacks that moment.
+    fn found_in(&self, listed: &Listed, field: Field, at: i64) -> Option<Result<Source, Why>> {
+        let from = source_at(self.model, listed, field, at)?;
+        let from = self.beside_newest(listed, from, field, &mut Schedules::new());
+        Some(from.and_then(|from| match self.fault(&self.frame(self.model, from)) {
+            None => Ok(from),
+            Some(Fault::Missing) => Err(Why::Gone),
+            Some(Fault::Damaged) => Err(Why::Damaged),
+        }))
+    }
+
     /// The hours a chosen run has for itself. The one on show stays even if the run has nothing for it, to say so.
     pub(super) fn own_steps(&self, ms: i64, now_ms: i64) -> Vec<Step> {
         let field = self.field();
-        let (mut own, mut schedules): (BTreeMap<i64, Option<Source>>, Schedules) = Default::default();
+        let mut own: BTreeMap<i64, Option<Source>> = BTreeMap::new();
+        let mut schedules = Schedules::new();
         for listed in self.files(ms, now_ms).filter_map(|run| self.listed(run)) {
             for at in listed.leads.iter().map(|lead| listed.run.at(*lead)).filter(|at| *at > now_ms) {
                 let from = source_at(self.model, listed, field, at)
@@ -284,7 +310,7 @@ impl Forecast {
     /// The runs that the user wants to know about. Nobody else's are worth asking the servers for.
     fn sought(&self, at: i64, list_shows: bool, now_ms: i64) -> Vec<Stand> {
         let mut stands = self.stands(at, now_ms);
-        if !(list_shows && self.older.listing || self.older.steps != 0 || self.older.through == Through::Runs) {
+        if !(list_shows && self.older.listing || self.older.steps != 0 || self.goes_by_runs()) {
             stands.retain(|stand| Some(stand.ms) == self.chosen_run());
         }
         stands
@@ -292,31 +318,35 @@ impl Forecast {
 
     /// The runs to look for, newest first: those there's no word of, or that weren't all out a while ago.
     fn to_look_for(&self, list_shows: bool, now_ms: i64) -> Vec<(usize, Run)> {
-        let Some(at) = self.step(now_ms).map(|step| step.ms).filter(|_| self.on && self.beside.is_none()) else { return Vec::new() };
-        let model = MODELS[self.model];
-        let is_known = |run: &Run| match self.runs[self.model].iter().any(|listed| listed.run == *run) {
-            // The feed keeps up with these by itself.
-            true => true,
-            false => self.older.heard.iter().any(|(id, listed, ms)| {
-                *id == self.model && listed.run == *run && (now_ms - ms < LOOK_AGAIN_MS || listed.leads.len() == model.leads(*run).len())
-            }),
-        };
+        let Some(at) = self.time_on_show(now_ms).filter(|_| self.on && self.beside.is_none()) else { return Vec::new() };
         let mut sought = Vec::new();
         for stand in self.sought(at, list_shows, now_ms) {
             // A run that isn't there has no finer files either.
             let is_gone = self.listed(Run::new(stand.ms)).is_some_and(|listed| listed.leads.is_empty());
             let mut files: Vec<Run> = self.files(stand.ms, now_ms).filter(|run| !(run.fine && is_gone)).collect();
             files.reverse();
-            sought.extend(files.into_iter().filter(|run| !is_known(run)).map(|run| (self.model, run)));
+            sought.extend(files.into_iter().filter(|run| !self.is_known(*run, now_ms)).map(|run| (self.model, run)));
         }
         sought
     }
 
+    /// Whether there's no need to look for a run: the feed keeps up with it by itself, or there was word of all of it, or of some
+    /// just now.
+    fn is_known(&self, run: Run, now_ms: i64) -> bool {
+        let is_whole = |listed: &Listed| listed.leads.len() == MODELS[self.model].leads(run).len();
+        self.runs[self.model].iter().any(|listed| listed.run == run)
+            || self
+                .older
+                .heard
+                .iter()
+                .any(|heard| heard.model == self.model && heard.listed.run == run && (now_ms - heard.at_ms < LOOK_AGAIN_MS || is_whole(&heard.listed)))
+    }
+
     /// Where the run on show comes among those that have its time, from the oldest, and how many there are.
     pub fn run_position(&self, now_ms: i64) -> Option<(usize, usize)> {
-        let at = self.step(now_ms)?.ms;
+        let at = self.time_on_show(now_ms)?;
         let stands = self.stands(at, now_ms);
-        let on_show = self.chosen_run().or(self.newest_at(at).map(|newest| newest.run.ms))?;
+        let on_show = self.run_on_show(at)?;
         if stands.iter().any(|stand| stand.has.is_none()) {
             return None;
         }
@@ -326,17 +356,17 @@ impl Forecast {
 
     /// There may be a run before the one on show with its time.
     pub fn may_have_older(&self, now_ms: i64) -> bool {
-        let Some(at) = self.step(now_ms).map(|step| step.ms) else { return false };
-        let Some(on_show) = self.chosen_run().or(self.newest_at(at).map(|newest| newest.run.ms)) else { return false };
-        self.stands(at, now_ms).iter().any(|stand| stand.ms < on_show && !matches!(stand.has, Some(Err(_))))
+        let Some(at) = self.time_on_show(now_ms) else { return false };
+        let Some(on_show) = self.run_on_show(at) else { return false };
+        self.stands(at, now_ms).iter().any(|stand| stand.ms < on_show && !stand.is_ruled_out())
     }
 
     /// What playing and loading go through, in order, and where in that the map is.
     pub(super) fn reel(&self, now_ms: i64) -> (Vec<Step>, usize) {
         let steps = self.steps(now_ms);
         let index = self.index(&steps);
-        let Some(at) = steps.get(index).map(|step| step.ms).filter(|_| self.older.through == Through::Runs) else { return (steps, index) };
-        let runs: Vec<Step> = self.stands(at, now_ms).iter().rev().filter_map(|stand| Some(Step { ms: at, from: [Some(stand.has?.ok()?), None] })).collect();
+        let Some(at) = steps.get(index).map(|step| step.ms).filter(|_| self.goes_by_runs()) else { return (steps, index) };
+        let runs: Vec<Step> = self.stands(at, now_ms).iter().rev().filter_map(|stand| Some(Step::alone(Side::Left, at, stand.has?.ok()?))).collect();
         let on_show = self.chosen_run().unwrap_or(i64::MAX);
         let before = runs.partition_point(|step| step.source(Side::Left).is_some_and(|from| from.run.ms < on_show));
         let index = if self.older.starting { 0 } else { before.min(runs.len().saturating_sub(1)) };
@@ -347,7 +377,7 @@ impl Forecast {
     pub fn timeline(&self, now_ms: i64) -> Vec<Step> {
         match &self.older.chosen {
             Some(chosen) if self.plays_runs() => {
-                self.newest_of(self.model, &chosen.newest, now_ms).into_iter().map(|(ms, from)| Step { ms, from: [Some(from), None] }).collect()
+                self.newest_of(self.model, &chosen.newest, now_ms).into_iter().map(|(ms, from)| Step::alone(Side::Left, ms, from)).collect()
             }
             _ => self.steps(now_ms),
         }
@@ -362,19 +392,16 @@ impl Forecast {
         if is_newest && !self.is_playing() {
             return self.forget_run(now_ms);
         }
-        let newest = match self.older.chosen.take() {
-            Some(chosen) => chosen.newest,
-            // Without the hours that couldn't be read, since what's newest at each is settled now.
-            None => {
-                let field = self.field();
-                let is_fine = |run: Run, lead: Lead| self.fault(&Frame { model: self.model, field, run, lead, since: Lead::START }).is_none();
-                self.runs[self.model]
-                    .iter()
-                    .map(|listed| Listed { run: listed.run, leads: listed.leads.iter().copied().filter(|lead| is_fine(listed.run, *lead)).collect() })
-                    .collect()
-            }
-        };
+        let newest = self.older.chosen.take().map_or_else(|| self.settled_runs(), |chosen| chosen.newest);
         self.older.chosen = Some(Chosen { ms, newest });
+    }
+
+    /// The newest runs without the hours that couldn't be read, since what's newest at each is settled as they're left.
+    fn settled_runs(&self) -> Vec<Listed> {
+        let field = self.field();
+        let can_be_read = |run: Run, lead: Lead| self.fault(&Frame { model: self.model, field, run, lead, since: Lead::START }).is_none();
+        let settled = |listed: &Listed| Listed { run: listed.run, leads: listed.leads.iter().copied().filter(|lead| can_be_read(listed.run, *lead)).collect() };
+        self.runs[self.model].iter().map(settled).collect()
     }
 
     /// Goes back to the newest run for each hour, with nothing left of the older ones but what's known of them.
@@ -389,7 +416,7 @@ impl Forecast {
     /// Leaves off playing the runs, on the one that's on show.
     pub(super) fn rest_on_run(&mut self, now_ms: i64) {
         self.older.starting = false;
-        if self.older.through == Through::Runs && self.older_run(now_ms).is_none() {
+        if self.goes_by_runs() && self.older_run(now_ms).is_none() {
             self.forget_run(now_ms);
         }
         self.older.paused = self.older.chosen.is_some();
@@ -404,44 +431,43 @@ impl Forecast {
     /// Takes the steps asked for, as far as it's known which runs there are. Says whether there was none to go back to.
     fn take_steps(&mut self, now_ms: i64) -> bool {
         while self.older.steps != 0 {
-            let Some(at) = self.step(now_ms).map(|step| step.ms) else { return false };
-            let Some(on_show) = self.chosen_run().or(self.newest_at(at).map(|newest| newest.run.ms)) else { return false };
-            let back = self.older.steps < 0;
-            let mut stands = self.stands(at, now_ms);
-            stands.retain(|stand| if back { stand.ms < on_show } else { stand.ms > on_show });
-            if !back {
-                stands.reverse();
-            }
-            // Those with nothing for this time are passed over, but one that hasn't been looked for might have it.
-            match stands.iter().find(|stand| !matches!(stand.has, Some(Err(_)))) {
-                Some(Stand { has: None, .. }) => return false,
-                Some(stand) => {
-                    self.older.steps -= self.older.steps.signum();
-                    self.show_run(stand.ms, at, now_ms);
+            let Some(at) = self.time_on_show(now_ms) else { return false };
+            let Some(on_show) = self.run_on_show(at) else { return false };
+            let goes_back = self.older.steps < 0;
+            let Some(next) = self.next_run(on_show, goes_back, at, now_ms) else {
+                self.older.steps = 0;
+                if !goes_back || self.older.chosen.is_none() {
+                    self.forget_run(now_ms);
                 }
-                None => {
-                    self.older.steps = 0;
-                    if !back || self.older.chosen.is_none() {
-                        self.forget_run(now_ms);
-                    }
-                    return back;
-                }
+                return goes_back;
+            };
+            if next.has.is_none() {
+                return false;
             }
+            self.older.steps -= self.older.steps.signum();
+            self.show_run(next.ms, at, now_ms);
         }
         false
+    }
+
+    /// The nearest run before or after another for a time. Those with nothing for it are passed over, but one that hasn't been
+    /// looked for might have it.
+    fn next_run(&self, from: i64, goes_back: bool, at: i64, now_ms: i64) -> Option<Stand> {
+        let mut stands = self.stands(at, now_ms).into_iter().filter(|stand| !stand.is_ruled_out());
+        if goes_back { stands.find(|stand| stand.ms < from) } else { stands.rfind(|stand| stand.ms > from) }
     }
 
     // ---- what's heard
 
     pub(super) fn hear_of_run(&mut self, model: usize, listed: &Listed, now_ms: i64) {
-        self.older.heard.retain(|heard| (heard.0, heard.1.run) != (model, listed.run));
-        self.older.heard.push((model, listed.clone(), now_ms));
+        self.older.heard.retain(|heard| (heard.model, heard.listed.run) != (model, listed.run));
+        self.older.heard.push(Heard { model, listed: listed.clone(), at_ms: now_ms });
         self.older.asked.retain(|asked| *asked != (model, listed.run));
     }
 
     /// Drops runs whose last hour has passed.
     pub(super) fn tidy_runs(&mut self, now_ms: i64) {
-        self.older.heard.retain(|(model, listed, _)| listed.run.at(Lead::hours(MODELS[*model].furthest())) > now_ms);
+        self.older.heard.retain(|heard| heard.listed.run.at(Lead::hours(MODELS[heard.model].furthest())) > now_ms);
     }
 }
 
@@ -454,7 +480,7 @@ impl State {
     /// Shows a run's own forecast, for the time that's on show.
     pub fn choose_run(&mut self, ms: i64) {
         let now = now_ms();
-        let Some(at) = self.forecast.step(now).map(|step| step.ms).filter(|_| self.can_change_run()) else { return };
+        let Some(at) = self.forecast.time_on_show(now).filter(|_| self.can_change_run()) else { return };
         self.forecast.next_frame = None;
         self.forecast.go_by_hours(now);
         self.forecast.show_run(ms, at, now);
@@ -466,9 +492,7 @@ impl State {
         if !self.forecast.on || self.forecast.is_split() {
             return;
         }
-        if self.forecast.next_frame.take().is_some() {
-            self.forecast.rest_on_run(now_ms());
-        }
+        self.pause_forecast();
         (self.forecast.older.through, self.forecast.older.paused, self.forecast.way) = (Through::Runs, false, Way::Onward);
         self.forecast.older.steps = (self.forecast.older.steps + by).clamp(-(MOST as i32), MOST as i32);
         self.steer_forecast();
@@ -488,24 +512,27 @@ impl State {
         self.steer_forecast();
     }
 
-    /// Plays the runs for the time on show from the oldest, or from where that was paused. Or pauses them.
+    /// Plays the runs for the time on show, or pauses them.
     pub fn play_runs(&mut self) {
         if !self.can_change_run() {
             return;
         }
-        let now = now_ms();
         if self.forecast.plays_runs() {
-            self.forecast.next_frame = None;
-            self.forecast.rest_on_run(now);
+            self.pause_forecast()
         } else {
-            let resumes = self.forecast.older.paused;
-            // One hour's playing gives way to the other's.
-            let rest = if resumes { RUN_SECONDS / self.playback.pace.speed.times() } else { 0.0 };
-            (self.forecast.next_frame, self.forecast.rounds, self.forecast.way) = (Some(self.now + rest), 0, Way::Onward);
-            (self.forecast.older.through, self.forecast.older.starting) = (Through::Runs, !resumes);
-            (self.forecast.older.paused, self.forecast.older.steps) = (false, 0);
+            self.go_through_runs()
         }
         self.steer_forecast();
+    }
+
+    /// From the oldest run, or from where they were paused.
+    fn go_through_runs(&mut self) {
+        let resumes = self.forecast.older.paused;
+        // One hour's playing gives way to the other's.
+        let rest = if resumes { RUN_SECONDS / self.playback.pace.speed.times() } else { 0.0 };
+        (self.forecast.next_frame, self.forecast.rounds, self.forecast.way) = (Some(self.now + rest), 0, Way::Onward);
+        (self.forecast.older.through, self.forecast.older.starting) = (Through::Runs, !resumes);
+        (self.forecast.older.paused, self.forecast.older.steps) = (false, 0);
     }
 
     /// Starts playing the runs once they've been looked for and the oldest one's picture is here. Says whether anything changed.
@@ -516,8 +543,7 @@ impl State {
         }
         let (runs, _) = self.forecast.reel(now);
         let [oldest, _, ..] = &runs[..] else {
-            self.forecast.next_frame = None;
-            self.forecast.rest_on_run(now);
+            self.pause_forecast();
             self.say("Only one run has this time");
             return true;
         };
@@ -555,7 +581,7 @@ impl State {
     pub fn show_example_runs(&mut self, runs: Vec<Listed>) {
         let (now, forecast) = (now_ms(), &mut self.forecast);
         runs.iter().for_each(|listed| forecast.hear_of_run(forecast.model, listed, now));
-        let Some(at) = forecast.step(now).map(|step| step.ms) else { return };
+        let Some(at) = forecast.time_on_show(now) else { return };
         for from in forecast.stands(at, now).iter().filter_map(|stand| stand.has?.ok()) {
             let frame = forecast.frame(forecast.model, from);
             if !forecast.holds(&frame) {
@@ -799,7 +825,7 @@ mod tests {
     #[test]
     fn a_step_waits_until_it_is_known_which_run_that_is() {
         let mut f = hrrr(Field::Wind, 5 * 60);
-        f.older.heard.retain(|heard| heard.1.run.ms != hours(-1));
+        f.older.heard.retain(|heard| heard.listed.run.ms != hours(-1));
         f.runs[0].truncate(1);
         assert!(!step(&mut f, -1));
         assert_eq!((shown(&f), f.older.steps, f.chosen_run()), ((5 * 60, Some(0)), -1, None));
@@ -1009,7 +1035,7 @@ mod tests {
     #[test]
     fn a_lost_connection_keeps_what_is_here_and_tries_the_rest_again() {
         let mut f = hrrr(Field::Wind, 5 * 60);
-        f.older.heard.retain(|heard| heard.1.run.ms > hours(-2));
+        f.older.heard.retain(|heard| heard.listed.run.ms > hours(-2));
         step(&mut f, -2);
         assert_eq!((shown(&f), f.older.steps), ((5 * 60, Some(-1)), -1));
         f.hear(Update::Offline(0), NOW, ONCE);
