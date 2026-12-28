@@ -86,7 +86,7 @@ the spirit that carries over, not the PHP: no facades, managers, macros or docbl
 - A file opens with a `//!` line on what it's for, and goes from the public to the private: constants, types, what they do, what
   `State` does with them, the feed, helpers, tests. Comments say why, not what. A `// ---- the feed` line may part a long file.
 - A function does one thing. One that runs a process reads as a list of its steps, as `polling::Polling::step` does, and a step
-  gets its own function once it has a natural name, as `alerts::rings` does. Past about 40 lines, look for one. Leave maths that
+  gets its own function once it has a natural name, as `alerts::read::rings` does. Past about 40 lines, look for one. Leave maths that
   reads top to bottom, tables and layouts whole.
 - Return early with `let ... else { return }`, and don't nest a `match` in a `match` in a loop.
 - What answers yes or no reads as a question or a claim: `is_settled`, `has_side_panel`, `can_change_run`, `wants_clouds`. What

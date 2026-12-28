@@ -369,11 +369,12 @@ the map you left, showing the radar or the satellite, whichever was on last.
   is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
   is straight up. Both are off until you turn them on in the layers menu. While a past scan is on show, the sun is
   where it was then. `ui/sun.rs` draws the card and the ring.
-- `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
+- `alerts.rs` is what a warning is, and the list of those in force. `alerts/feed.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches. A second request, each minute, gets every other
   warning the Weather Service has, on land and at sea, which can be hundreds. The first never waits for it, and if either
   fails the app says what's missing rather than that there are no warnings. Other watches, advisories and statements aren't shown.
-- `kinds.rs` lists the kinds of warning, how pressing each is, and which share a colour. A few times a day `alerts.rs` checks them
+  `alerts/read.rs` reads the answers and joins the parts of a warning.
+- `kinds.rs` lists the kinds of warning, how pressing each is, and which share a colour. A few times a day `alerts/feed.rs` checks them
   against the Weather Service's own list, and asks for any warning that has been added since.
 - `areas.rs` holds the outlines of the Weather Service's counties, forecast zones and fire weather zones, since most of these
   warnings name zones rather than draw a shape. It joins the zones of a warning so that no border shows inside it. A zone
