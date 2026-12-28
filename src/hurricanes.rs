@@ -17,11 +17,11 @@ use rune::AppHandle;
 
 use crate::State;
 use crate::geo::{Camera, Point};
-use crate::net::{Client, Result};
+use crate::net::{self, Client, Result};
 use crate::polling::{self, Poll, Show};
 use crate::recovery::{Connection, now_ms};
 use crate::stations::KNOT;
-use advisory::Listed;
+use advisory::{Listed, Source};
 
 const LIST: &str = "https://www.nhc.noaa.gov/CurrentStorms.json";
 /// The list is a few kilobytes, and is asked for only if it has changed.
@@ -46,35 +46,35 @@ impl Strength {
     pub fn of(wind: f64) -> Self {
         // Winds are given to the nearest 5 knots.
         match (wind / KNOT).round() as i64 {
-            ..34 => Self::Depression,
-            34..64 => Self::Storm,
-            64..83 => Self::Hurricane(1),
-            83..96 => Self::Hurricane(2),
-            96..113 => Self::Hurricane(3),
-            113..137 => Self::Hurricane(4),
-            137.. => Self::Hurricane(5),
+            ..34 => Strength::Depression,
+            34..64 => Strength::Storm,
+            64..83 => Strength::Hurricane(1),
+            83..96 => Strength::Hurricane(2),
+            96..113 => Strength::Hurricane(3),
+            113..137 => Strength::Hurricane(4),
+            137.. => Strength::Hurricane(5),
         }
     }
 
     /// As the Hurricane Center marks it on a track.
     pub fn letter(self) -> &'static str {
         match self {
-            Self::Depression => "D",
-            Self::Storm => "S",
-            Self::Hurricane(category) => ["1", "2", "3", "4", "5"][category.clamp(1, 5) as usize - 1],
+            Strength::Depression => "D",
+            Strength::Storm => "S",
+            Strength::Hurricane(category) => ["1", "2", "3", "4", "5"][category.clamp(1, 5) as usize - 1],
         }
     }
 
     /// The same on every map. Dark letters are legible on all of them.
     pub fn color(self) -> [u8; 3] {
         match self {
-            Self::Depression => [120, 190, 255],
-            Self::Storm => [98, 226, 196],
-            Self::Hurricane(1) => [255, 240, 140],
-            Self::Hurricane(2) => [255, 200, 92],
-            Self::Hurricane(3) => [255, 152, 84],
-            Self::Hurricane(4) => [255, 112, 124],
-            Self::Hurricane(_) => [238, 130, 255],
+            Strength::Depression => [120, 190, 255],
+            Strength::Storm => [98, 226, 196],
+            Strength::Hurricane(1) => [255, 240, 140],
+            Strength::Hurricane(2) => [255, 200, 92],
+            Strength::Hurricane(3) => [255, 152, 84],
+            Strength::Hurricane(4) => [255, 112, 124],
+            Strength::Hurricane(_) => [238, 130, 255],
         }
     }
 }
@@ -98,38 +98,38 @@ pub enum Kind {
 impl Kind {
     fn of(code: &str) -> Self {
         match code {
-            "PC" => Self::Potential,
-            "TD" => Self::Depression,
-            "TS" => Self::Storm,
-            "SD" | "STD" => Self::SubtropicalDepression,
-            "SS" | "STS" => Self::SubtropicalStorm,
-            "HU" | "MH" => Self::Hurricane,
-            "TY" | "STY" => Self::Typhoon,
-            "PTC" | "EX" | "LO" => Self::PostTropical,
-            _ => Self::Unknown,
+            "PC" => Kind::Potential,
+            "TD" => Kind::Depression,
+            "TS" => Kind::Storm,
+            "SD" | "STD" => Kind::SubtropicalDepression,
+            "SS" | "STS" => Kind::SubtropicalStorm,
+            "HU" | "MH" => Kind::Hurricane,
+            "TY" | "STY" => Kind::Typhoon,
+            "PTC" | "EX" | "LO" => Kind::PostTropical,
+            _ => Kind::Unknown,
         }
     }
 
     fn name(self) -> &'static str {
         match self {
-            Self::Potential => "Potential Tropical Cyclone",
-            Self::Depression => "Tropical Depression",
-            Self::Storm => "Tropical Storm",
-            Self::SubtropicalDepression => "Subtropical Depression",
-            Self::SubtropicalStorm => "Subtropical Storm",
-            Self::Hurricane => "Hurricane",
-            Self::Typhoon => "Typhoon",
-            Self::PostTropical => "Post-Tropical Cyclone",
-            Self::Unknown => "Storm",
+            Kind::Potential => "Potential Tropical Cyclone",
+            Kind::Depression => "Tropical Depression",
+            Kind::Storm => "Tropical Storm",
+            Kind::SubtropicalDepression => "Subtropical Depression",
+            Kind::SubtropicalStorm => "Subtropical Storm",
+            Kind::Hurricane => "Hurricane",
+            Kind::Typhoon => "Typhoon",
+            Kind::PostTropical => "Post-Tropical Cyclone",
+            Kind::Unknown => "Storm",
         }
     }
 
     /// Where there's little room.
     pub fn short_name(self) -> &'static str {
         match self {
-            Self::Potential => "Potential storm",
-            Self::Depression => "Depression",
-            Self::PostTropical => "Post-tropical",
+            Kind::Potential => "Potential storm",
+            Kind::Depression => "Depression",
+            Kind::PostTropical => "Post-tropical",
             _ => self.name(),
         }
     }
@@ -147,34 +147,34 @@ pub enum Coast {
 impl Coast {
     fn of(code: &str) -> Option<Self> {
         Some(match code {
-            "HWR" => Self::HurricaneWarning,
-            "TWR" => Self::StormWarning,
-            "HWA" => Self::HurricaneWatch,
-            "TWA" => Self::StormWatch,
+            "HWR" => Coast::HurricaneWarning,
+            "TWR" => Coast::StormWarning,
+            "HWA" => Coast::HurricaneWatch,
+            "TWA" => Coast::StormWatch,
             _ => return None,
         })
     }
 
     pub fn is_watch(self) -> bool {
-        matches!(self, Self::HurricaneWatch | Self::StormWatch)
+        matches!(self, Coast::HurricaneWatch | Coast::StormWatch)
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::HurricaneWarning => "Hurricane warning",
-            Self::StormWarning => "Tropical storm warning",
-            Self::HurricaneWatch => "Hurricane watch",
-            Self::StormWatch => "Tropical storm watch",
+            Coast::HurricaneWarning => "Hurricane warning",
+            Coast::StormWarning => "Tropical storm warning",
+            Coast::HurricaneWatch => "Hurricane watch",
+            Coast::StormWatch => "Tropical storm watch",
         }
     }
 
     /// The Hurricane Center's own, since its maps are everywhere when a storm is near.
     pub fn color(self) -> [u8; 3] {
         match self {
-            Self::HurricaneWarning => [230, 32, 48],
-            Self::StormWarning => [44, 92, 255],
-            Self::HurricaneWatch => [255, 130, 190],
-            Self::StormWatch => [255, 226, 64],
+            Coast::HurricaneWarning => [230, 32, 48],
+            Coast::StormWarning => [44, 92, 255],
+            Coast::HurricaneWatch => [255, 130, 190],
+            Coast::StormWatch => [255, 226, 64],
         }
     }
 }
@@ -279,6 +279,11 @@ impl Hurricane {
         self.forecast.as_ref().and_then(|f| f.points.get(1..)).unwrap_or_default()
     }
 
+    /// Where it is now, then everywhere it's expected to be.
+    pub fn track(&self) -> impl Iterator<Item = Point> {
+        std::iter::once(self.at).chain(self.ahead().iter().map(|p| p.at))
+    }
+
     /// When the next advisory is due, in Unix milliseconds.
     pub fn next_ms(&self) -> i64 {
         const FIRST_MS: i64 = 3 * HOUR_MS;
@@ -296,7 +301,7 @@ impl Hurricane {
     /// Everywhere it's drawn but where it has been.
     fn reach(&self) -> impl Iterator<Item = Point> {
         let cone = self.forecast.iter().flat_map(|f| f.cone.iter().copied());
-        std::iter::once(self.at).chain(self.ahead().iter().map(|p| p.at)).chain(cone)
+        self.track().chain(cone)
     }
 }
 
@@ -321,6 +326,8 @@ pub struct Hurricanes {
     pub list: Arc<Vec<Hurricane>>,
     /// How many more there are that couldn't be read.
     pub unread: usize,
+    /// The ID of the storm whose card is open.
+    pub selected: Option<String>,
     /// When the list last answered, in Unix milliseconds.
     heard_ms: Option<i64>,
     /// The last try failed.
@@ -328,8 +335,6 @@ pub struct Hurricanes {
     /// A snapshot's storms stand in for the feed's.
     staged: bool,
     feed: Option<Sender<Show>>,
-    /// The ID of the storm whose card is open.
-    pub selected: Option<String>,
 }
 
 impl Hurricanes {
@@ -338,13 +343,24 @@ impl Hurricanes {
         self.heard_ms.is_some() || self.failed
     }
 
-    fn overdue(&self, now_ms: i64) -> bool {
+    /// No storms and no word of them are never the same thing.
+    fn news(&self, online: bool, now_ms: i64) -> News {
+        let in_doubt = self.failed || !online || self.is_overdue(now_ms);
+        match self.heard_ms {
+            None if self.failed || !online => News::Unavailable,
+            None => News::Loading,
+            Some(at) if self.list.is_empty() && self.unread == 0 => News::Quiet { since: in_doubt.then_some(at) },
+            Some(at) => News::Active { since: in_doubt.then_some(at) },
+        }
+    }
+
+    fn is_overdue(&self, now_ms: i64) -> bool {
         self.heard_ms.is_some_and(|at| (now_ms - at).abs() > OVERDUE_MS)
     }
 
     pub fn tell(&mut self, show: Show) {
         // Silence while no one was asking isn't trouble.
-        if matches!(show, Show::On | Show::Again) && self.overdue(now_ms()) && !self.staged {
+        if matches!(show, Show::On | Show::Again) && self.is_overdue(now_ms()) && !self.staged {
             (self.heard_ms, self.failed) = (None, false);
         }
         if let Some(feed) = &self.feed {
@@ -356,30 +372,27 @@ impl Hurricanes {
         if self.staged {
             return;
         }
-        self.failed = matches!(update, Update::Offline);
-        if !self.failed {
-            self.heard_ms = Some(now_ms());
-        }
-        if let Update::Storms(list, unread) = update {
-            // The map keeps what it made of a list that hasn't changed.
-            if *self.list != list {
-                self.list = Arc::new(list);
+        match update {
+            Update::Storms(list, unread) => {
+                self.mark_heard();
+                self.replace(list, unread);
             }
-            self.unread = unread;
-            if self.selected.as_ref().is_some_and(|id| self.list.iter().all(|h| h.id != *id)) {
-                self.selected = None;
-            }
+            Update::Offline => self.failed = true,
         }
     }
 
-    /// No storms and no word of them are never the same thing.
-    fn news(&self, online: bool, now_ms: i64) -> News {
-        let in_doubt = self.failed || !online || self.overdue(now_ms);
-        match self.heard_ms {
-            None if self.failed || !online => News::Unavailable,
-            None => News::Loading,
-            Some(at) if self.list.is_empty() && self.unread == 0 => News::Quiet { since: in_doubt.then_some(at) },
-            Some(at) => News::Active { since: in_doubt.then_some(at) },
+    fn mark_heard(&mut self) {
+        (self.heard_ms, self.failed) = (Some(now_ms()), false);
+    }
+
+    fn replace(&mut self, list: Vec<Hurricane>, unread: usize) {
+        // The map keeps what it made of a list that hasn't changed.
+        if *self.list != list {
+            self.list = Arc::new(list);
+        }
+        self.unread = unread;
+        if self.selected.as_ref().is_some_and(|id| self.list.iter().all(|h| h.id != *id)) {
+            self.selected = None;
         }
     }
 }
@@ -415,59 +428,8 @@ impl State {
 
     /// Runs the feed only while the storms are on the map and someone may be looking.
     pub fn tend_hurricanes(&mut self) {
-        self.hurricanes.tell(match self.layers.hurricanes {
-            true if self.is_resting() => Show::Paused,
-            on => Show::of(on),
-        });
-    }
-
-    /// Puts real storms on the map for a scene, as if their advisories came out half an hour ago.
-    fn stage_hurricanes(&mut self, examples: &[Example]) {
-        let mut list: Vec<Hurricane> = examples.iter().map(Example::read).collect();
-        for storm in &mut list {
-            let on = now_ms() - HOUR_MS / 2 - storm.issued_ms;
-            storm.now.issued_ms += on;
-            if let Some(forecast) = storm.forecast.as_mut().map(Arc::make_mut) {
-                forecast.issued_ms += on;
-                forecast.points.iter_mut().for_each(|p| p.ms += on);
-            }
-            Arc::make_mut(&mut storm.past).iter_mut().for_each(|p| p.ms += on);
-        }
-        self.layers.hurricanes = true;
-        self.hurricanes =
-            Hurricanes { list: Arc::new(sorted(list)), heard_ms: Some(now_ms()), staged: true, feed: self.hurricanes.feed.take(), ..Default::default() };
-    }
-
-    /// Two at once: Milton at its strongest, with watches and warnings on several coasts, and Leslie far out at sea.
-    pub fn show_two_hurricanes(&mut self) {
-        self.stage_hurricanes(&[MILTON, LESLIE]);
-    }
-
-    /// Nolo, about to cross 180 degrees.
-    pub fn show_hurricane_at_the_date_line(&mut self) {
-        self.stage_hurricanes(&[NOLO]);
-    }
-
-    /// Lee, no longer tropical but as strong as a hurricane, and a depression that never earned a name.
-    pub fn show_odd_hurricanes(&mut self) {
-        self.stage_hurricanes(&[LEE, NINETEEN]);
-    }
-
-    pub fn show_no_hurricanes(&mut self) {
-        self.stage_hurricanes(&[]);
-    }
-
-    /// The last word is from so many hours ago, and nothing answers now.
-    pub fn lose_hurricanes(&mut self, hours: i64) {
-        let back = hours * HOUR_MS;
-        for storm in Arc::make_mut(&mut self.hurricanes.list) {
-            storm.now.issued_ms -= back;
-            if let Some(forecast) = storm.forecast.as_mut().map(Arc::make_mut) {
-                forecast.issued_ms -= back;
-                forecast.points.iter_mut().for_each(|p| p.ms -= back);
-            }
-        }
-        (self.hurricanes.failed, self.hurricanes.heard_ms) = (true, self.hurricanes.heard_ms.map(|ms| ms - back));
+        let on = self.layers.hurricanes;
+        self.hurricanes.tell(if on && self.is_resting() { Show::Paused } else { Show::of(on) });
     }
 }
 
@@ -522,6 +484,23 @@ pub fn start(app: &AppHandle<State>) {
     });
 }
 
+/// The newest list, and what has been read of its storms' files.
+#[derive(Default)]
+struct Held {
+    tag: Option<String>,
+    listed: Vec<Listed>,
+    unread: usize,
+    forecasts: Files<Forecast>,
+    pasts: Files<Vec<Was>>,
+}
+
+/// Each storm's file of one kind by the storm's ID, with where it was read from.
+type Files<T> = HashMap<String, (Source, Arc<T>)>;
+
+/// A file and its tag, or nothing if it still has the tag it was asked for with.
+type Answer = Result<Option<(Vec<u8>, Option<String>)>>;
+type Get<'a> = &'a dyn Fn(&str, Option<&str>) -> Answer;
+
 impl Poll for Held {
     type Update = Update;
 
@@ -535,71 +514,34 @@ impl Poll for Held {
     }
 
     fn poll(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<bool> {
-        let whole = self.look(&|url, tag| client.bytes_unless(url, tag)).inspect_err(|_| publish(Update::Offline))?;
+        let whole = self.renew(&|url, tag| client.bytes_unless(url, tag)).inspect_err(|_| publish(Update::Offline))?;
         publish(Update::Storms(self.storms(), self.unread));
         Ok(whole)
     }
 }
 
-/// A file and its tag, or nothing if it still has the tag it was asked for with.
-type Answer = Result<Option<(Vec<u8>, Option<String>)>>;
-type Get<'a> = &'a dyn Fn(&str, Option<&str>) -> Answer;
-
-/// Where a past track is, and the stamp that changes with it.
-type Source = (String, String);
-
-/// The newest list, and what has been read of its storms' files, each with what it was read from.
-#[derive(Default)]
-struct Held {
-    tag: Option<String>,
-    listed: Vec<Listed>,
-    unread: usize,
-    forecasts: HashMap<String, (String, Arc<Forecast>)>,
-    pasts: HashMap<String, (Source, Arc<Vec<Was>>)>,
-}
-
 impl Held {
     /// Asks for the list and any files on it that are new. Says whether every file came: one that didn't is worth
     /// trying again for sooner, and leaves the one before it on show.
-    fn look(&mut self, get: Get<'_>) -> Result<bool> {
-        if let Some((json, tag)) = get(LIST, self.tag.as_deref())? {
-            (self.listed, self.unread) = advisory::list(&json)?;
-            // Only now: a list that can't be read must be fetched again.
-            self.tag = tag;
-            let listed = |id: &String| self.listed.iter().any(|l| l.id == *id);
-            self.forecasts.retain(|id, _| listed(id));
-            self.pasts.retain(|id, _| listed(id));
-        }
+    fn renew(&mut self, get: Get<'_>) -> Result<bool> {
+        self.renew_list(get)?;
         let mut whole = true;
-        let mut fetch = |url: &str| match get(url, None) {
-            Ok(file) => file.map(|f| f.0),
-            Err(error) => {
-                eprintln!("hurricanes: {url}: {error}");
-                // One that isn't there may be soon, but there's no hurry.
-                whole &= !crate::net::is_passing(&*error);
-                None
-            }
-        };
         for storm in &self.listed {
-            let fresh = |held: &str| storm.forecast.as_deref().is_none_or(|url| url == held);
-            if let Some(url) = storm.forecast.as_ref().filter(|_| !self.forecasts.get(&storm.id).is_some_and(|f| fresh(&f.0)))
-                && let Some(zip) = fetch(url)
-            {
-                match advisory::forecast(&zip) {
-                    Ok(forecast) => _ = self.forecasts.insert(storm.id.clone(), (url.clone(), Arc::new(forecast))),
-                    Err(error) => eprintln!("hurricanes: {url}: {error}"),
-                }
-            }
-            if let Some(from) = storm.past.as_ref().filter(|from| self.pasts.get(&storm.id).is_none_or(|p| p.0 != **from))
-                && let Some(zip) = fetch(&from.0)
-            {
-                match advisory::past(&zip) {
-                    Ok(past) => _ = self.pasts.insert(storm.id.clone(), (from.clone(), Arc::new(past))),
-                    Err(error) => eprintln!("hurricanes: {}: {error}", from.0),
-                }
-            }
+            whole &= renew_file(&mut self.forecasts, &storm.id, storm.forecast.as_ref(), advisory::forecast, get);
+            whole &= renew_file(&mut self.pasts, &storm.id, storm.past.as_ref(), advisory::past, get);
         }
         Ok(whole)
+    }
+
+    fn renew_list(&mut self, get: Get<'_>) -> Result<()> {
+        let Some((json, tag)) = get(LIST, self.tag.as_deref())? else { return Ok(()) };
+        (self.listed, self.unread) = advisory::list(&json)?;
+        // Only now: a list that can't be read must be fetched again.
+        self.tag = tag;
+        let is_listed = |id: &String| self.listed.iter().any(|storm| storm.id == *id);
+        self.forecasts.retain(|id, _| is_listed(id));
+        self.pasts.retain(|id, _| is_listed(id));
+        Ok(())
     }
 
     fn storms(&self) -> Vec<Hurricane> {
@@ -610,6 +552,25 @@ impl Held {
         };
         sorted(self.listed.iter().map(storm).collect())
     }
+}
+
+/// Fetches and reads a storm's file if it has one that isn't held yet. Says whether there's nothing to hurry back for.
+fn renew_file<T>(files: &mut Files<T>, id: &str, source: Option<&Source>, read: fn(&[u8]) -> Result<T>, get: Get<'_>) -> bool {
+    let Some(source) = source.filter(|source| files.get(id).is_none_or(|(held, _)| held != *source)) else { return true };
+    let zip = match get(&source.url, None) {
+        Ok(Some((zip, _))) => zip,
+        Ok(None) => return true,
+        Err(error) => {
+            eprintln!("hurricanes: {}: {error}", source.url);
+            // One that isn't there may be soon, but there's no hurry.
+            return !net::is_passing(&*error);
+        }
+    };
+    match read(&zip) {
+        Ok(file) => _ = files.insert(id.to_owned(), (source.clone(), Arc::new(file))),
+        Err(error) => eprintln!("hurricanes: {}: {error}", source.url),
+    }
+    true
 }
 
 // ---- examples
@@ -676,6 +637,60 @@ impl Example {
     }
 }
 
+impl Hurricane {
+    /// Makes its advisory this much later, or earlier.
+    fn shift_advisory(&mut self, by_ms: i64) {
+        self.now.issued_ms += by_ms;
+        if let Some(forecast) = self.forecast.as_mut().map(Arc::make_mut) {
+            forecast.issued_ms += by_ms;
+            forecast.points.iter_mut().for_each(|p| p.ms += by_ms);
+        }
+    }
+}
+
+impl State {
+    /// Puts real storms on the map for a scene, as if their advisories came out half an hour ago.
+    fn stage_hurricanes(&mut self, examples: &[Example]) {
+        let mut list: Vec<Hurricane> = examples.iter().map(Example::read).collect();
+        for storm in &mut list {
+            let later = now_ms() - HOUR_MS / 2 - storm.issued_ms;
+            storm.shift_advisory(later);
+            Arc::make_mut(&mut storm.past).iter_mut().for_each(|was| was.ms += later);
+        }
+        self.layers.hurricanes = true;
+        self.hurricanes =
+            Hurricanes { list: Arc::new(sorted(list)), heard_ms: Some(now_ms()), staged: true, feed: self.hurricanes.feed.take(), ..Default::default() };
+    }
+
+    /// Two at once: Milton at its strongest, with watches and warnings on several coasts, and Leslie far out at sea.
+    pub fn show_two_hurricanes(&mut self) {
+        self.stage_hurricanes(&[MILTON, LESLIE]);
+    }
+
+    /// Nolo, about to cross 180 degrees.
+    pub fn show_hurricane_at_the_date_line(&mut self) {
+        self.stage_hurricanes(&[NOLO]);
+    }
+
+    /// Lee, no longer tropical but as strong as a hurricane, and a depression that never earned a name.
+    pub fn show_odd_hurricanes(&mut self) {
+        self.stage_hurricanes(&[LEE, NINETEEN]);
+    }
+
+    pub fn show_no_hurricanes(&mut self) {
+        self.stage_hurricanes(&[]);
+    }
+
+    /// The last word is from so many hours ago, and nothing answers now.
+    pub fn lose_hurricanes(&mut self, hours: i64) {
+        let back = hours * HOUR_MS;
+        for storm in Arc::make_mut(&mut self.hurricanes.list) {
+            storm.shift_advisory(-back);
+        }
+        (self.hurricanes.failed, self.hurricanes.heard_ms) = (true, self.hurricanes.heard_ms.map(|ms| ms - back));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -707,7 +722,7 @@ mod tests {
             (140, "5"),
             (185, "5"),
         ] {
-            assert_eq!(Strength::of(knots as f64 * crate::stations::KNOT).letter(), letter, "{knots} knots");
+            assert_eq!(Strength::of(knots as f64 * KNOT).letter(), letter, "{knots} knots");
         }
     }
 
@@ -776,14 +791,14 @@ mod tests {
     fn two_storms_come_with_their_files_and_the_strongest_first() {
         let list = list_of(&[LESLIE, MILTON]);
         let mut held = Held::default();
-        held.look(&center(&list, "")).unwrap();
+        held.renew(&center(&list, "")).unwrap();
         let storms = held.storms();
         assert_eq!(storms.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Milton", "Leslie"]);
         assert!(storms.iter().all(|s| s.forecast.is_some() && s.trail().count() > 0));
 
         // Nothing has changed, so only the list is asked for again.
         let asked = std::cell::RefCell::new(Vec::new());
-        held.look(&|url: &str, tag: Option<&str>| {
+        held.renew(&|url: &str, tag: Option<&str>| {
             asked.borrow_mut().push((url.to_owned(), tag.map(str::to_owned)));
             Ok(None)
         })
@@ -796,13 +811,13 @@ mod tests {
     fn a_storm_whose_files_dont_come_is_still_shown() {
         let list = list_of(&[MILTON, LESLIE]);
         let mut held = Held::default();
-        held.look(&center(&list, "al142024_5day")).unwrap();
+        held.renew(&center(&list, "al142024_5day")).unwrap();
         let storms = held.storms();
         assert_eq!(storms.len(), 2);
         assert!(storms[0].forecast.is_none() && storms[1].forecast.is_some());
         assert_eq!(storms[0].title(), "Hurricane Milton");
         // And once they do, they're there.
-        held.look(&center(&list, "")).unwrap();
+        held.renew(&center(&list, "")).unwrap();
         assert!(held.storms()[0].forecast.is_some());
     }
 
@@ -810,10 +825,10 @@ mod tests {
     fn a_list_that_cant_be_read_leaves_the_storms_as_they_were() {
         let list = list_of(&[MILTON]);
         let mut held = Held::default();
-        held.look(&center(&list, "")).unwrap();
-        assert!(held.look(&|_, _| Ok(Some((b"<html>Down for maintenance</html>".to_vec(), Some("new".into()))))).is_err());
+        held.renew(&center(&list, "")).unwrap();
+        assert!(held.renew(&|_, _| Ok(Some((b"<html>Down for maintenance</html>".to_vec(), Some("new".into()))))).is_err());
         assert_eq!((held.storms().len(), held.tag.as_deref()), (1, Some("tag")), "the bad one's tag would stop it being fetched again");
-        assert!(held.look(&|_, _| Err("no network".into())).is_err());
+        assert!(held.renew(&|_, _| Err("no network".into())).is_err());
         assert_eq!(held.storms().len(), 1);
     }
 
@@ -844,7 +859,7 @@ mod tests {
             for example in [MILTON, LESLIE, LEE, NINETEEN] {
                 let storm = example.read();
                 let camera = around(&storm, size);
-                for at in std::iter::once(storm.at).chain(storm.ahead().iter().map(|p| p.at)) {
+                for at in storm.track() {
                     let [x, y] = camera.project(at, size);
                     assert!((0.0..=size[0]).contains(&x) && (50.0..=size[1] - 160.0).contains(&y), "{} is at {x:.0},{y:.0} of {size:?}", storm.name);
                 }
