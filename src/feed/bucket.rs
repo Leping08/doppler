@@ -37,9 +37,12 @@ impl Volume {
     }
 }
 
+/// Fetches what's at a URL.
+pub type Get<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync);
+
 /// One radar's part of the bucket.
 pub struct Bucket<'a> {
-    pub get: &'a (dyn Fn(&str) -> Result<Vec<u8>> + Sync),
+    pub get: Get<'a>,
     pub site: &'static Site,
 }
 

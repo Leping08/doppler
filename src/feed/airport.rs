@@ -13,10 +13,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{Ask, Bucket, Follow, HISTORY_SECONDS, Publish, TRIES, Update, Want, parallel, tags};
-use crate::geo::Site;
+use super::{Ask, Bucket, Follow, HISTORY_SECONDS, Past, Publish, TRIES, Update, Want, parallel};
 use crate::level3::radials::{Radial, Radials};
-use crate::level3::{BUCKET, stamp, starts};
+use crate::level3::{BUCKET, key, stamp, starts, times};
 use crate::net::Result;
 use crate::palette::Moment;
 use crate::recovery::now_ms;
@@ -33,8 +32,6 @@ const LONG_GATES: usize = 2;
 const ROWS: usize = 360;
 
 const POLL: Duration = Duration::from_secs(10);
-/// Scans to fetch at once.
-const TOGETHER: usize = 4;
 /// How far back to look for a radar's newest scans.
 const LOOK_MS: i64 = (HISTORY_SECONDS + 15 * 60) * 1000;
 /// How long before a scan the longer look that goes with it can be, and a file can lag the others.
@@ -48,7 +45,7 @@ const CATCH_UP: usize = 4;
 
 /// One scan at one tilt, by the names of its files.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Cut {
+pub struct Cut {
     time: String,
     /// Which of the products it is, from 0.
     number: usize,
@@ -62,6 +59,11 @@ impl Cut {
     fn id(&self) -> ScanId {
         (id(&self.time), self.number as u8)
     }
+
+    /// The name of its product of one kind, `TZ` or `TV`.
+    fn product(&self, kind: &str) -> String {
+        format!("{kind}{}", self.number)
+    }
 }
 
 /// A name's time as the number `YYYYMMDDHHMMSS`.
@@ -69,21 +71,12 @@ fn id(time: &str) -> u64 {
     time.replace('_', "").parse().unwrap_or(0)
 }
 
-fn key(site: &Site, product: &str, time: &str) -> String {
-    format!("{}_{product}_{time}", &site.id[1..])
-}
-
 /// The scans published since a time, oldest first.
 fn cuts(bucket: &Bucket, since_ms: i64) -> Result<Vec<Cut>> {
     // Names are listed after one, not from it.
     let after = stamp(since_ms - 1000)?;
-    let times = |product: &String| {
-        let prefix = key(bucket.site, product, "");
-        let listing = bucket.text(&format!("{BUCKET}/?list-type=2&prefix={prefix}&start-after={prefix}{after}"))?;
-        Ok(tags(&listing, "Key").filter_map(|k| k.strip_prefix(&prefix)).filter(|t| starts(t).is_some()).map(str::to_owned).collect::<BTreeSet<_>>())
-    };
     let products: Vec<String> = (0..TILTS).flat_map(|n| [format!("TZ{n}"), format!("TV{n}")]).chain(["TZL".into()]).collect();
-    let mut lists = parallel(&products, times).into_iter().collect::<Result<Vec<_>>>()?;
+    let mut lists = parallel(&products, |product| times(bucket.get, bucket.site, product, &after)).into_iter().collect::<Result<Vec<BTreeSet<_>>>>()?;
     let long = lists.pop().unwrap_or_default();
     let beside = |time: &String| {
         let nearest = long.range(..=time.clone()).next_back()?;
@@ -114,24 +107,10 @@ impl Loader {
     /// The scans whose files arrived and could be read, and the cuts there's nothing more to do for. It
     /// fails when any files were lost, unless they have been too often, once it has said what came.
     fn load(&mut self, bucket: &Bucket, cuts: &[Cut]) -> (Vec<Scan>, Vec<Cut>, Result<()>) {
-        let shared: BTreeSet<&String> = cuts.iter().filter_map(|c| c.long.as_ref()).collect();
-        // Between longer looks, the last one is still to be shared.
-        if !shared.is_empty() {
-            self.long.retain(|time, _| shared.contains(time));
-        }
-        let missing: Vec<String> = shared.into_iter().filter(|t| !self.long.contains_key(*t)).cloned().collect();
-        let mut failure = Ok(());
-        for (time, file) in missing.iter().zip(parallel(&missing, |time| fetch(bucket, "TZL", time, LONG_RANGE))) {
-            match file {
-                Ok(radials) => {
-                    self.long.insert(time.clone(), radials.map(Arc::new));
-                }
-                Err(error) => failure = Err(error),
-            }
-        }
+        let mut came = self.load_long(bucket, cuts);
         let files = |cut: &Cut| {
-            let near = fetch(bucket, &format!("TZ{}", cut.number), &cut.time, REFLECTIVITY)?;
-            let velocity = if cut.velocity { fetch(bucket, &format!("TV{}", cut.number), &cut.time, VELOCITY)? } else { None };
+            let near = fetch(bucket, &cut.product("TZ"), &cut.time, REFLECTIVITY)?;
+            let velocity = if cut.velocity { fetch(bucket, &cut.product("TV"), &cut.time, VELOCITY)? } else { None };
             Ok((near, velocity))
         };
         let (mut scans, mut done) = (Vec::new(), Vec::new());
@@ -150,14 +129,34 @@ impl Loader {
                         done.push(cut.clone());
                     }
                 }
-                Err(error) if again => failure = Err(error),
+                Err(error) if again => came = Err(error),
                 Err(error) => {
-                    eprintln!("{}: gave up on a scan: {error}", key(bucket.site, &format!("TZ{}", cut.number), &cut.time));
+                    eprintln!("{}: gave up on a scan: {error}", key(bucket.site, &cut.product("TZ"), &cut.time));
                     done.push(cut.clone());
                 }
             }
         }
-        (scans, done, failure)
+        (scans, done, came)
+    }
+
+    /// Fetches the longer looks that go with these scans, unless they're at hand, and drops the rest.
+    fn load_long(&mut self, bucket: &Bucket, cuts: &[Cut]) -> Result<()> {
+        let shared: BTreeSet<&String> = cuts.iter().filter_map(|c| c.long.as_ref()).collect();
+        // Between longer looks, the last one is still to be shared.
+        if !shared.is_empty() {
+            self.long.retain(|time, _| shared.contains(time));
+        }
+        let missing: Vec<String> = shared.into_iter().filter(|t| !self.long.contains_key(*t)).cloned().collect();
+        let mut came = Ok(());
+        for (time, file) in missing.iter().zip(parallel(&missing, |time| fetch(bucket, "TZL", time, LONG_RANGE))) {
+            match file {
+                Ok(radials) => {
+                    self.long.insert(time.clone(), radials.map(Arc::new));
+                }
+                Err(error) => came = Err(error),
+            }
+        }
+        came
     }
 }
 
@@ -284,7 +283,7 @@ impl Follow for Live {
         Ok(Some(POLL))
     }
 
-    fn caught_up(&self) -> bool {
+    fn is_caught_up(&self) -> bool {
         self.caught_up
     }
 
@@ -293,97 +292,56 @@ impl Follow for Live {
     }
 }
 
-/// Fetches the last hour at one tilt, newest first, and any part of it again when asked.
-pub struct History {
-    ask: Ask,
+/// The scans of an airport's past hour at one tilt.
+#[derive(Default)]
+pub struct Scans {
     loader: Loader,
-    /// Scans from this one on are wanted.
-    from: u64,
-    /// Those of them already loaded.
+    /// Those already loaded.
     done: BTreeSet<ScanId>,
-    /// Those still to load, the newest last, once they've been looked for.
-    left: Option<Vec<Cut>>,
-    complete: bool,
-    resting: bool,
 }
 
-impl History {
-    pub fn new(ask: Ask) -> Self {
-        Self { ask, loader: Loader::default(), from: 0, done: BTreeSet::new(), left: None, complete: false, resting: ask.want == Want::Nothing }
-    }
+impl Past for Scans {
+    type Part = Cut;
 
-    /// The past hour's scans from the product whose tilt is nearest the one asked for.
-    fn look(&self, bucket: &Bucket) -> Result<Vec<Cut>> {
+    const TOGETHER: usize = 4;
+
+    fn look(&self, ask: &Ask, from: u64, bucket: &Bucket) -> Result<Vec<Cut>> {
         let now = now_ms();
         let mut cuts = cuts(bucket, now - HISTORY_SECONDS * 1000 - BESIDE_MS)?;
-        let newest: Vec<Cut> = (0..TILTS).flat_map(|n| cuts.iter().rev().filter(move |c| c.number == n).take(NEWEST)).cloned().collect();
-        let tilts = parallel(&newest, |cut| Ok(fetch(bucket, &format!("TZ{}", cut.number), &cut.time, REFLECTIVITY)?.map(|r| r.elevation_deg)));
-        let mut nearest: Option<(f32, usize)> = None;
-        for (cut, tilt) in newest.iter().zip(tilts) {
-            let Some(away) = tilt?.map(|tilt| (tilt - self.ask.tilt).abs()) else { continue };
-            if nearest.is_none_or(|n| away < n.0) {
-                nearest = Some((away, cut.number));
-            }
-        }
+        let nearest = nearest_product(bucket, &cuts, ask.tilt)?;
         let hour = id(&stamp(now - HISTORY_SECONDS * 1000)?);
         // Without its velocities a scan this new would replace the live feed's fuller one.
         let settled = |c: &Cut| c.velocity || starts(&c.time).is_some_and(|ms| ms < now - SETTLED_MS);
-        cuts.retain(|c| nearest.is_some_and(|n| n.1 == c.number) && c.id().0 >= self.from.max(hour) && settled(c) && !self.done.contains(&c.id()));
+        cuts.retain(|c| nearest == Some(c.number) && c.id().0 >= from.max(hour) && settled(c) && !self.done.contains(&c.id()));
         Ok(cuts)
+    }
+
+    fn load(&mut self, ask: &Ask, cuts: &[Cut], bucket: &Bucket, publish: &Publish) -> Result<()> {
+        let (scans, done, came) = self.loader.load(bucket, cuts);
+        if !scans.is_empty() {
+            publish(ask.site, Update::Past(scans));
+        }
+        self.done.extend(done.iter().map(Cut::id));
+        came
+    }
+
+    fn forget(&mut self, from: u64) {
+        self.done.retain(|done| done.0 < from);
     }
 }
 
-impl Follow for History {
-    fn hear(&mut self, ask: Ask) {
-        self.resting = ask.want == Want::Nothing;
-        match ask.want {
-            Want::All => *self = Self::new(ask),
-            Want::Since(id) => {
-                // An hour that was still loading is still wanted whole.
-                self.from = if self.complete { id } else { self.from.min(id) };
-                self.done.retain(|done| done.0 < id);
-                (self.left, self.complete) = (None, false);
-            }
-            // Hearing it has already ended any wait to try again.
-            Want::Newest | Want::Nothing => {}
+/// The product whose tilt is nearest one, going by the newest scans of each.
+fn nearest_product(bucket: &Bucket, cuts: &[Cut], tilt: f32) -> Result<Option<usize>> {
+    let newest: Vec<Cut> = (0..TILTS).flat_map(|n| cuts.iter().rev().filter(move |c| c.number == n).take(NEWEST)).cloned().collect();
+    let tilts = parallel(&newest, |cut| Ok(fetch(bucket, &cut.product("TZ"), &cut.time, REFLECTIVITY)?.map(|r| r.elevation_deg)));
+    let mut nearest: Option<(f32, usize)> = None;
+    for (cut, found) in newest.iter().zip(tilts) {
+        let Some(away) = found?.map(|found| (found - tilt).abs()) else { continue };
+        if nearest.is_none_or(|n| away < n.0) {
+            nearest = Some((away, cut.number));
         }
     }
-
-    fn recheck(&mut self) {
-        self.left = None;
-    }
-
-    fn step(&mut self, bucket: &Bucket, publish: &Publish) -> Result<Option<Duration>> {
-        if self.complete || self.resting {
-            return Ok(None);
-        }
-        let mut left = match self.left.take() {
-            Some(left) => left,
-            None => self.look(bucket)?,
-        };
-        if left.is_empty() {
-            self.complete = true;
-            publish(self.ask.site, Update::HistoryDone(self.ask.tilt));
-            return Ok(None);
-        }
-        let batch = left.split_off(left.len().saturating_sub(TOGETHER));
-        let (scans, done, came) = self.loader.load(bucket, &batch);
-        if !scans.is_empty() {
-            publish(self.ask.site, Update::Past(scans));
-        }
-        self.done.extend(done.iter().map(Cut::id));
-        came?;
-        self.left = Some(left);
-        Ok(Some(Duration::ZERO))
-    }
-
-    fn caught_up(&self) -> bool {
-        self.complete
-    }
-
-    fn failed(&self) -> Update {
-        Update::HistoryFailed
-    }
+    Ok(nearest.map(|n| n.1))
 }
 
 // ---- a scan
@@ -430,6 +388,8 @@ mod tests {
     use std::io::Write;
     use std::sync::Mutex;
 
+    use crate::feed::History;
+    use crate::geo::Site;
     use crate::level3::HEADER;
 
     const REAL: [&[u8]; 2] = [include_bytes!("../../assets/example-airport-reflectivity.bin"), include_bytes!("../../assets/example-airport-velocity.bin")];
@@ -670,7 +630,7 @@ mod tests {
         (0..12).for_each(|n| bucket.volume(100 + n * 360));
         // Its velocities are still to come: the live feed's to show.
         bucket.put("TZ0", 20, 0.3);
-        let mut past = History::new(ask(Want::All));
+        let mut past = History::<Scans>::new(ask(Want::All));
         while bucket.step(&mut past).unwrap().is_some() {}
         let heard = bucket.heard();
         assert!(matches!(heard.last(), Some(Update::HistoryDone(_))));

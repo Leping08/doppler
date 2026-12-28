@@ -2,13 +2,15 @@
 
 mod airport;
 mod bucket;
+mod history;
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use bucket::{Bucket, TRIES, Volume, WORKERS, number_of};
-pub use bucket::{parallel, tags};
+pub use bucket::{Get, parallel, tags};
+use history::{History, Past};
 
 use crate::geo::{Kind, Site};
 use crate::net::Result;
@@ -85,7 +87,10 @@ pub fn start(publish: impl Fn(&'static Site, Update) + Send + Sync + 'static) ->
     let publish: Arc<Publish> = Arc::new(publish);
     let spawn = |name: &str, begin: fn(Ask) -> Box<dyn Follow>| {
         let publish = publish.clone();
-        threads::listen(name, move |asks| drive(&asks, &*publish, begin))
+        threads::listen(name, move |asks| {
+            let Ok(ask) = asks.recv() else { return };
+            Following::new(ask, begin).run(&asks, &*publish);
+        })
     };
     Feed { live: spawn("radar-live", live), history: spawn("radar-history", history) }
 }
@@ -102,7 +107,7 @@ trait Follow {
     /// wait for an ask.
     fn step(&mut self, bucket: &Bucket, publish: &Publish) -> Result<Option<Duration>>;
     /// Nothing is left to do for now.
-    fn caught_up(&self) -> bool;
+    fn is_caught_up(&self) -> bool;
     /// What to say when a step fails.
     fn failed(&self) -> Update;
 }
@@ -116,51 +121,68 @@ fn live(ask: Ask) -> Box<dyn Follow> {
 
 fn history(ask: Ask) -> Box<dyn Follow> {
     match ask.site.kind {
-        Kind::Nexrad => Box::new(History::new(ask)),
-        Kind::Airport => Box::new(airport::History::new(ask)),
+        Kind::Nexrad => Box::new(History::<Volumes>::new(ask)),
+        Kind::Airport => Box::new(History::<airport::Scans>::new(ask)),
     }
 }
 
-/// Runs a feed, trying again after a failure and waiting longer as failures follow each other.
-fn drive(asks: &Receiver<Ask>, publish: &Publish, begin: fn(Ask) -> Box<dyn Follow>) {
-    let Ok(ask) = asks.recv() else { return };
-    let (mut feed, mut site) = (begin(ask), ask.site);
-    let mut connection = Connection::new();
-    loop {
-        let next = feed.step(&Bucket { get: &|url| connection.client.bytes(url), site }, publish);
+/// Follows whichever site was asked for last, trying again after a failure and waiting longer as failures follow each
+/// other.
+struct Following {
+    site: &'static Site,
+    feed: Box<dyn Follow>,
+    begin: fn(Ask) -> Box<dyn Follow>,
+    connection: Connection,
+}
+
+impl Following {
+    fn new(ask: Ask, begin: fn(Ask) -> Box<dyn Follow>) -> Self {
+        Self { site: ask.site, feed: begin(ask), begin, connection: Connection::new() }
+    }
+
+    fn run(mut self, asks: &Receiver<Ask>, publish: &Publish) {
+        loop {
+            let pause = self.step(publish);
+            match self.connection.wait(asks, pause) {
+                Woke::Asked(asked) => asked.into_iter().for_each(|ask| self.hear(ask)),
+                Woke::Slept => self.feed.recheck(),
+                Woke::Due => {}
+                Woke::Quit => return,
+            }
+        }
+    }
+
+    /// Does the feed's next piece of work, and says how long to wait before the one after, or `None` to wait for an ask.
+    fn step(&mut self, publish: &Publish) -> Option<Duration> {
+        let next = self.feed.step(&Bucket { get: &|url| self.connection.client.bytes(url), site: self.site }, publish);
         let pause = next.unwrap_or_else(|error| {
-            eprintln!("{}: {error}", site.id);
-            publish(site, feed.failed());
-            feed.recheck();
-            Some(connection.failed())
+            eprintln!("{}: {error}", self.site.id);
+            publish(self.site, self.feed.failed());
+            self.feed.recheck();
+            Some(self.connection.failed())
         });
         // With more to do at once, it hasn't yet got through what failed.
-        if feed.caught_up() {
-            connection.worked();
+        if self.feed.is_caught_up() {
+            self.connection.worked();
         }
-        match connection.wait(asks, pause) {
-            Woke::Due => {}
-            Woke::Slept => feed.recheck(),
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask.want == Want::Newest {
-                        connection.reconnect();
-                    }
-                    if std::ptr::eq(ask.site, site) {
-                        feed.hear(ask);
-                    } else {
-                        (feed, site) = (begin(ask), ask.site);
-                    }
-                }
-            }
-            Woke::Quit => return,
+        pause
+    }
+
+    fn hear(&mut self, ask: Ask) {
+        if ask.want == Want::Newest {
+            self.connection.reconnect();
+        }
+        if std::ptr::eq(ask.site, self.site) {
+            self.feed.hear(ask);
+        } else {
+            (self.feed, self.site) = ((self.begin)(ask), ask.site);
         }
     }
 }
 
 /// Whether a volume that started this long ago can't be the one being scanned, so that stepping on
 /// from it would replay the past.
-fn behind(age_seconds: Option<i64>) -> bool {
+fn is_behind(age_seconds: Option<i64>) -> bool {
     age_seconds.is_none_or(|age| age > QUIET_SECONDS)
 }
 
@@ -246,10 +268,9 @@ impl Follow for Live {
             return Ok(None);
         }
         if self.seek {
-            self.seek(bucket, publish)?;
+            self.go_to_newest(bucket, publish)?;
         }
-        if let Some(previous) = self.previous.clone() {
-            self.previous = None;
+        if let Some(previous) = self.previous.take() {
             // The past hour has it too, so losing it here mustn't hold up the volume being scanned.
             if let Err(error) = self.load_previous(&previous, bucket, publish) {
                 eprintln!("{}: the volume before the newest: {error}", self.ask.site.id);
@@ -263,17 +284,11 @@ impl Follow for Live {
                 return Ok(Some(Duration::ZERO));
             }
         }
-        let batch: Vec<(String, u32)> = self.queue.drain(..self.queue.len().min(WORKERS)).collect();
-        let keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
-        let lost = bucket.load(&mut self.builder, &keys);
-        bucket.send(&mut self.builder, publish, Update::Scans);
-        let again = batch.into_iter().filter(|(key, times)| lost.contains(key) && times + 1 < TRIES);
-        self.queue.extend(again.map(|(key, times)| (key, times + 1)));
-        self.caught_up = self.queue.is_empty() || !lost.is_empty();
+        self.load_queued(bucket, publish);
         Ok(Some(if self.caught_up { POLL } else { Duration::ZERO }))
     }
 
-    fn caught_up(&self) -> bool {
+    fn is_caught_up(&self) -> bool {
         self.caught_up
     }
 
@@ -284,10 +299,10 @@ impl Follow for Live {
 
 impl Live {
     /// Finds the newest volume, and goes to it unless it's the one being followed.
-    fn seek(&mut self, bucket: &Bucket, publish: &Publish) -> Result<()> {
+    fn go_to_newest(&mut self, bucket: &Bucket, publish: &Publish) -> Result<()> {
         let (newest, previous) = bucket.newest()?;
         (self.seek, self.sought_ms, self.heard_ms) = (false, now_ms(), now_ms());
-        let finished = self.finished();
+        let finished = self.is_finished();
         let held = self.volume.as_ref();
         match held.map_or(Join::Skip, |held| join(held, finished, &newest, previous.as_ref())) {
             Join::Stay => {}
@@ -313,8 +328,19 @@ impl Live {
     }
 
     /// Every chunk of the volume has been fetched.
-    fn finished(&self) -> bool {
+    fn is_finished(&self) -> bool {
         self.queue.is_empty() && self.last.as_ref().is_some_and(|k| k.ends_with("-E"))
+    }
+
+    /// Fetches the chunks at the front of the queue, and puts those that are lost at the back.
+    fn load_queued(&mut self, bucket: &Bucket, publish: &Publish) {
+        let batch: Vec<(String, u32)> = self.queue.drain(..self.queue.len().min(WORKERS)).collect();
+        let keys: Vec<String> = batch.iter().map(|(key, _)| key.clone()).collect();
+        let lost = bucket.load(&mut self.builder, &keys);
+        bucket.send(&mut self.builder, publish, Update::Scans);
+        let again = batch.into_iter().filter(|(key, times)| lost.contains(key) && times + 1 < TRIES);
+        self.queue.extend(again.map(|(key, times)| (key, times + 1)));
+        self.caught_up = self.queue.is_empty() || !lost.is_empty();
     }
 
     /// The new volume's first sweep replaces the last volume's radial by radial, so shows that first.
@@ -332,35 +358,30 @@ impl Live {
     }
 
     /// No more of the volume is coming, or seems to be.
-    fn ended(&self) -> bool {
-        self.finished() || self.queue.is_empty() && (now_ms() - self.heard_ms).abs() > STALLED_SECONDS * 1000
+    fn has_ended(&self) -> bool {
+        self.is_finished() || self.queue.is_empty() && self.is_quiet_for(STALLED_SECONDS)
+    }
+
+    /// No new chunk has been listed for longer than this.
+    fn is_quiet_for(&self, seconds: i64) -> bool {
+        (now_ms() - self.heard_ms).abs() > seconds * 1000
     }
 
     /// Queues the volume's new chunks, or goes on to the next volume once it has ended.
     fn list(&mut self, bucket: &Bucket, publish: &Publish) -> Result<()> {
         let Some(volume) = self.volume.clone() else { return Ok(()) };
-        let mut keys = bucket.keys(&volume, self.last.as_deref())?;
-        if let Some(newest) = keys.last().cloned() {
-            self.heard_ms = now_ms();
-            if self.last.is_none() {
-                self.builder.start(volume.id(), bucket.chunk(&keys.remove(0))?)?;
-                publish(self.ask.site, Update::Tilts(self.builder.tilts()));
-                // Joining partway through: the tilt in view comes first.
-                let asked = |k: &String| self.builder.passes.iter().any(|p| same_tilt(p.tilt, self.ask.tilt) && p.chunks.contains(&number_of(k)));
-                keys.sort_by_key(|k| !asked(k));
-            }
-            self.last = Some(newest);
-            self.queue.extend(keys.into_iter().map(|k| (k, 0)));
-        } else if self.ended()
+        let keys = bucket.keys(&volume, self.last.as_deref())?;
+        if !keys.is_empty() {
+            self.enqueue(&volume, keys, bucket, publish)?;
+        } else if self.has_ended()
             && let Some(next) = bucket.after(&volume)?
         {
-            if behind(next.age_seconds()) {
-                self.seek = true;
-            } else {
+            if !is_behind(next.age_seconds()) {
                 self.follow(next);
                 return self.list(bucket, publish);
             }
-        } else if (now_ms() - self.heard_ms).abs() > QUIET_SECONDS * 1000 {
+            self.seek = true;
+        } else if self.is_quiet_for(QUIET_SECONDS) {
             self.seek = true;
         }
         if !self.seek && std::mem::take(&mut self.tell) {
@@ -368,98 +389,79 @@ impl Live {
         }
         Ok(())
     }
-}
 
-/// Fetches the last hour at one tilt, newest first, and any part of it again when asked.
-struct History {
-    ask: Ask,
-    /// Volumes from this one on are wanted.
-    from: u64,
-    /// Those of them already loaded.
-    done: Vec<u64>,
-    /// Those still to load, once they've been looked for.
-    left: Option<Vec<Volume>>,
-    /// The volume that failed last, and how many times.
-    failed: (u64, u32),
-    complete: bool,
-    resting: bool,
-}
-
-impl History {
-    fn new(ask: Ask) -> Self {
-        Self { ask, from: 0, done: Vec::new(), left: None, failed: (0, 0), complete: false, resting: ask.want == Want::Nothing }
-    }
-}
-
-impl Follow for History {
-    fn hear(&mut self, ask: Ask) {
-        self.resting = ask.want == Want::Nothing;
-        match ask.want {
-            Want::All => *self = Self::new(ask),
-            Want::Since(id) => {
-                // An hour that was still loading is still wanted whole.
-                self.from = if self.complete { id } else { self.from.min(id) };
-                self.done.retain(|&done| done < id);
-                (self.left, self.complete) = (None, false);
-            }
-            // Hearing it has already ended any wait to try again.
-            Want::Newest | Want::Nothing => {}
+    fn enqueue(&mut self, volume: &Volume, mut keys: Vec<String>, bucket: &Bucket, publish: &Publish) -> Result<()> {
+        self.heard_ms = now_ms();
+        let newest = keys.last().cloned();
+        if self.last.is_none() {
+            self.builder.start(volume.id(), bucket.chunk(&keys.remove(0))?)?;
+            publish(self.ask.site, Update::Tilts(self.builder.tilts()));
+            // Joining partway through: the tilt in view comes first.
+            let asked = |k: &String| self.builder.passes.iter().any(|p| same_tilt(p.tilt, self.ask.tilt) && p.chunks.contains(&number_of(k)));
+            keys.sort_by_key(|k| !asked(k));
         }
-    }
-
-    fn recheck(&mut self) {
-        self.left = None;
-    }
-
-    fn step(&mut self, bucket: &Bucket, publish: &Publish) -> Result<Option<Duration>> {
-        if self.complete || self.resting {
-            return Ok(None);
-        }
-        let mut left = match self.left.take() {
-            Some(left) => left,
-            None => bucket.past_hour()?.into_iter().filter(|v| v.id() >= self.from && !self.done.contains(&v.id())).collect(),
-        };
-        if left.is_empty() {
-            self.complete = true;
-            publish(self.ask.site, Update::HistoryDone(self.ask.tilt));
-            return Ok(None);
-        }
-        let volume = left.remove(0);
-        if let Err(error) = self.load(&volume, bucket, publish) {
-            let times = if self.failed.0 == volume.id() { self.failed.1 + 1 } else { 1 };
-            self.failed = (volume.id(), times);
-            // One bad volume mustn't keep the older ones from loading.
-            if times < TRIES {
-                return Err(error);
-            }
-            eprintln!("{}: skipped a past volume: {error}", self.ask.site.id);
-        }
-        self.done.push(volume.id());
-        self.left = Some(left);
-        Ok(Some(Duration::ZERO))
-    }
-
-    fn caught_up(&self) -> bool {
-        self.complete
-    }
-
-    fn failed(&self) -> Update {
-        Update::HistoryFailed
-    }
-}
-
-impl History {
-    fn load(&self, volume: &Volume, bucket: &Bucket, publish: &Publish) -> Result<()> {
-        let keys = bucket.keys(volume, None)?;
-        let Some(first) = keys.first().filter(|k| k.ends_with("-S")) else { return Ok(()) };
-        let mut builder = Builder::default();
-        builder.start(volume.id(), bucket.chunk(first)?)?;
-        let asked: Vec<_> = builder.passes.iter().filter(|p| same_tilt(p.tilt, self.ask.tilt)).map(|p| p.chunks.clone()).collect();
-        let keys = keys.into_iter().filter(|k| asked.iter().any(|chunks| chunks.contains(&number_of(k)))).collect();
-        bucket.load_all(&mut builder, volume, keys)?;
-        bucket.send(&mut builder, publish, Update::Past);
+        self.last = newest;
+        self.queue.extend(keys.into_iter().map(|k| (k, 0)));
         Ok(())
     }
+}
+
+/// The volumes of a radar's past hour, of which only the chunks at one tilt are fetched.
+#[derive(Default)]
+struct Volumes {
+    /// Those already loaded.
+    done: Vec<u64>,
+    /// The one that failed last, and how many times.
+    failed: (u64, u32),
+}
+
+impl Past for Volumes {
+    type Part = Volume;
+
+    const TOGETHER: usize = 1;
+
+    fn look(&self, _: &Ask, from: u64, bucket: &Bucket) -> Result<Vec<Volume>> {
+        Ok(bucket.past_hour()?.into_iter().rev().filter(|v| v.id() >= from && !self.done.contains(&v.id())).collect())
+    }
+
+    fn load(&mut self, ask: &Ask, volumes: &[Volume], bucket: &Bucket, publish: &Publish) -> Result<()> {
+        for volume in volumes {
+            if let Err(error) = load_past(volume, ask.tilt, bucket, publish) {
+                // One bad volume mustn't keep the older ones from loading.
+                if self.count_failure(volume.id()) < TRIES {
+                    return Err(error);
+                }
+                eprintln!("{}: skipped a past volume: {error}", ask.site.id);
+            }
+            self.done.push(volume.id());
+        }
+        Ok(())
+    }
+
+    fn forget(&mut self, from: u64) {
+        self.done.retain(|&done| done < from);
+    }
+}
+
+impl Volumes {
+    /// Says how many times in a row this volume has failed.
+    fn count_failure(&mut self, id: u64) -> u32 {
+        let times = if self.failed.0 == id { self.failed.1 + 1 } else { 1 };
+        self.failed = (id, times);
+        times
+    }
+}
+
+fn load_past(volume: &Volume, tilt: f32, bucket: &Bucket, publish: &Publish) -> Result<()> {
+    let keys = bucket.keys(volume, None)?;
+    let Some(first) = keys.first().filter(|k| k.ends_with("-S")) else { return Ok(()) };
+    let mut builder = Builder::default();
+    builder.start(volume.id(), bucket.chunk(first)?)?;
+    let asked: Vec<_> = builder.passes.iter().filter(|p| same_tilt(p.tilt, tilt)).map(|p| p.chunks.clone()).collect();
+    let keys = keys.into_iter().filter(|k| asked.iter().any(|chunks| chunks.contains(&number_of(k)))).collect();
+    bucket.load_all(&mut builder, volume, keys)?;
+    bucket.send(&mut builder, publish, Update::Past);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -692,7 +694,7 @@ mod tests {
         bucket.settle(&mut live);
         assert_eq!(bucket.fetched(), [(10, 6), (10, 7), (10, 8)]);
 
-        let mut history = History::new(ask(Want::All));
+        let mut history = History::<Volumes>::new(ask(Want::All));
         history.hear(ask(Want::Nothing));
         bucket.settle(&mut history);
         assert!(bucket.fetched().is_empty());
@@ -707,7 +709,7 @@ mod tests {
         for (n, ago) in (1..=6).zip((5..=30).rev().step_by(5)) {
             bucket.put(n, ago, 1..=13);
         }
-        let mut history = History::new(ask(Want::All));
+        let mut history = History::<Volumes>::new(ask(Want::All));
         bucket.settle(&mut history);
         let volumes = |b: &Fake| b.fetched().into_iter().map(|c| c.0).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
         assert_eq!(volumes(&bucket), [1, 2, 3, 4, 5]);
@@ -754,7 +756,7 @@ mod tests {
         bucket.settle(&mut live);
         assert_eq!(bucket.fetched().iter().filter(|c| c.0 == 6).count(), 4);
 
-        let mut history = History::new(ask(Want::All));
+        let mut history = History::<Volumes>::new(ask(Want::All));
         for _ in 0..20 {
             if bucket.step(&mut history).is_err() {
                 history.recheck();
@@ -792,8 +794,8 @@ mod tests {
 
     #[test]
     fn a_volume_too_old_to_be_the_one_being_scanned_is_behind() {
-        assert!(!behind(Some(0)) && !behind(Some(10 * 60)));
-        assert!(!behind(Some(-90)), "a clock running slow");
-        assert!(behind(Some(13 * 60)) && behind(None));
+        assert!(!is_behind(Some(0)) && !is_behind(Some(10 * 60)));
+        assert!(!is_behind(Some(-90)), "a clock running slow");
+        assert!(is_behind(Some(13 * 60)) && is_behind(None));
     }
 }
