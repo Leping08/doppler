@@ -131,7 +131,8 @@ fn glass(t: Theme, content: El) -> El {
 
 /// Keeps drags, scrolls and hovers on a surface from reaching the map under it.
 fn solid(surface: El) -> El {
-    surface.on_drag(|_: &mut State, _, _| {}).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
+    // A finger going up or down on it scrolls whatever list is there.
+    surface.touch_drag_axis(true).on_drag(|_: &mut State, _, _| {}).on_pointer_move_local(|s: &mut State, _, _| s.forget_pointer())
 }
 
 fn dot(size: f32, color: Color) -> El {
@@ -745,6 +746,50 @@ mod tests {
         fn drop(&mut self) {
             phone::PRETEND.set(false);
         }
+    }
+
+    /// Words and pictures as much as the buttons, and never the map behind.
+    #[test]
+    fn a_finger_anywhere_on_a_sheet_scrolls_it() {
+        use rune::TouchPhase::{Cancelled, Moved, Started};
+        phone::PRETEND.set(true);
+        let _phone = Phone;
+        let (mut scrolled, mut stuck) = (Vec::new(), Vec::new());
+        for (name, set) in phone::SCENES {
+            let (mut rt, found) = placed([411.0, 918.0], *set);
+            // Some have room for everything.
+            let far = |rt: &rune::Runtime<State>| rt.scroll_offset_f64("sheet-list").map(|(_, down)| down);
+            if rt.scroll_max_f64("sheet-list").is_none_or(|(_, most)| most < 40.0) {
+                continue;
+            }
+            scrolled.push(*name);
+            let ([x, y, w, h], map) = (bounds(&found, "sheet-list"), rt.state.camera.center);
+            let spots = [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94].into_iter().flat_map(|down| [0.1, 0.5, 0.9].map(|across| [x + w * across, y + h * down]));
+            // These two are read by sliding a finger over them, and have room beside them to scroll by.
+            let reads = |[x, y]: [f32; 2]| found.iter().any(|(key, [left, top, w, h])| ["scrubber", "sounding-diagram"].contains(&key.as_str()) && (*left..left + w).contains(&x) && (*top..top + h).contains(&y));
+            for (i, [x, y]) in spots.filter(|spot| !reads(*spot)).enumerate() {
+                let now = 1.0 + i as f64;
+                rt.touch(1, Started, x, y, now);
+                for step in 1..=4 {
+                    rt.touch(1, Moved, x, y - 10.0 * step as f32, now + step as f64 / 60.0);
+                    rt.frame(now + step as f64 / 60.0);
+                }
+                if far(&rt) < Some(20.0) {
+                    stuck.push(format!("{name} at {x:.0}, {y:.0}"));
+                }
+                // Back to where it was, for the next.
+                rt.touch(1, Moved, x, y, now + 0.2);
+                rt.frame(now + 0.2);
+                rt.touch(1, Cancelled, x, y, now + 0.3);
+                (0..30).for_each(|k| {
+                    rt.frame(now + 0.3 + k as f64 / 60.0);
+                });
+                assert!(far(&rt) < Some(1.0), "{name}: {:?}", far(&rt));
+            }
+            assert_eq!(rt.state.camera.center, map, "{name}: the map stays where it is");
+        }
+        assert!(stuck.is_empty(), "{} stuck: {stuck:#?}", stuck.len());
+        assert!(["phone-week-day", "phone-layers", "phone-warnings"].iter().all(|name| scrolled.contains(name)), "{scrolled:?}");
     }
 
     #[test]
