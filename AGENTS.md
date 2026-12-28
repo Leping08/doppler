@@ -80,7 +80,7 @@ this folder. Never make another, copy it in here or print its password: phones r
 The north star is Laravel's own source: small steps with plain names, one way to do each thing, and code that reads like prose. It's
 the spirit that carries over, not the PHP: no facades, managers, macros or docblocks that repeat a name.
 
-- `cargo fmt` has the last word on layout, and the tests' workflow checks it.
+- `cargo fmt` has the last word on layout.
 - Names read as plain English: `self.say("No radar here covers this place")`, `hear_alerts`, `follow`. Write a name out rather than
   shorten it, but for the usual `s` for the state, `t` for the theme, `tx`, and `x`, `y`, `w` and `h`.
 - A file opens with a `//!` line on what it's for, and goes from the public to the private: constants, types, what they do, what
