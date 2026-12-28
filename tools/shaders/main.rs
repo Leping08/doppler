@@ -47,7 +47,26 @@ struct Register {
 }
 
 fn main() -> ExitCode {
-    let check = std::env::args().any(|arg| arg == "--check");
+    let only_checks = std::env::args().any(|arg| arg == "--check");
+    let folder = Path::new(FOLDER);
+    let (list, files) = translate_all();
+    let mut wrong = Vec::new();
+    if only_checks {
+        wrong.extend(differences(folder, &list, &files));
+    } else {
+        update(folder, &list, &files);
+    }
+    wrong.extend(uncompiled(folder, &list));
+
+    println!("{} entry points", list.len());
+    for line in &wrong {
+        eprintln!("{line}");
+    }
+    if only_checks && !wrong.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Every entry point, and the text of each file to write, by name.
+fn translate_all() -> (Vec<Translated>, BTreeMap<String, String>) {
     let (mut list, mut files) = (Vec::new(), BTreeMap::new());
     for shader in SHADERS {
         for (entry_point, given) in entry_points(shader) {
@@ -57,39 +76,42 @@ fn main() -> ExitCode {
         }
     }
     files.insert("shaders.json".to_owned(), serde_json::to_string_pretty(&list).expect("it's plain data") + "\n");
+    (list, files)
+}
 
-    let folder = Path::new(FOLDER);
-    let mut wrong = Vec::new();
-    for (name, text) in &files {
-        if std::fs::read_to_string(folder.join(name)).is_ok_and(|there| there == *text) {
-            continue;
-        }
-        if check {
-            wrong.push(format!("{name} is out of date"));
-        } else {
-            std::fs::write(folder.join(name), text).expect("the folder is there");
-        }
+fn differences(folder: &Path, list: &[Translated], files: &BTreeMap<String, String>) -> Vec<String> {
+    let outdated = outdated(folder, files).map(|(name, _)| format!("{name} is out of date"));
+    let unused = unused(folder, list, files).map(|name| format!("{name} is of no use any more"));
+    outdated.chain(unused).collect()
+}
+
+fn update(folder: &Path, list: &[Translated], files: &BTreeMap<String, String>) {
+    for (name, text) in outdated(folder, files) {
+        std::fs::write(folder.join(name), text).expect("the folder is there");
     }
-    // What's left of shaders that have changed since.
-    for file in std::fs::read_dir(folder).expect("the folder is there").flatten() {
-        let name = file.file_name().to_string_lossy().into_owned();
-        if files.contains_key(&name) || list.iter().any(|t| t.listed.dxbc == name) || !(name.ends_with(".hlsl") || name.ends_with(".dxbc")) {
-            continue;
-        }
-        if check {
-            wrong.push(format!("{name} is of no use any more"));
-        } else {
-            std::fs::remove_file(file.path()).expect("it's there");
-        }
+    for name in unused(folder, list, files) {
+        std::fs::remove_file(folder.join(name)).expect("it's there");
     }
-    let compiled = |name: &str| std::fs::read(folder.join(name)).is_ok_and(|bytes| bytes.starts_with(DXBC_MAGIC));
-    let missing = list.iter().filter(|t| !compiled(&t.listed.dxbc));
-    wrong.extend(missing.map(|t| format!("{} has to be compiled on Windows, to {}", t.hlsl, t.listed.dxbc)));
-    println!("{} entry points", list.len());
-    for line in &wrong {
-        eprintln!("{line}");
-    }
-    if check && !wrong.is_empty() { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// The files that are missing or say something else.
+fn outdated<'a>(folder: &'a Path, files: &'a BTreeMap<String, String>) -> impl Iterator<Item = (&'a String, &'a String)> {
+    files.iter().filter(|(name, text)| !std::fs::read_to_string(folder.join(name)).is_ok_and(|there| there == **text))
+}
+
+/// What's left of shaders that have changed since.
+fn unused(folder: &Path, list: &[Translated], files: &BTreeMap<String, String>) -> impl Iterator<Item = String> {
+    let there = std::fs::read_dir(folder).expect("the folder is there").flatten();
+    there
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".hlsl") || name.ends_with(".dxbc"))
+        .filter(|name| !files.contains_key(name) && !list.iter().any(|t| t.listed.dxbc == *name))
+}
+
+fn uncompiled(folder: &Path, list: &[Translated]) -> impl Iterator<Item = String> {
+    let is_compiled = |name: &str| std::fs::read(folder.join(name)).is_ok_and(|bytes| bytes.starts_with(DXBC_MAGIC));
+    let missing = list.iter().filter(move |t| !is_compiled(&t.listed.dxbc));
+    missing.map(|t| format!("{} has to be compiled on Windows, to {}", t.hlsl, t.listed.dxbc))
 }
 
 fn translate(shader: &Shader, entry_point: String, given: usize) -> (Translated, String) {
