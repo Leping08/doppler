@@ -12,6 +12,7 @@ mod tabs;
 mod warned;
 
 pub use scenes::SCENES;
+pub use sheets::close;
 pub use tabs::buttons_top;
 
 use std::cell::Cell;
@@ -81,7 +82,7 @@ pub fn font(size: f32, weight: f32) -> TextStyle {
 }
 
 /// Words in a bar that has to keep its shape grow less than those in a list.
-fn bar_font(size: f32, weight: f32) -> TextStyle {
+pub fn bar_font(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size * glass_now().words.min(1.25), weight).features("\"tnum\"")
 }
 
@@ -200,12 +201,12 @@ pub fn go_back(s: &mut State) -> bool {
 }
 
 /// A press on something that opens a sheet. The same press again puts it away.
-fn toggle(s: &mut State, what: Open) {
+pub fn toggle(s: &mut State, what: Open) {
     (s.list_open, s.selected) = (false, None);
     s.toggle(what);
 }
 
-fn toggle_warnings(s: &mut State) {
+pub fn toggle_warnings(s: &mut State) {
     s.open = None;
     s.picker = None;
     s.list_open = !s.list_open;

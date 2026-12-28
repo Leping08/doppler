@@ -1,10 +1,9 @@
 //! What Doppler remembers from one launch to the next, besides the user's places.
 
-use std::cell::Cell;
 use std::io;
 use std::path::Path;
 
-use rune::{Cx, Tx};
+use rune::Cx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -15,7 +14,7 @@ use crate::playback::Pace;
 use crate::radar::LOWEST_TILT;
 use crate::theme::Appearance;
 use crate::units::Units;
-use crate::{State, files, forecast, ui};
+use crate::{State, files, forecast};
 
 const FILE: &str = "settings.json";
 /// Where versions up to 0.2 kept the radar and the look.
@@ -265,30 +264,25 @@ impl State {
         }
     }
 
+    /// Changes the look, and remembers it.
+    pub fn keep_appearance(&mut self, appearance: Appearance) {
+        self.set_appearance(appearance);
+        self.save_prefs();
+    }
+
     fn hear_system(&mut self, dark: bool) {
         self.system_dark = dark;
         if self.appearance == Appearance::System {
             self.theme = self.appearance.theme(dark);
         }
     }
-
-    // ---- the window
-
-    /// Opens the settings window, or brings it forward.
-    pub fn open_settings(&mut self, tx: &mut Tx) {
-        if !std::mem::replace(&mut self.settings_open, true) {
-            tx.open_shared_window(ui::settings::window());
-        }
-        tx.focus_window(ui::settings::KEY);
-    }
 }
 
-/// Follows macOS between dark and light. Only a window's view hears of it, so each passes on what it
-/// `heard`, once: a hidden window can be behind the times, and mustn't argue with the others.
-pub fn follow_system(s: &State, heard: &Cell<Option<bool>>, cx: &Cx<State>) {
+/// Follows macOS between dark and light. Only the window's view hears of it, and passes on what it heard once.
+pub fn follow_system(s: &State, cx: &Cx<State>) {
     let dark = cx.system_dark();
-    if let Some(app) = s.app.as_ref().filter(|_| heard.get() != Some(dark)) {
-        heard.set(Some(dark));
+    if let Some(app) = s.app.as_ref().filter(|_| s.heard_dark.get() != Some(dark)) {
+        s.heard_dark.set(Some(dark));
         app.update_if(move |s, _| {
             let was = s.theme;
             s.hear_system(dark);
@@ -299,6 +293,7 @@ pub fn follow_system(s: &State, heard: &Cell<Option<bool>>, cx: &Cx<State>) {
 
 #[cfg(test)]
 mod tests {
+    use crate::{Open, ui};
     use super::*;
     use crate::playback::{Ending, Speed};
     use crate::theme::Theme;
@@ -545,43 +540,20 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_window_opens_once_and_closes_without_the_app() {
-        let mut rt = app();
-        rt.update(|s, tx| s.open_settings(tx));
-        frames(&mut rt, 1.0);
-        rt.update(|s, tx| s.open_settings(tx));
-        frames(&mut rt, 2.0);
-        assert_eq!(rt.shared_window_keys(), [ui::settings::KEY]);
-        assert_eq!(rt.focused_window_key(), Some(ui::settings::KEY));
-        assert!(rt.request_close_window(ui::settings::KEY));
-        frames(&mut rt, 3.0);
-        assert!(rt.shared_window_keys().is_empty() && !rt.state.settings_open);
-        assert!(!rt.window_closed(), "the map stays");
-        rt.update(|s, tx| s.open_settings(tx));
-        frames(&mut rt, 4.0);
-        assert_eq!(rt.shared_window_keys(), [ui::settings::KEY], "it can be opened again");
-    }
-
-    #[test]
-    fn settings_apply_at_once_by_mouse_and_by_key() {
+    fn settings_open_over_the_map_and_apply_at_once() {
         let mut rt = app();
         rt.key(KeyEvent { key: Key::Command(','), mods: Mods { cmd: true, ..Mods::default() } });
         frames(&mut rt, 1.0);
-        rt.with_window(ui::settings::KEY, |w| w.click("Kilometres per hour")).unwrap();
-        // Keys wait for the window's own next frame.
-        let press = |rt: &mut Runtime<State>, key: Key, at: f64| {
-            rt.with_window(ui::settings::KEY, |w| {
-                w.key(KeyEvent::from(key));
-                frames(w, at);
-            })
-        };
-        press(&mut rt, Key::Text("s".into()), 2.0);
-        press(&mut rt, Key::Text("2".into()), 2.5);
+        assert!(rt.state.is_open(Open::More));
+        rt.click("Kilometres per hour");
+        frames(&mut rt, 2.0);
         assert_eq!(rt.state.units, Units { wind: Wind::KilometresPerHour, ..Units::default() });
-        assert_eq!((rt.state.smooth, rt.state.product), (false, Product::Reflectivity), "only the keys on show do anything");
-        press(&mut rt, Key::Escape, 3.0);
-        frames(&mut rt, 3.5);
-        assert!(rt.shared_window_keys().is_empty());
+        rt.key(KeyEvent::from(Key::Text("s".into())));
+        frames(&mut rt, 3.0);
+        assert!(!rt.state.smooth && rt.state.is_open(Open::More), "the other keys still work");
+        rt.key(KeyEvent::from(Key::Escape));
+        frames(&mut rt, 4.0);
+        assert_eq!(rt.state.open, None);
     }
 
     #[test]

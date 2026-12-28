@@ -95,10 +95,9 @@ impl State {
         menu.shown = looks;
     }
 
-    /// Runs a command picked from a menu. All but Settings, which has a window of its own, are
-    /// about the map, so they bring its window back.
+    /// Runs a command picked from a menu. They're all about the map, so they bring its window back.
     fn pick(&mut self, command: Command, tx: &mut Tx) {
-        if let Some(MenuBar { app, .. }) = self.menu.as_ref().filter(|_| command != Command::Settings)
+        if let Some(MenuBar { app, .. }) = &self.menu
             && (!app.is_visible() || app.is_minimized() == Some(true))
         {
             app.open();

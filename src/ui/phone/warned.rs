@@ -1,7 +1,8 @@
 //! Warnings on a phone: the button that counts them, the list, and one opened. Tornado, severe thunderstorm and flash flood
 //! warnings are solid blocks of their colour wherever they appear, and nothing else is.
 
-use super::parts::{BACK, icon, touch, two_lines};
+use super::super::icons::{BACK, DOWN, ONWARD, UP, icon};
+use super::parts::{touch, two_lines};
 use super::*;
 use crate::panel;
 
@@ -145,7 +146,7 @@ fn elsewhere(s: &State) -> Option<El> {
     }
     let words = col().grow(1.0).shrink().min_w(0.0).gap(5.0).child(text("Elsewhere").font(font(13.5, 600.0)).color(t.soft())).child(line);
     let row = touch("to-elsewhere", "Go to the tornado, severe thunderstorm and flash flood warnings elsewhere").w_full().justify_start().px(12.0).py(9.0).gap(8.0).radius(12.0).border(1.5, t.tint(0.16)).press(t.tint(0.09));
-    Some(row.on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view(ELSEWHERE)).child(words).child(icon(parts::DOWN, t.soft())))
+    Some(row.on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view(ELSEWHERE)).child(words).child(icon(DOWN, t.soft())))
 }
 
 const ELSEWHERE: &str = "Elsewhere";
@@ -168,7 +169,7 @@ pub fn list(s: &State) -> El {
     let personal = !parts.yours.is_empty() || listed.unchecked.is_some();
     list = list.children(elsewhere(s));
     if personal {
-        list = list.child(sheets::title(t, "At your places"));
+        list = list.child(rows::title(t, "At your places"));
     }
     for yours in &parts.yours {
         list = list.child(one(s, yours.warning, Some(yours)));
@@ -177,7 +178,7 @@ pub fn list(s: &State) -> El {
         list = list.child(say(note.clone(), t.amber()));
     }
     if personal && !parts.urgent.is_empty() {
-        list = list.child(sheets::title(t, ELSEWHERE));
+        list = list.child(rows::title(t, ELSEWHERE));
     }
     for warning in &parts.urgent {
         list = list.child(one(s, warning, None));
@@ -190,7 +191,7 @@ pub fn list(s: &State) -> El {
         }
     }
     for (name, groups) in [("Other warnings on land", &parts.land), ("Other warnings at sea", &parts.sea)].into_iter().filter(|(_, groups)| !groups.is_empty()) {
-        list = list.child(sheets::title(t, name));
+        list = list.child(rows::title(t, name));
         for group in groups {
             let open = !group.is_long() || s.open_groups.iter().any(|e| e == group.event);
             if group.is_long() {
@@ -217,7 +218,7 @@ fn fold(t: Theme, key: &str, color: Color, name: String, open: bool) -> El {
         .child(el().w(5.0).h(24.0).radius(2.5).fill(color))
         .child(text(name).font(font(15.0, 540.0)).color(t.ink()))
         .child(spacer())
-        .child(icon(if open { parts::UP } else { parts::DOWN }, t.soft()))
+        .child(icon(if open { UP } else { DOWN }, t.soft()))
 }
 
 /// A warning in the list: a block of colour if it stands out, and otherwise a plain row with a stripe.
@@ -311,6 +312,6 @@ pub fn at_a_place(s: &State, width: f32) -> Option<El> {
         dark.alpha(0.85),
     );
     let bar = touch("at-a-place", format!("{} at {}. Read it", yours.warning.title(), yours.places)).w(width).justify_start().pl(14.0).pr(6.0).py(4.0).gap(6.0).on_press(move |s: &mut State| s.select(&key));
-    let bar = bar.child(words.grow(1.0)).child(icon(parts::ONWARD, dark));
+    let bar = bar.child(words.grow(1.0)).child(icon(ONWARD, dark));
     Some(glass(t, bar).fill(rgb(t.warning(yours.warning.kind))).radius(14.0))
 }

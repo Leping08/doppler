@@ -10,7 +10,7 @@ use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM};
 use crate::palette::{Moment, Product};
 use crate::sweep::Sweep;
-use crate::ui::{BESIDE, MARGIN, PANEL_W};
+use crate::ui::{BESIDE, BUTTON, MARGIN, PANEL_W};
 
 /// The least room a half needs, in points. It holds a half's header.
 const NARROWEST: f32 = 240.0;
@@ -62,7 +62,7 @@ impl Compare {
 /// The size of a half of a window split in two, beside as many of the panels open at the right as leave enough. The
 /// rest lie over the map instead.
 fn half([w, h]: [f32; 2], panels: usize) -> [f32; 2] {
-    let room = |panels: usize| if panels == 0 { w } else { w - 2.0 * MARGIN - panels as f32 * PANEL_W - (panels - 1) as f32 * BESIDE };
+    let room = |panels: usize| if panels == 0 { w } else { w - 2.0 * MARGIN - BUTTON - panels as f32 * (PANEL_W + BESIDE) };
     let beside = (0..=panels).rev().map(room).find(|room| *room >= 2.0 * NARROWEST);
     [beside.unwrap_or(w) / 2.0, h]
 }
@@ -394,9 +394,9 @@ mod tests {
     fn halves_make_room_for_panels_that_leave_enough() {
         let small = [920.0, 560.0];
         assert_eq!(half(small, 0), [460.0, 560.0]);
-        assert_eq!(half(small, 1), [286.0, 560.0]);
-        assert_eq!(half(small, 2), [286.0, 560.0], "with both open, one lies over the map");
-        assert_eq!(half([1280.0, 820.0], 2), [302.0, 820.0]);
+        assert_eq!(half(small, 1), [255.0, 560.0]);
+        assert_eq!(half(small, 2), [255.0, 560.0], "with both open, one lies over the map");
+        assert_eq!(half([1280.0, 820.0], 2), [271.0, 820.0]);
     }
 
     #[test]

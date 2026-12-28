@@ -22,7 +22,6 @@ fn around(s: &mut State) {
 /// Where someone starts from to get to it.
 pub fn way_in(s: &mut State) {
     around(s);
-    s.open = Some(Open::GoTo);
 }
 
 pub fn week(s: &mut State) {

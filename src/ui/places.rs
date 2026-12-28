@@ -34,7 +34,7 @@ fn layout(s: &State) -> Vec<Pin<'_>> {
             overlap(body, [0.0, 0.0, s.size[0], s.size[1]]).then_some(Pin { index, name, body, label: None })
         })
         .collect();
-    let edge = if phone::is_on() { f32::MAX } else { beside_panels(s) };
+    let edge = panels_from(s).unwrap_or(f32::MAX);
     for i in 0..pins.len() {
         let Pin { name, body: [left, top, right, _], .. } = pins[i];
         let w = 8.0 + width(name);
@@ -102,10 +102,10 @@ pub fn color(t: Theme, status: &Status) -> Color {
     }
 }
 
-/// At the right, where the menu that leads here is.
+/// The panel that keeps them, which *Go to* leads on to.
 pub fn panel(s: &State) -> El {
     let t = s.theme;
-    let mut list = col().key("places-list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
+    let mut list = col().key("places-list").w_full().gap(1.0);
     for (note, color) in notes(s) {
         list = list.child(text(note).font(BODY).color(color).wrap().w_full().px(10.0).py(8.0));
     }
@@ -123,9 +123,8 @@ pub fn panel(s: &State) -> El {
     if let Some(here) = s.location.at {
         add = add.child(action(t, "add-here", "Add your location", move |s| s.name_place(here)));
     }
-    let content = col().child(list).child(add).child(rule(t)).child(alert_note(s));
-    let panel = solid(glass(t, content)).key("places-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("places-place").absolute((beside_list(s) - PANEL_W).max(MARGIN), 52.0).frame_motion(Anim::INSTANT).child(panel)
+    let content = col().w_full().child(list).child(add).child(rule(t)).child(alert_note(s));
+    side::panel(s, "places-panel", "Your places", None, content, |s| (s.open, s.editing) = (None, None))
 }
 
 /// What to know before trusting the list.
@@ -332,7 +331,7 @@ mod tests {
 
     #[test]
     fn a_name_goes_before_its_pin_where_it_would_be_cut_off_after_it() {
-        let mut s = state(&[("Home", [600.0, 400.0]), ("Lake house", [1240.0, 400.0]), ("School", [920.0, 500.0])]);
+        let mut s = state(&[("Home", [600.0, 400.0]), ("Lake house", [1240.0, 400.0]), ("School", [858.0, 500.0])]);
         let is_before = |s: &State| layout(s).iter().map(|p| p.label.unwrap()[2] <= p.body[0]).collect::<Vec<_>>();
         assert_eq!(is_before(&s), [false, true, false]);
         s.open = Some(Open::Places);

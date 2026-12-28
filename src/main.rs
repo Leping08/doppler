@@ -123,8 +123,8 @@ pub struct State {
     now: f64,
     /// The window's size, for what's laid out in it.
     pub window: [f32; 2],
-    /// Where the menus' buttons start in the top bar.
-    pub menus_at: f32,
+    /// Where the warnings' button starts in the top bar.
+    pub warnings_at: f32,
     /// The map's size: one half's while it's split.
     pub size: [f32; 2],
     pub camera: Camera,
@@ -158,10 +158,8 @@ pub struct State {
     /// The kinds of warning whose every one is listed, however many there are.
     pub open_groups: Vec<String>,
     pub picker: Option<Picker>,
-    /// The menu, card or panel that's open.
+    /// The panel, card or sheet that's open.
     pub open: Option<Open>,
-    /// The layer whose own choices show under it in the layers menu.
-    pub options_of: Option<Layer>,
     /// How solid the clouds are is being set, which a phone puts the rest of its sheet out of the way for.
     pub clouds_held: bool,
     pub measure: Option<Measure>,
@@ -196,11 +194,10 @@ pub struct State {
     /// The look on show, which `appearance` settles.
     pub theme: Theme,
     system_dark: bool,
-    /// What the main and settings windows last heard about the system being dark.
-    heard_dark: [Cell<Option<bool>>; 2],
+    /// What the window last heard about the system being dark.
+    heard_dark: Cell<Option<bool>>,
     pub units: Units,
     kept: prefs::Kept,
-    settings_open: bool,
 
     /// Saved places, in the order they were added.
     pub places: Vec<Place>,
@@ -248,7 +245,7 @@ impl State {
         Self {
             now: 0.0,
             window: [0.0; 2],
-            menus_at: 0.0,
+            warnings_at: 0.0,
             size: [0.0; 2],
             camera: Camera { center: site.at, zoom: 15.0 },
             moving: Moving::default(),
@@ -272,7 +269,6 @@ impl State {
             picker: None,
             // Nothing is being watched then, which the panel says.
             open: places_unreadable.then_some(Open::Places),
-            options_of: None,
             clouds_held: false,
             measure: None,
             rotation: None,
@@ -299,7 +295,6 @@ impl State {
             system_dark,
             heard_dark: Default::default(),
             units: prefs.units,
-            settings_open: false,
             places,
             places_unreadable,
             saved_places,
@@ -527,7 +522,7 @@ impl State {
             return true;
         }
         if e.is_command(',') {
-            self.open_settings(tx);
+            self.run(Command::Settings, tx);
             return true;
         }
         if e.mods.cmd || e.mods.ctrl {

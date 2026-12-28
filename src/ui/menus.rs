@@ -1,208 +1,451 @@
-//! The menus that come down from the top bar: their buttons, their rows, and what's in *Tools*, *Go to* and *Map*. The layers have
-//! a file of their own.
+//! What there is to choose from, on a computer and a phone alike: the layers, the places to go, the tools and settings, what a view
+//! shows, a forecast's model, and how time goes by. `side.rs` puts it in panels, and `phone/sheets.rs` in sheets.
 
+use super::icons::{DOWN, HERE, UP, small};
+use super::rows::{button, by, chip, chips, choice, font, group, icon, line, note, onward, stepper, switch, title};
 use super::*;
+use crate::forecast::MODELS;
+use crate::forecast::ensemble::View;
+use crate::layers::Layer;
+use crate::playback::{Ending, Speed};
 use crate::theme::Appearance;
 
-const BUTTONS: [(Open, &str, f32); 4] = [(Open::Layers, "Layers", 98.0), (Open::Tools, "Tools", 68.0), (Open::GoTo, "Go to", 70.0), (Open::Map, "Map", 62.0)];
-/// The button for the next seven days, after those.
-const WEEK_W: f32 = 88.0;
-const TICK_W: f32 = 14.0;
-/// White is legible on it, on every map.
-pub const BADGE: u32 = 0x1f66e0;
+/// Room for a forecast's fields in two columns, which at its narrowest the window has beside the warnings.
+pub const FIELDS_W: f32 = 462.0;
 
-/// In a narrow window the radar's name, or a forecast's longer words on the warnings, leave the menus no room for arrows.
-fn is_tight(s: &State) -> bool {
-    is_narrow(s) && !s.is_satellite_view()
+fn list() -> El {
+    col().w_full().gap(6.0)
 }
 
-fn button_w(s: &State, width: f32) -> f32 {
-    if is_tight(s) { width - 16.0 } else { width }
+/// Puts away what a row was chosen from.
+fn done(s: &mut State) {
+    if phone::is_on() {
+        phone::close(s);
+    } else {
+        s.close_menu();
+    }
 }
 
-pub fn buttons(s: &State) -> El {
+// ---- layers
+
+const WEATHER: [(Layer, &str); 6] = [
+    (Layer::Warnings, ""),
+    (Layer::Cells, "Storms the radar is following"),
+    (Layer::Satellite, "Under the radar"),
+    (Layer::Stations, "Wind and temperature at airports"),
+    (Layer::Hurricanes, "Where they are and where they\u{2019}re heading"),
+    (Layer::Fires, "Wildfires burning now"),
+];
+const ON_THE_MAP: [(Layer, &str); 3] = [(Layer::Names, "Counties and highways"), (Layer::Sun, "Day, night and where the sun is"), (Layer::Values, "Numbers across the map")];
+/// What adds to the sun's layer, listed while that's on.
+const SUN: [(Layer, &str); 2] = [(Layer::SunCard, "On a card over the map"), (Layer::SunRing, "Which way it rises and sets from there")];
+
+/// How many of the layers are on the map now, besides the radar or the clouds that the view is of.
+pub fn how_many_on(s: &State) -> usize {
+    WEATHER.into_iter().chain(ON_THE_MAP).filter(|(layer, _)| s.is_layer_on(*layer) && s.can_toggle_layer(*layer)).count()
+}
+
+pub fn layers(s: &State) -> El {
     let t = s.theme;
-    let group = BUTTONS.into_iter().fold(row().key("menus"), |group, (menu, name, width)| {
-        let open = s.is_open(menu) || menu == Open::GoTo && (s.is_open(Open::Places) || s.is_open(Open::Week) && !has_week(s));
-        let count = if menu == Open::Layers { layers::how_many_on(s) } else { 0 };
-        let badge = (count > 0).then(|| {
-            let number = text(count.to_string()).font(TICK).color(Color::srgb(0xffffff));
-            row().h(16.0).min_w(16.0).px(4.0).items_center().justify_center().radius(8.0).fill(Color::srgb(BADGE)).child(number)
-        });
-        group.child(
-            row()
-                .key(name)
-                .role("button")
-                .label(if count > 0 { format!("{name}, {count} on") } else { name.to_owned() })
-                .size(button_w(s, width), 34.0)
-                .gap(6.0)
-                .items_center()
-                .justify_center()
-                .radius(17.0)
-                .fill(t.tint(if open { 0.12 } else { 0.0 }))
-                .hover(t.tint(0.05))
-                .press(t.tint(0.09))
-                .focusable(true)
-                // Pressing it again puts away the places too, which it led to.
-                .on_press(move |s: &mut State| if open { s.open = None } else { s.toggle(menu) })
-                .child(text(name).font(STRONG).color(t.ink()))
-                .children(badge)
-                .children((!is_tight(s)).then(|| chevron(t))),
-        )
-    });
-    glass(t, group.children(has_week(s).then(|| week_opener(s)))).radius(17.0).on_layout(|s: &mut State, [x, ..]| s.menus_at = x)
+    let row = |(layer, about): (Layer, &'static str)| {
+        let about = if layer == Layer::Warnings { crate::panel::switch_note(s.layers.warnings) } else { about };
+        gives_way(s, switch(s, Command::Layer(layer), Some(about.to_owned())))
+    };
+    let can = |part: &(Layer, &str)| s.can_toggle_layer(part.0);
+    let mut weather = with_solidity(s);
+    for part in WEATHER.into_iter().filter(can) {
+        weather = weather.child(row(part));
+        if part.0 == Layer::Satellite && s.is_layer_on(Layer::Satellite) {
+            weather = weather.child(gives_way(s, el().w_full().px(by(12.0, 8.0)).child(clouds(s)))).child(solidity(s));
+        }
+    }
+    let sun = SUN.into_iter().filter(|_| s.layers.sun);
+    let on_map = ON_THE_MAP.into_iter().chain(sun).filter(can).map(row);
+    let all = list().child(weather).children(left_out(s).map(|words| gives_way(s, note(t, words))));
+    all.child(gives_way(s, title(t, "On the map"))).child(gives_way(s, group(t).children(on_map)))
 }
 
-/// Whether there's room for its button. *Go to* has the week too.
-fn has_week(s: &State) -> bool {
-    s.window[0] >= ROOMY_W + WEEK_W
+/// The layers that this view has no use for, and why, rather than rows that do nothing.
+fn left_out(s: &State) -> Option<String> {
+    let names: Vec<String> = WEATHER.into_iter().map(|(layer, _)| layer).filter(|layer| !s.can_toggle_layer(*layer) && !(*layer == Layer::Satellite && s.is_satellite_view())).map(|layer| layer.name().to_lowercase()).collect();
+    let why = match () {
+        _ if s.forecast.on => "Of now, so not over a forecast",
+        _ if s.is_satellite_view() => "Only with the radar",
+        _ => "Only closer in",
+    };
+    (!names.is_empty()).then(|| format!("{why}: {}", names.join(", ")))
 }
 
-fn week_opener(s: &State) -> El {
-    let (t, open) = (s.theme, s.is_open(Open::Week));
-    let button = row().key("7 days").role("button").label("Next 7 days").size(WEEK_W, 34.0).gap(6.0).items_center().justify_center().radius(17.0);
-    button.fill(t.tint(if open { 0.12 } else { 0.0 })).hover(t.tint(0.05)).press(t.tint(0.09)).focusable(true).on_press(State::toggle_week).child(week::sign(t, 18.0)).child(text("7 days").font(STRONG).color(t.ink()))
-}
-
-/// Puts a menu under its button, and beside the warnings rather than over them.
-pub fn under(s: &State, menu: Open, width: f32, rows: El) -> El {
-    let before: f32 = BUTTONS.iter().take_while(|button| button.0 != menu).map(|button| button_w(s, button.2)).sum();
-    let left = (s.menus_at + before).min(beside_list(s) - width).max(MARGIN);
-    let list = col().key("menu-list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default()).child(rows);
-    let menu = solid(glass(s.theme, col().child(list))).key("menu").w(width).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("menu-place").absolute(left, 52.0).frame_motion(Anim::INSTANT).child(menu)
-}
-
-/// The menu that's open, if it's one of the top bar's.
-pub fn panel(s: &State) -> Option<El> {
-    Some(match s.open? {
-        Open::Layers => under(s, Open::Layers, 290.0, layers::rows(s)),
-        Open::Tools => under(s, Open::Tools, 270.0, tools(s)),
-        Open::GoTo => under(s, Open::GoTo, 280.0, go_to(s)),
-        Open::Map => under(s, Open::Map, if platform::HAS_MENU_BAR { 190.0 } else { 260.0 }, maps(s)),
-        // Only a phone asks.
-        Open::Hour => return None,
-        Open::Places | Open::Week | Open::Pace | Open::Fields | Open::Models => return None,
+fn clouds(s: &State) -> El {
+    Clouds::ALL.into_iter().fold(chips(s.theme, "Cloud picture"), |group, kind| {
+        group.child(chip(s.theme, kind.name(), kind.name(), s.layers.clouds == kind).on_press(move |s: &mut State| s.show_clouds(kind)))
     })
 }
 
-/// A row, with something before its name or room for it. The caller says what a press does.
-pub fn line(t: Theme, key: impl Into<String>, name: impl Into<String>, before: Option<El>, can: bool) -> El {
-    let (key, name): (String, String) = (key.into(), name.into());
-    row()
-        .key(key)
-        .role("button")
-        .label(name.clone())
-        .disabled(!can)
-        .w_full()
-        .h(30.0)
-        .px(9.0)
-        .gap(9.0)
-        .items_center()
-        .radius(8.0)
-        .hover(t.tint(if can { 0.05 } else { 0.0 }))
-        .press(t.tint(if can { 0.09 } else { 0.0 }))
-        .focusable(true)
-        .child(row().w(TICK_W).justify_center().children(before))
-        .child(text(name).font(STRONG).color(if can { t.ink() } else { t.soft().alpha(0.5) }).shrink().min_w(0.0).truncate())
+/// A phone's sheet covers the clouds, so it's out of sight while their slider is held.
+fn is_giving_way(s: &State) -> bool {
+    s.clouds_held && phone::is_on()
 }
 
-fn tick(t: Theme, on: bool) -> Option<El> {
-    on.then(|| canvas(Shape::new().stroke(vec![[2.0, 7.4], [5.4, 10.8], [12.0, 3.4]], 1.9, t.accent())).size(14.0, 14.0))
+pub fn gives_way(s: &State, el: El) -> El {
+    el.opacity(if is_giving_way(s) { 0.0 } else { 1.0 })
 }
 
-/// A row for a command that turns something on, ticked while it is, with a word on it at the right.
-pub fn toggle(s: &State, command: Command, note: Option<&'static str>) -> El {
-    let (t, on, can) = (s.theme, s.is_on(command) == Some(true), s.can(command));
-    let line = line(t, command.name(), command.name(), tick(t, on), can).role("switch").checked(on).child(spacer());
-    line.children(note.map(|note| text(note).font(SMALL).color(t.soft())))
+/// A group that leaves only its slider in sight while that's held.
+fn with_solidity(s: &State) -> El {
+    group(s.theme).fill(s.theme.tint(if is_giving_way(s) { 0.0 } else { 0.045 }))
 }
 
-fn tools(s: &State) -> El {
-    // A tool that reads the radar brings it back.
-    let reads_radar = s.radar_hidden().then_some("Shows the radar");
-    let far_out = (!s.can(Command::Section)).then_some("Zoom in to use");
-    let tool = |command: Command, note| {
-        toggle(s, command, note).on_press(move |s: &mut State, tx: &mut Tx| {
-            s.close_menu();
-            s.run(command, tx);
-        })
-    };
-    col()
-        .w_full()
-        .child(tool(Command::Measure, s.is_satellite_view().then_some("Without beam height")))
-        .child(tool(Command::Rotation, reads_radar))
-        .child(tool(Command::Section, far_out.or(reads_radar)))
-        .child(tool(Command::Sounding, (!s.can(Command::Sounding)).then_some("In a forecast")))
-        .child(divider(s.theme))
-        .child(tool(Command::Compare, reads_radar.filter(|_| !s.forecast.on)))
+/// How solid the clouds are, which has a surface of its own while it's the only thing left of the sheet.
+fn solidity(s: &State) -> El {
+    let t = s.theme;
+    let word = |word: &'static str| text(word).font(font(12.0, 10.5, 520.0)).color(t.soft());
+    let ends = row().absolute(0.0, by(3.0, 0.0)).w_full().justify_between().inert().child(word("Clear")).child(word("Solid"));
+    let slider = satellite::slider(s, by(phone::TOUCH, 36.0), by(4.0, 3.0), by(20.0, 12.0));
+    let slider = el().grow(1.0).shrink().min_w(0.0).child(slider.w_full().pt(12.0)).child(ends);
+    let line = row().key("solidity").w_full().px(by(14.0, 11.0)).py(4.0).gap(16.0).items_center().radius(14.0);
+    let line = if is_giving_way(s) { line.fill(t.surface().alpha(0.96)) } else { line };
+    line.child(text("Clouds").font(font(16.0, 13.0, 540.0)).color(t.ink())).child(slider)
 }
 
-pub fn divider(t: Theme) -> El {
-    col().w_full().py(5.0).child(rule(t))
-}
+// ---- places to go
 
-fn go_to(s: &State) -> El {
+pub fn go_to(s: &State) -> El {
     let t = s.theme;
     let go = |command: Command, name: &'static str| {
         line(t, command.name(), name, None, s.can(command)).on_press(move |s: &mut State, tx: &mut Tx| {
-            s.close_menu();
+            done(s);
             s.run(command, tx);
         })
     };
-    let country = match (s.national, s.forecast.on) {
+    let country = match (s.national, s.forecast.on || !s.layers.radar) {
         (true, true) => "Zoom back in",
-        (true, false) if !s.layers.radar => "Zoom back in",
-        (true, false) => "Back to the radar",
+        (true, false) => "Back to one radar",
         (false, _) => "The whole country",
     };
-    let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" });
-    let here = here.pr(4.0).child(spacer()).child(week_button(t, State::show_week_here));
-    let mut rows = col().w_full().child(here).child(go(Command::National, country)).child(divider(t));
+    let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "Your location" }).child(icon(HERE, t.accent()));
+    let mut saved = group(t);
     for (i, place) in s.places.iter().enumerate() {
-        let mark = dot(8.0, places::color(t, &s.status(place)));
-        let go = line(t, format!("go-{i}"), place.name.clone(), Some(mark), true).on_press(move |s: &mut State| {
-            s.close_menu();
+        saved = saved.child(line(t, format!("go-{i}"), place.name.clone(), None, true).child(dot(by(10.0, 8.0), places::color(t, &s.status(place)))).on_press(move |s: &mut State| {
+            done(s);
             s.visit(i);
-        });
-        rows = rows.child(go.pr(4.0).child(spacer()).child(week_button(t, move |s| s.open_week_of(&s.places[i].clone()))));
+        }));
     }
-    let edit = if s.places.is_empty() { "Save a place\u{2026}" } else { "Edit your places\u{2026}" };
-    let find = line(t, "find-radar", "Find a radar\u{2026}", None, true).on_press(|s: &mut State, tx: &mut Tx| s.open_picker(tx));
-    let spot = line(t, "week-spot", "Next 7 days at another spot\u{2026}", None, true).on_press(|s: &mut State| s.pick_week());
-    rows.child(spot).child(go(Command::Places, edit)).child(divider(t)).child(find).child(go(Command::NextRadar, "See this spot from another radar"))
+    let edit = onward(t, "edit-places", if s.places.is_empty() { "Save a place\u{2026}" } else { "Edit places and alerts\u{2026}" }, None).on_press(|s: &mut State| s.open = Some(Open::Places));
+    let find = line(t, "find-radar", "Find a radar\u{2026}", Some("By city or its letters".into()), true).on_press(|s: &mut State, tx: &mut Tx| s.open_picker(tx));
+    let another = s.can(Command::NextRadar).then(|| go(Command::NextRadar, "See this spot from another radar"));
+    let radars = group(t).child(find).children(another);
+    list().child(group(t).child(here).child(go(Command::National, country))).child(title(t, "Your places")).child(saved.child(edit)).child(title(t, "Radars")).child(radars)
 }
 
-/// Opens the next seven days at the place it's beside.
-fn week_button(t: Theme, press: impl Fn(&mut State) + 'static) -> El {
-    row().key("week").role("button").label("Next 7 days").h(23.0).px(8.0).gap(5.0).items_center().radius(7.0).fill(t.tint(0.07)).hover(t.tint(0.08)).press(t.tint(0.1)).focusable(true).on_press(move |s: &mut State| press(s)).child(week::sign(t, 16.0)).child(text("7 days").font(CONTROL).color(t.ink()))
+// ---- tools and settings
+
+pub fn more(s: &State) -> El {
+    col().w_full().gap(4.0).child(title(s.theme, "Tools")).child(tools(s)).child(settings(s))
+}
+
+fn tools(s: &State) -> El {
+    let t = s.theme;
+    let brings_back = s.radar_hidden().then(|| "Shows the radar".to_owned());
+    let tool = |command: Command, about: &str| {
+        // Halves of an upright phone would be slivers.
+        let upright = command == Command::Compare && phone::is_on() && s.window[0] < s.window[1];
+        let about = match command {
+            Command::Compare if upright => "Turn your phone on its side first".to_owned(),
+            Command::Compare if s.forecast.on => "Two models that move together".to_owned(),
+            Command::Sounding if !s.forecast.on => "Shows the forecast, for the air above a spot".to_owned(),
+            Command::Measure | Command::Sounding => about.to_owned(),
+            _ => brings_back.clone().unwrap_or_else(|| about.to_owned()),
+        };
+        let on = s.is_on(command) == Some(true);
+        let row = line(t, command.name(), command.name(), Some(about), !upright).fill(t.tint(if on { 0.08 } else { 0.0 }));
+        // One that's on is put away by the same press.
+        let row = if on { row.child(text("On").font(font(14.0, 11.5, 600.0)).color(t.accent())) } else { row.child(icon(icons::ONWARD, t.soft())) };
+        row.on_press(move |s: &mut State, tx: &mut Tx| {
+            done(s);
+            s.run(command, tx);
+        })
+    };
+    group(t)
+        .child(tool(Command::Measure, press("Click two points on the map", "Tap two points on the map")))
+        .child(tool(Command::Rotation, press("Click a storm to see how fast it turns", "Tap a storm to see how fast it turns")))
+        .child(tool(Command::Section, "Draw a line to see a storm from the side"))
+        .child(tool(Command::Sounding, press("Click a spot for the air above it", "Tap a spot for the air above it")))
+        .child(tool(Command::Compare, "Two maps that move together"))
+}
+
+/// How the map looks, the way to the alerts, and the units.
+fn settings(s: &State) -> El {
+    let t = s.theme;
+    let looks = [(Appearance::Dark, "Dark"), (Appearance::Light, "White"), (Appearance::Satellite, "Photos")];
+    let map = looks.into_iter().fold(chips(t, "Map"), |group, (look, name)| {
+        group.child(chip(t, name, name, s.appearance == look || s.theme == look.theme(s.system_dark)).grow(1.0).on_press(move |s: &mut State| s.keep_appearance(look)))
+    });
+    let matching = s.appearance == Appearance::System;
+    let system = (!phone::is_on()).then(|| {
+        rows::flip_line(t, "match-system", "Match your computer", Some("Dark or white, as it is".into()), matching, true).on_press(move |s: &mut State| {
+            let fixed = if s.theme == Theme::Light { Appearance::Light } else { Appearance::Dark };
+            s.keep_appearance(if matching { fixed } else { Appearance::System });
+        })
+    });
+    fn units<T: Copy + PartialEq + 'static>(t: Theme, name: &'static str, now: T, all: &[(T, &'static str, &'static str)], set: fn(&mut State, T)) -> El {
+        let group = row().role("radiogroup").label(name).padding(by(3.0, 2.0)).radius(by(13.0, 8.0)).fill(t.tint(0.06));
+        let group = all.iter().fold(group, |group, &(unit, shown, spoken)| {
+            group.child(chip(t, shown, spoken, unit == now).on_press(move |s: &mut State| {
+                set(s, unit);
+                s.save_prefs();
+            }))
+        });
+        row().w_full().px(by(6.0, 8.0)).py(by(3.0, 1.0)).gap(8.0).items_center().flex_wrap().child(text(name).font(font(16.0, 13.0, 520.0)).color(t.ink()).grow(1.0)).child(group)
+    }
+    let u = s.units;
+    let alerts = onward(t, "alerts", "Places and alerts", Some(press("When a warning covers one of your places", "Only while Doppler is open").into())).on_press(|s: &mut State| s.open = Some(Open::Places));
+    let winds = [(Wind::Knots, "kt", "Knots"), (Wind::MilesPerHour, "mph", "Miles per hour"), (Wind::KilometresPerHour, "km/h", "Kilometres per hour"), (Wind::MetresPerSecond, "m/s", "Metres per second")];
+    col()
+        .w_full()
+        .gap(4.0)
+        .child(title(t, "Map"))
+        .child(map)
+        .children(system.map(|system| group(t).child(system)))
+        .child(title(t, "Alerts"))
+        .child(group(t).child(alerts))
+        .child(title(t, "Units"))
+        .child(units(t, "Distance and rain", u.distance, &[(Distance::Miles, "mi", "Miles"), (Distance::Kilometres, "km", "Kilometres")], |s, distance| s.units = Units { distance, ..s.units }))
+        .child(units(t, "Height", u.height, &[(Height::Feet, "ft", "Feet"), (Height::Metres, "m", "Metres")], |s, height| s.units = Units { height, ..s.units }))
+        .child(units(t, "Temperature", u.temperature, &[(Temperature::Fahrenheit, "\u{b0}F", "Fahrenheit"), (Temperature::Celsius, "\u{b0}C", "Celsius")], |s, temperature| s.units = Units { temperature, ..s.units }))
+        .child(units(t, "Wind", u.wind, &winds, |s, wind| s.units = Units { wind, ..s.units }))
+        .child(note(t, "Doppler reopens as you left it. Wording quoted from the Weather Service keeps its own units."))
+        .children((!platform::HAS_MENU_BAR && !phone::is_on()).then(|| in_place_of_menu_bar(t)))
 }
 
 /// What a Mac has only in its menu bar.
 fn in_place_of_menu_bar(t: Theme) -> El {
     let links = crate::menu::LINKS.map(|(name, open)| {
         line(t, name, name, None, true).role("link").on_press(move |s: &mut State, tx: &mut Tx| {
-            s.close_menu();
+            done(s);
             open(s, tx);
         })
     });
     let quit = line(t, "quit", "Quit Doppler", None, true).on_press(|_: &mut State, tx: &mut Tx| tx.quit());
-    col().w_full().gap(1.0).children(links).child(divider(t)).child(quit)
+    col().w_full().child(title(t, "Doppler")).child(group(t).children(links).child(quit))
 }
 
-fn maps(s: &State) -> El {
+// ---- what a view shows
+
+/// A button in the bar at the bottom that opens a card of choices over it.
+pub fn opener(s: &State, key: &'static str, spoken: String, what: Open, words: El) -> El {
+    let (t, open) = (s.theme, s.is_open(what));
+    let button = button(t, key, spoken).pl(by(12.0, 10.0)).pr(by(4.0, 6.0)).gap(by(2.0, 5.0)).radius(by(12.0, 8.0));
+    button.fill(t.tint(if open { 0.16 } else { 0.08 })).on_press(move |s: &mut State| side::toggle(s, what)).child(words).child(small(UP, by(24.0, 14.0), t.soft()))
+}
+
+/// What the view shows now, which opens the choice of others.
+pub fn shows(s: &State) -> El {
+    let name = top_bar::shown_name(s);
+    let font = if phone::is_on() { phone::bar_font(14.0, 600.0) } else { STRONG };
+    opener(s, "shows", format!("Showing {name}. Choose something else"), Open::Fields, text(name).font(font).color(s.theme.ink()).shrink().min_w(0.0).truncate()).shrink().min_w(0.0)
+}
+
+/// The products, cloud pictures, rainfall or forecast fields, whichever the view has.
+pub fn choices(s: &State) -> El {
     let t = s.theme;
-    let maps = [(Theme::Dark, Appearance::Dark, "Dark"), (Theme::Light, Appearance::Light, "White"), (Theme::Satellite, Appearance::Satellite, "Satellite")];
-    let rows = maps.into_iter().fold(col().w_full(), |rows, (theme, appearance, name)| {
-        let on = t == theme;
-        rows.child(line(t, name, name, tick(t, on), true).role("radio").checked(on).on_press(move |s: &mut State| {
-            s.set_appearance(appearance);
+    let smooth = || group(t).child(switch(s, Command::Smooth, Some("Blends the squares that the data comes in".into())));
+    match top_bar::view_shown(s) {
+        3 => list().children(many(s)).child(fields(s)).child(smooth()),
+        2 => {
+            let rows = Period::ALL.map(|period| choice(t, period.name(), None, s.rainfall.shown == Some(period), true).on_press(move |s: &mut State| {
+                s.show_rainfall(period);
+                s.close_menu();
+            }));
+            list().child(group(t).children(rows)).child(smooth())
+        }
+        1 => {
+            let rows = Clouds::ALL.map(|kind| choice(t, kind.name(), Some(satellite::meaning(kind).to_owned()), s.layers.clouds == kind, true).on_press(move |s: &mut State| {
+                s.show_clouds(kind);
+                s.close_menu();
+            }));
+            list().child(with_solidity(s).child(solidity(s))).child(gives_way(s, group(t).children(rows)))
+        }
+        _ => {
+            let rows = Product::ALL.into_iter().map(|product| {
+                let (on, can) = (s.is_on(Command::Show(product)) == Some(true), s.can(Command::Show(product)));
+                let about = if can { explained(product) } else { "Not measured by airport radars" };
+                choice(t, product.name(), Some(about.to_owned()), on, can).on_press(move |s: &mut State| {
+                    s.choose(product);
+                    s.close_menu();
+                })
+            });
+            let tilt = (!s.national).then(|| tilt(s));
+            let dealias = switch(s, Command::Dealias, Some("Corrects winds too fast for the radar to read".into()));
+            list().child(group(t).children(rows)).child(group(t).children(tilt).child(dealias)).child(smooth())
+        }
+    }
+}
+
+/// What a product is good for, for someone who hasn't heard of it.
+fn explained(product: Product) -> &'static str {
+    match product {
+        Product::Reflectivity => "How hard it\u{2019}s raining, snowing or hailing",
+        Product::Velocity => "Wind toward the radar and away from it",
+        Product::StormRelative => "Wind, less the storm\u{2019}s own movement",
+        Product::Correlation => "How alike the drops are. Low can mean debris",
+        Product::SpectrumWidth => "How turbulent the air is",
+        Product::DifferentialReflectivity => "The shape of the drops, and signs of hail",
+    }
+}
+
+/// A forecast's fields by what they're about, in two columns where there's a computer's room for them.
+fn fields(s: &State) -> El {
+    let t = s.theme;
+    let mut parts: Vec<(usize, El)> = Vec::new();
+    for of in crate::forecast::field::Group::ALL {
+        let some: Vec<Field> = s.forecast.fields().into_iter().filter(|field| field.view() == s.forecast.field().view() && field.group() == of).collect();
+        if some.is_empty() {
+            continue;
+        }
+        let count = some.len();
+        let rows = some.into_iter().map(|field| {
+            choice(t, field.short_name(), Some(field.about().to_owned()), field == s.forecast.field(), true).on_press(move |s: &mut State| {
+                s.choose_field(field);
+                s.close_menu();
+            })
+        });
+        parts.push((count, list().child(title(t, of.name())).child(group(t).children(rows))));
+    }
+    if phone::is_on() {
+        return list().children(parts.into_iter().map(|part| part.1));
+    }
+    let half = parts.iter().map(|part| part.0).sum::<usize>().div_ceil(2);
+    let mut before = 0;
+    let (mut left, mut right) = (list().grow(1.0).w(0.0), list().grow(1.0).w(0.0));
+    for (count, part) in parts {
+        if before < half {
+            left = left.child(part);
+        } else {
+            right = right.child(part);
+        }
+        before += count;
+    }
+    row().w_full().gap(8.0).child(left).child(right)
+}
+
+/// What to see of many forecasts together, and what that means. `None` for a single forecast.
+fn many(s: &State) -> Option<El> {
+    s.forecast.model().members()?;
+    let (t, now, there) = (s.theme, s.forecast.field().view(), s.forecast.views());
+    let ways = View::ALL.into_iter().filter(|view| there.contains(view)).fold(chips(t, "How to look at many forecasts"), |group, view| {
+        group.child(chip(t, view.name(), view.name(), view == now).grow(1.0).on_press(move |s: &mut State| s.choose_view(view)))
+    });
+    Some(col().w_full().gap(4.0).child(title(t, "From many forecasts")).child(ways).child(note(t, now.about())))
+}
+
+fn tilt(s: &State) -> El {
+    let t = s.theme;
+    let words = col().grow(1.0).shrink().min_w(0.0).child(text("Tilt").font(font(16.0, 13.0, 540.0)).color(t.ink())).child(text("Higher looks further up").font(font(13.5, 11.5, 450.0)).color(t.soft()));
+    let degrees = text(format!("{:.1}\u{b0}", s.radar.tilt)).key("tilt").font(font(16.0, 13.0, 640.0)).color(t.ink());
+    row().w_full().min_h(by(60.0, 44.0)).pl(by(14.0, 11.0)).pr(8.0).gap(8.0).items_center().child(words).child(stepper(s, "tilt-down", Command::LowerTilt, DOWN)).child(degrees).child(stepper(s, "tilt-up", Command::HigherTilt, UP))
+}
+
+// ---- a forecast's model
+
+/// The forecast's models, and older runs of the one on show.
+pub fn models(s: &State) -> El {
+    let (t, now) = (s.theme, jiff::Zoned::now());
+    let mut all = list();
+    if s.forecast.is_split() && !phone::is_on() {
+        let halves = Side::BOTH.into_iter().fold(chips(t, "Which half to choose for"), |group, side| {
+            let name = side.pick("Left half", "Right half");
+            group.child(chip(t, name, name, s.forecast.focus() == side).grow(1.0).on_press(move |s: &mut State| s.focus_half(side)))
+        });
+        all = all.child(halves);
+    }
+    all = all.child(title(t, "Run")).child(forecast::runs_part(s, &now));
+    if forecast::is_listing_runs(s) {
+        return all;
+    }
+    for (name, many) in [("Models", false), ("Many forecasts together", true)] {
+        let rows = MODELS.iter().enumerate().filter(|(_, model)| model.members().is_some() == many).map(|(i, model)| {
+            let can = s.forecast.can_choose(i);
+            choice(t, model.name(), Some(forecast::model_in_short(s, i)), i == s.forecast.model, can).help(forecast::about_model(*model)).key(model.id()).on_press(move |s: &mut State| {
+                s.choose_model(i);
+                s.close_menu();
+            })
+        });
+        all = all.child(title(t, name)).child(group(t).children(rows));
+    }
+    all
+}
+
+// ---- time
+
+/// The way back to now, and how a timeline plays. A phone has the steps here too, for want of room beside its play button.
+pub fn pace(s: &State) -> El {
+    let (t, pace) = (s.theme, s.playback.pace);
+    let step = |key: &'static str, name: &'static str, command: Command, path: &'static str| {
+        let can = s.can(command);
+        let press = button(t, key, name).grow(1.0).min_h(52.0).gap(4.0).radius(13.0).fill(t.tint(0.08)).disabled(!can).opacity(if can { 1.0 } else { 0.4 });
+        press.on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx)).child(icon(path, t.ink())).child(text(name).font(phone::font(15.0, 560.0)).color(t.ink()))
+    };
+    let steps = phone::is_on().then(|| row().w_full().gap(8.0).child(step("step-back", "Back", Command::StepBack, icons::BACK)).child(step("step-forward", "Forward", Command::StepForward, icons::ONWARD)));
+    let speeds = Speed::ALL.into_iter().fold(chips(t, "Speed"), |group, speed| {
+        group.child(chip(t, speed.short_name(), speed.name(), pace.speed == speed).grow(1.0).on_press(move |s: &mut State| {
+            s.set_speed(speed);
             s.save_prefs();
         }))
     });
-    let settings = line(t, "settings", "Settings\u{2026}", None, true).on_press(|s: &mut State, tx: &mut Tx| {
-        s.close_menu();
-        s.open_settings(tx);
+    let endings = Ending::ALL.into_iter().fold(chips(t, "At the end"), |group, ending| {
+        group.child(chip(t, ending.short_name(), ending.name(), pace.ending == ending).grow(1.0).on_press(move |s: &mut State| {
+            s.set_ending(ending);
+            s.save_prefs();
+        }))
     });
-    rows.child(divider(t)).child(settings).children((!platform::HAS_MENU_BAR).then(|| in_place_of_menu_bar(t)))
+    let newest = (!s.forecast.on).then(|| {
+        group(t).child(line(t, "newest", "Back to now", None, !s.at_newest()).on_press(|s: &mut State| {
+            s.show_newest();
+            s.close_menu();
+        }))
+    });
+    list().children(steps).children(newest).child(title(t, "Speed")).child(speeds).child(title(t, "At the end")).child(endings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_layer_has_its_place_in_the_menu() {
+        for layer in Layer::ALL {
+            let places = WEATHER.iter().chain(&ON_THE_MAP).chain(&SUN).filter(|(listed, _)| *listed == layer).count();
+            assert_eq!(places, 1, "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn a_layer_that_cannot_be_shown_now_is_named_with_the_reason() {
+        let mut s = State::new();
+        assert_eq!(left_out(&s), None);
+        s.show_satellite();
+        assert_eq!(left_out(&s).unwrap(), "Only with the radar: storm cells", "the clouds are the view itself");
+        s.show_forecast();
+        let said = left_out(&s).unwrap();
+        assert!(said.starts_with("Of now") && said.contains("satellite clouds") && said.contains("weather stations"), "{said}");
+    }
+
+    #[test]
+    fn the_count_leaves_out_layers_that_a_forecast_hides() {
+        let mut s = State::new();
+        for layer in Layer::ALL {
+            if s.is_layer_on(layer) {
+                s.toggle_layer(layer);
+            }
+        }
+        assert_eq!(how_many_on(&s), 0);
+        s.show_satellite();
+        assert_eq!(how_many_on(&s), 0, "the clouds are the view, not something on it");
+        s.show_radar();
+        (s.layers.stations, s.layers.names) = (true, true);
+        assert_eq!(how_many_on(&s), 2);
+        s.show_forecast();
+        assert_eq!(how_many_on(&s), 1);
+    }
 }

@@ -36,7 +36,7 @@ pub fn card(s: &State, nearby: &Nearby) -> El {
         .w(PANEL_W)
         .clip_rounded(13.0);
     let top = above_dock(s, height + notes_h(s));
-    el().key("nearby-place").absolute(MARGIN, top).frame_motion(Anim::INSTANT).child(panel)
+    el().key("nearby-place").absolute(side::corner(s), top).frame_motion(Anim::INSTANT).child(panel)
 }
 
 fn radar_row(s: &State, radar: &Radar) -> El {
