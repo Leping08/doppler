@@ -127,22 +127,6 @@ impl Burned {
     }
 }
 
-#[derive(Default)]
-pub struct Fires {
-    /// Largest first, so that those with marks at any zoom are the first so many.
-    pub list: Arc<Vec<Fire>>,
-    pub burned: Arc<Vec<Burned>>,
-    pub selected: Option<String>,
-    /// When the service last answered, in Unix milliseconds.
-    pub heard_ms: Option<i64>,
-    /// The last try failed.
-    failed: bool,
-    pub outlines: Outlines,
-    /// A snapshot's made-up fires stand in for the feed's.
-    staged: bool,
-    feed: Option<Sender<Show>>,
-}
-
 /// How the last try for the burned areas went. Without them a fire mustn't pass for one that has none.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Outlines {
@@ -161,6 +145,23 @@ pub enum Trouble {
     OldSince(i64),
 }
 
+#[derive(Default)]
+pub struct Fires {
+    /// Largest first, so that those with marks at any zoom are the first so many.
+    pub list: Arc<Vec<Fire>>,
+    pub burned: Arc<Vec<Burned>>,
+    pub outlines: Outlines,
+    /// The ID of the fire whose card is open.
+    pub selected: Option<String>,
+    /// When the service last answered, in Unix milliseconds.
+    pub heard_ms: Option<i64>,
+    /// The last try failed.
+    failed: bool,
+    /// A snapshot's made-up fires stand in for the feed's.
+    staged: bool,
+    feed: Option<Sender<Show>>,
+}
+
 impl Fires {
     pub fn is_settled(&self) -> bool {
         self.failed || self.heard_ms.is_some() && self.outlines != Outlines::Loading
@@ -169,8 +170,12 @@ impl Fires {
     pub fn trouble(&self, now_ms: i64) -> Option<Trouble> {
         match self.heard_ms {
             None => Some(if self.failed { Trouble::Unavailable } else { Trouble::Loading }),
-            Some(ms) => ((now_ms - ms).abs() > OVERDUE_MS).then_some(Trouble::OldSince(ms)),
+            Some(ms) => self.is_overdue(now_ms).then_some(Trouble::OldSince(ms)),
         }
+    }
+
+    fn is_overdue(&self, now_ms: i64) -> bool {
+        self.heard_ms.is_some_and(|at| (now_ms - at).abs() > OVERDUE_MS)
     }
 
     pub fn tell(&mut self, show: Show) {
@@ -199,45 +204,22 @@ impl Fires {
         }
         match update {
             Update::Fires(list) => {
+                self.mark_heard();
                 self.list = Arc::new(list);
-                (self.heard_ms, self.failed) = (Some(now_ms()), false);
             }
-            Update::Same => (self.heard_ms, self.failed) = (Some(now_ms()), false),
+            Update::Same => self.mark_heard(),
             Update::Offline => self.failed = true,
             Update::Burned(burned) => (self.burned, self.outlines) = (Arc::new(burned), Outlines::Here),
             Update::NoOutlines => self.outlines = Outlines::Failed,
         }
     }
 
-    /// Shows made-up fires, for a scene, as if it were now the time they were made up for.
-    pub fn stage(&mut self) {
-        const THEN_MS: i64 = 1_798_300_800_000;
-        let example: Value = serde_json::from_str(include_str!("../assets/example-fires.json")).expect("it's sound");
-        let mut list = current(read_fires(&example["incidents"]).expect("it's sound"), THEN_MS);
-        let mut burned = Vec::new();
-        read_outlines(&example["outlines"], &ids(&list), &mut burned).expect("it's sound");
-        let later = |ms: &mut Option<i64>| *ms = ms.map(|ms| ms + now_ms() - THEN_MS);
-        list.iter_mut().for_each(|fire| [&mut fire.found_ms, &mut fire.report_ms].into_iter().for_each(later));
-        burned.iter_mut().for_each(|burned| later(&mut burned.ms));
-        (self.list, self.burned, self.staged) = (Arc::new(list), Arc::new(burned), true);
-        (self.heard_ms, self.failed, self.outlines) = (Some(now_ms()), false, Outlines::Here);
-    }
-
-    /// The service has answered, and has none that count.
-    #[cfg(test)]
-    pub fn stage_none(&mut self) {
-        (self.list, self.burned) = Default::default();
-        (self.heard_ms, self.failed, self.outlines, self.staged) = (Some(now_ms()), false, Outlines::Here, true);
-    }
-
-    /// The service answered so long ago, or never has, and doesn't now.
-    pub fn stage_lost(&mut self, minutes_ago: Option<i64>) {
-        if minutes_ago.is_none() {
-            (self.list, self.burned) = Default::default();
-        }
-        (self.heard_ms, self.failed, self.staged) = (minutes_ago.map(|minutes| now_ms() - minutes * 60_000), true, true);
+    fn mark_heard(&mut self) {
+        (self.heard_ms, self.failed) = (Some(now_ms()), false);
     }
 }
+
+// ---- the feed
 
 enum Update {
     Fires(Vec<Fire>),
@@ -250,22 +232,22 @@ enum Update {
 
 pub fn start(app: &AppHandle<State>) {
     let heard = app.clone();
-    let feed = polling::start::<Known>(move |update| heard.update(move |s, _| s.fires.hear(update)));
+    let feed = polling::start::<Held>(move |update| heard.update(move |s, _| s.fires.hear(update)));
     app.update(move |s, _| {
         s.fires.feed = Some(feed);
         s.tend_fires();
     });
 }
 
-/// What the feed has from the service so far.
+/// The newest list of fires, and when the ground they've burned was last had.
 #[derive(Default)]
-struct Known {
-    outlined: Option<Instant>,
+struct Held {
     tag: Option<String>,
     fires: Vec<Fire>,
+    outlined: Option<Instant>,
 }
 
-impl Poll for Known {
+impl Poll for Held {
     type Update = Update;
 
     const NAME: &'static str = "fires";
@@ -286,21 +268,26 @@ impl Poll for Known {
         let ids = ids(&self.fires);
         let same = ids == before && count == ids.len() && self.outlined.is_some();
         publish(if same { Update::Same } else { Update::Fires(self.fires.clone()) });
-        if !ids.is_subset(&before) || self.outlined.is_none_or(|at| at.elapsed() >= OUTLINES_EVERY) {
+        if !ids.is_subset(&before) || self.are_outlines_due() {
             self.outlined = None;
-            publish(Update::Burned(fetch_outlines(client, &ids).inspect_err(|_| publish(Update::NoOutlines))?));
+            let burned = fetch_outlines(client, &ids).inspect_err(|_| publish(Update::NoOutlines))?;
+            publish(Update::Burned(burned));
             self.outlined = Some(Instant::now());
         }
         Ok(true)
     }
 }
 
-impl Known {
+impl Held {
     fn renew_fires(&mut self, client: &Client) -> Result<()> {
         if let Some(fires) = fetch_fires(client, &mut self.tag)? {
             self.fires = fires;
         }
         Ok(())
+    }
+
+    fn are_outlines_due(&self) -> bool {
+        self.outlined.is_none_or(|at| at.elapsed() >= OUTLINES_EVERY)
     }
 }
 
@@ -315,7 +302,8 @@ fn fetch_fires(client: &Client, tag: &mut Option<String>) -> Result<Option<Vec<F
     let mut new_tag = None;
     for from in (0..MOST_FIRES).step_by(PAGE) {
         let url = format!("{SERVICE}/{INCIDENTS}&resultRecordCount={PAGE}&resultOffset={from}");
-        let answer = client.fetch_at_most(&url, if from == 0 { tag.as_deref() } else { None }, MOST_BYTES)?;
+        let held = if from == 0 { tag.as_deref() } else { None };
+        let answer = client.fetch_at_most(&url, held, MOST_BYTES)?;
         let Some(bytes) = answer.bytes else { return Ok(None) };
         if from == 0 {
             new_tag = answer.tag;
@@ -338,7 +326,8 @@ fn fetch_outlines(client: &Client, fires: &HashSet<String>) -> Result<Vec<Burned
         return Ok(burned);
     }
     for from in (0..MOST_FIRES).step_by(PAGE) {
-        let bytes = client.fetch_at_most(&format!("{SERVICE}/{OUTLINES}&resultRecordCount={PAGE}&resultOffset={from}"), None, MOST_BYTES)?.bytes;
+        let url = format!("{SERVICE}/{OUTLINES}&resultRecordCount={PAGE}&resultOffset={from}");
+        let bytes = client.fetch_at_most(&url, None, MOST_BYTES)?.bytes;
         let page: Value = serde_json::from_slice(&bytes.unwrap_or_default())?;
         if !read_outlines(&page, fires, &mut burned)? || !has_more(&page) {
             break;
@@ -383,26 +372,30 @@ fn read_fire(feature: &Value) -> Option<Fire> {
         (None, Some(acres)) => Size::WhenFound(acres),
         (None, None) => Size::Unknown,
     };
-    let state = said["POOState"].as_str().and_then(|state| state.strip_prefix("US-")).filter(|state| state.len() == 2 && state.is_ascii());
-    let county = said["POOCounty"].as_str().map(tidy).filter(|county| !county.is_empty());
-    let place = match (county, state) {
-        // Louisiana has parishes and Alaska boroughs.
-        (Some(county), Some(state)) if matches!(state, "LA" | "AK") => format!("{county}, {state}"),
-        (Some(county), Some(state)) => format!("{county} County, {state}"),
-        (_, state) => state.unwrap_or_default().to_owned(),
-    };
     Some(Fire {
         id: id(&said["IrwinID"])?,
         name: said["IncidentName"].as_str().map(tidy).filter(|name| !name.is_empty())?,
         at: point(&feature["geometry"]["coordinates"])?,
         size,
         contained,
-        place,
+        place: place(said),
         found_ms: said["FireDiscoveryDateTime"].as_i64(),
         report_ms: said["ICS209ReportDateTime"].as_i64(),
         group: id(&said["CpxID"]),
         is_group: said["IncidentTypeCategory"] == "CX",
     })
+}
+
+/// Such as "Custer County, CO", or as much of that as is known.
+fn place(said: &Value) -> String {
+    let state = said["POOState"].as_str().and_then(|state| state.strip_prefix("US-")).filter(|state| state.len() == 2 && state.is_ascii());
+    let county = said["POOCounty"].as_str().map(tidy).filter(|county| !county.is_empty());
+    match (county, state) {
+        // Louisiana has parishes and Alaska boroughs.
+        (Some(county), Some(state)) if matches!(state, "LA" | "AK") => format!("{county}, {state}"),
+        (Some(county), Some(state)) => format!("{county} County, {state}"),
+        (_, state) => state.unwrap_or_default().to_owned(),
+    }
 }
 
 /// The fires that count as burning now, largest first: those heard of in the past two weeks, by a report or by being found,
@@ -504,8 +497,7 @@ fn ring(value: &Value) -> Option<Vec<Point>> {
 
 impl Burned {
     fn add(&mut self, outer: Vec<Point>, holes: Vec<Vec<Point>>) {
-        let mut starts = Vec::new();
-        let mut points = outer;
+        let (mut points, mut starts) = (outer, Vec::new());
         let mut add_edges = |ring: &[Point]| {
             let ends = ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| (a.local(), b.local()));
             self.edges.extend(ends.map(|([ax, ay], [bx, by])| [ax, ay, bx, by]));
@@ -526,6 +518,39 @@ impl Burned {
         }
         let flat: Vec<f64> = points.iter().flat_map(|p| [p.x - ORIGIN.x, p.y - ORIGIN.y]).collect();
         self.fill.extend(earcutr::earcut(&flat, &starts, 2).unwrap_or_default().into_iter().map(|i| points[i].local()));
+    }
+}
+
+// ---- examples
+
+impl Fires {
+    /// Shows made-up fires, for a scene, as if it were now the time they were made up for.
+    pub fn stage(&mut self) {
+        const THEN_MS: i64 = 1_798_300_800_000;
+        let example: Value = serde_json::from_str(include_str!("../assets/example-fires.json")).expect("it's sound");
+        let mut list = current(read_fires(&example["incidents"]).expect("it's sound"), THEN_MS);
+        let mut burned = Vec::new();
+        read_outlines(&example["outlines"], &ids(&list), &mut burned).expect("it's sound");
+        let later = |ms: &mut Option<i64>| *ms = ms.map(|ms| ms + now_ms() - THEN_MS);
+        list.iter_mut().for_each(|fire| [&mut fire.found_ms, &mut fire.report_ms].into_iter().for_each(later));
+        burned.iter_mut().for_each(|burned| later(&mut burned.ms));
+        (self.list, self.burned, self.staged) = (Arc::new(list), Arc::new(burned), true);
+        (self.heard_ms, self.failed, self.outlines) = (Some(now_ms()), false, Outlines::Here);
+    }
+
+    /// The service has answered, and has none that count.
+    #[cfg(test)]
+    pub fn stage_none(&mut self) {
+        (self.list, self.burned) = Default::default();
+        (self.heard_ms, self.failed, self.outlines, self.staged) = (Some(now_ms()), false, Outlines::Here, true);
+    }
+
+    /// The service answered so long ago, or never has, and doesn't now.
+    pub fn stage_lost(&mut self, minutes_ago: Option<i64>) {
+        if minutes_ago.is_none() {
+            (self.list, self.burned) = Default::default();
+        }
+        (self.heard_ms, self.failed, self.staged) = (minutes_ago.map(|minutes| now_ms() - minutes * 60_000), true, true);
     }
 }
 
