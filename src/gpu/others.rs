@@ -84,5 +84,5 @@ impl Others {
 }
 
 fn color(scene: &Scene<'_>, kind: Kind) -> [f32; 3] {
-    scene.theme.warning(kind).map(|c| c as f32 / 255.0)
+    unit(scene.theme.warning(kind))
 }

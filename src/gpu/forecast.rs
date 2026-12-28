@@ -35,18 +35,13 @@ const FREEZING: u32 = 64;
 const STEPPED: u32 = 128;
 const HEIGHTS: u32 = 256;
 
-struct Uploaded {
-    picture: Arc<Picture>,
-    group: BindGroup,
-}
-
 pub struct Forecasts {
     module: ShaderModule,
     views: Rc<Views>,
     layout: BindGroupLayout,
     pipelines: HashMap<TextureFormat, RenderPipeline>,
     /// The last few on show, newest last.
-    uploaded: Vec<Uploaded>,
+    uploaded: Uploads<Picture>,
 }
 
 impl Forecasts {
@@ -56,50 +51,48 @@ impl Forecasts {
             views: views.clone(),
             layout: device.create_bind_group_layout(&BindGroupLayoutDescriptor { label: Some("forecast"), entries: shaders::FORECAST.groups[1] }),
             pipelines: HashMap::new(),
-            uploaded: Vec::new(),
+            uploaded: Uploads::default(),
         }
     }
 
     /// Uploads what the halves of the map show, if it isn't yet.
     pub fn prepare(&mut self, device: &Device, queue: &Queue, shown: [Option<&Arc<Picture>>; 2]) {
         const MOST: usize = 4;
-        let wanted = |u: &Uploaded| shown.iter().flatten().any(|picture| Arc::ptr_eq(&u.picture, picture));
         if shown.iter().all(Option::is_none) {
-            self.uploaded.retain(|u| Arc::strong_count(&u.picture) > 1);
+            self.uploaded.drop_unheld();
         }
         for picture in shown.into_iter().flatten() {
-            if self.uploaded.iter().any(|u| Arc::ptr_eq(&u.picture, picture)) {
+            if self.uploaded.has(picture) {
                 continue;
             }
-            if self.uploaded.len() == MOST
-                && let Some(oldest) = self.uploaded.iter().position(|u| !wanted(u))
-            {
-                self.uploaded.remove(oldest);
+            if self.uploaded.len() == MOST {
+                self.uploaded.drop_oldest_but(&shown);
             }
-            self.upload(device, queue, picture);
+            let group = self.group(device, queue, picture);
+            self.uploaded.add(picture, group);
         }
     }
 
-    fn upload(&mut self, device: &Device, queue: &Queue, picture: &Arc<Picture>) {
+    fn group(&self, device: &Device, queue: &Queue, picture: &Picture) -> BindGroup {
+        let texture = |format, size, bytes: &[u8]| texture(device, queue, "forecast", format, size, &[bytes]);
         let size = [picture.grid.cols, picture.grid.rows];
-        let codes = texture(device, queue, TextureFormat::R16Uint, size, cast_slice(&picture.codes));
+        let codes = texture(TextureFormat::R16Uint, size, cast_slice(&picture.codes));
         let table = picture.field.table();
-        let colors = texture(device, queue, TextureFormat::Rgba8Unorm, [COLORS, table.len() / COLORS], cast_slice(&table));
+        let colors = texture(TextureFormat::Rgba8Unorm, [COLORS, table.len() / COLORS], cast_slice(&table));
         let bearings = match &picture.bearings[..] {
-            [] => texture(device, queue, TextureFormat::R8Uint, [1, 1], &[0]),
-            bearings => texture(device, queue, TextureFormat::R8Uint, size, bearings),
+            [] => texture(TextureFormat::R8Uint, [1, 1], &[0]),
+            bearings => texture(TextureFormat::R8Uint, size, bearings),
         };
         let smoothed = match &picture.isobars {
-            None => texture(device, queue, TextureFormat::R32Float, [1, 1], cast_slice(&[MISSING])),
-            Some(isobars) => texture(device, queue, TextureFormat::R32Float, [isobars.cols, isobars.rows], cast_slice(&isobars.smooth)),
+            None => texture(TextureFormat::R32Float, [1, 1], cast_slice(&[MISSING])),
+            Some(isobars) => texture(TextureFormat::R32Float, [isobars.cols, isobars.rows], cast_slice(&isobars.smooth)),
         };
         let views = [&codes, &colors, &bearings, &smoothed];
         let entries: [BindGroupEntry<'_>; 4] = std::array::from_fn(|i| BindGroupEntry { binding: i as u32, resource: BindingResource::TextureView(views[i]) });
-        let group = device.create_bind_group(&BindGroupDescriptor { label: Some("forecast"), layout: &self.layout, entries: &entries });
-        self.uploaded.push(Uploaded { picture: picture.clone(), group });
+        device.create_bind_group(&BindGroupDescriptor { label: Some("forecast"), layout: &self.layout, entries: &entries })
     }
 
-    pub fn pipeline(&mut self, device: &Device, format: TextureFormat) {
+    pub fn ready(&mut self, device: &Device, format: TextureFormat) {
         self.pipelines.entry(format).or_insert_with(|| {
             let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
                 label: Some("forecast"),
@@ -127,10 +120,19 @@ impl Forecasts {
         });
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>, base: &View) {
-        const STRIPES: f64 = 9.0;
-        let Some(there) = scene.forecast.and_then(|picture| self.uploaded.iter().find(|u| Arc::ptr_eq(&u.picture, picture))) else { return };
-        let (picture, center) = (&there.picture, scene.camera.center);
+    pub fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>) {
+        let Some((picture, group)) = scene.forecast.and_then(|picture| Some((picture, self.uploaded.find(picture)?))) else { return };
+        pass.set_pipeline(&self.pipelines[&format]);
+        drew("a forecast");
+        pass.set_bind_group(1, group, &[]);
+        self.views.tell(pass, &GridView::of(picture, scene));
+        pass.draw(0..4, 0..1);
+    }
+}
+
+impl GridView {
+    fn of(picture: &Picture, scene: &Scene<'_>) -> Self {
+        let (base, center) = (&scene.base, scene.camera.center);
         let mut flags = if scene.smooth { SMOOTH } else { 0 };
         // How many cells there are to a pixel, near enough.
         let (grid, more, per_pixel) = match picture.grid.shape {
@@ -146,10 +148,9 @@ impl Forecasts {
             }
         };
         flags |= if per_pixel > 0.7 { MANY } else { 0 };
-        let apart = STRIPES * scene.density as f64;
-        // Stripes and arrows stay with the ground as the map moves.
+        // Arrows stay with the ground as the map moves.
         let along = |period: f64, at: f64| (at * base.scale as f64).rem_euclid(period) as f32;
-        let mut view = GridView {
+        let mut view = Self {
             center: base.center,
             scale: base.scale,
             encoded: base.encoded,
@@ -158,9 +159,9 @@ impl Forecasts {
             density: scene.density,
             grid: grid.map(|v| v as f32),
             more: more.map(|v| v as f32),
-            stripes: [apart as f32, along(apart, center.x + center.y)],
+            stripes: scene.stripes(),
             ink: opaque(scene.theme.paint().ink),
-            ..GridView::default()
+            ..Self::default()
         };
         // The vertices' origin, as the shader needs it.
         (view.more[2], view.more[3]) = (ORIGIN.lon() as f32, ((0.5 - ORIGIN.y) * std::f64::consts::TAU) as f32);
@@ -187,27 +188,6 @@ impl Forecasts {
             view.lines = [picture.field.along(0.0), per_pixel as f32];
         }
         view.flags = flags;
-        pass.set_pipeline(&self.pipelines[&format]);
-        drew("a forecast");
-        pass.set_bind_group(1, &there.group, &[]);
-        self.views.tell(pass, &view);
-        pass.draw(0..4, 0..1);
+        view
     }
-}
-
-fn texture(device: &Device, queue: &Queue, format: TextureFormat, [width, height]: [usize; 2], bytes: &[u8]) -> TextureView {
-    let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("forecast"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((bytes.len() / height) as u32), rows_per_image: None };
-    queue.write_texture(texture.as_image_copy(), bytes, layout, size);
-    texture.create_view(&Default::default())
 }

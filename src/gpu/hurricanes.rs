@@ -25,11 +25,17 @@ struct Drawn {
 }
 
 impl Hurricanes {
-    pub fn new(device: &Device, storms: &Arc<Vec<Hurricane>>) -> Self {
+    /// Keeps what was made before for as long as it's of the same storms.
+    pub fn prepare(before: Option<Self>, device: &Device, storms: Option<&Arc<Vec<Hurricane>>>) -> Option<Self> {
+        let storms = storms?;
+        Some(before.filter(|drawn| Arc::ptr_eq(&drawn.of, storms)).unwrap_or_else(|| Self::new(device, storms)))
+    }
+
+    fn new(device: &Device, storms: &Arc<Vec<Hurricane>>) -> Self {
         let (mut vertices, mut segments) = (Vec::<[f32; 2]>::new(), Vec::<[f32; 4]>::new());
         let mut add = |lines: &mut dyn Iterator<Item = [Point; 2]>| {
             let from = segments.len() as u32;
-            segments.extend(lines.map(|[a, b]| [a.local()[0], a.local()[1], b.local()[0], b.local()[1]]));
+            segments.extend(lines.map(|[a, b]| join(a.local(), b.local())));
             from..segments.len() as u32
         };
         let along = |points: &[Point]| points.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>();
@@ -57,17 +63,13 @@ impl Hurricanes {
                     .collect(),
             }
         };
-        let storms_drawn = storms.iter().map(drawn).collect();
+        let drawn = storms.iter().map(drawn).collect();
         Self {
             of: storms.clone(),
             vertices: buffer(device, cast_slice(&vertices), BufferUsages::VERTEX),
             segments: buffer(device, cast_slice(&segments), BufferUsages::VERTEX),
-            storms: storms_drawn,
+            storms: drawn,
         }
-    }
-
-    pub fn is_of(&self, storms: &Arc<Vec<Hurricane>>) -> bool {
-        Arc::ptr_eq(&self.of, storms)
     }
 
     /// Tints the cones. It goes under every echo, so that none changes colour.
@@ -79,22 +81,17 @@ impl Hurricanes {
         }
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, paint: &crate::theme::Paint, selected: Option<&str>) {
+    pub fn draw(&self, pass: &mut RenderPass<'_>, pen: &Pen<'_>, paint: &Paint, selected: Option<&str>) {
         drew("hurricanes");
         let (ink, halo) = (paint.ink, paint.halo);
         let mut stroke = |range: &Range<u32>, width: f32, [r, g, b]: [f32; 3], alpha: f32| {
-            if !range.is_empty() {
-                pen.pick(pass, &Stroke { width, color: [r, g, b, alpha], round: true });
-                pass.set_vertex_buffer(0, self.segments.slice(..));
-                pass.draw(0..4, range.clone());
-            }
+            pen.trace(pass, &self.segments, range, &Stroke { width, color: [r, g, b, alpha], round: true });
         };
-        let full = |color: [u8; 3]| color.map(|c| c as f32 / 255.0);
         for (coast, line) in self.storms.iter().flat_map(|s| &s.coasts) {
             // A watch is wider, so that it shows either side of a warning on the same coast.
             let width = if coast.is_watch() { 8.0 } else { 4.0 };
             stroke(line, width + 1.6, halo, 0.9);
-            stroke(line, width, full(coast.color()), 1.0);
+            stroke(line, width, unit(coast.color()), 1.0);
         }
         for (storm, drawn) in self.of.iter().zip(&self.storms) {
             let more = if Some(storm.id.as_str()) == selected { 0.8 } else { 0.0 };
@@ -106,7 +103,7 @@ impl Hurricanes {
                 stroke(spots, 6.0, halo, 0.8);
             }
             for (strength, spots) in &drawn.was {
-                stroke(spots, 4.0, full(strength.color()), 1.0);
+                stroke(spots, 4.0, unit(strength.color()), 1.0);
             }
             stroke(&drawn.ahead, 4.6 + more, halo, 0.85);
             stroke(&drawn.ahead, 2.2 + more, ink, 1.0);

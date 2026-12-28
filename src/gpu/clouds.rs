@@ -7,6 +7,7 @@ use std::time::Duration;
 use super::*;
 use crate::satellite::kind::{COLORS, Kind, ROWS};
 use crate::satellite::{Codes, Drift, Ground, Layer, Onward, Picture, Sheet, Shown};
+use crate::threads;
 
 const LAYERS: [Layer; 3] = [Layer::Main, Layer::Tops, Layer::Tint];
 /// Each layer from each of two satellites.
@@ -49,11 +50,6 @@ struct Flowing {
     sizes: [[f32; 4]; 2],
 }
 
-struct Moved {
-    drift: Arc<Drift>,
-    group: BindGroup,
-}
-
 struct Uploaded {
     picture: Arc<Picture>,
     codes: [TextureView; SHEETS],
@@ -74,7 +70,7 @@ pub struct Clouds {
     waited: bool,
     /// Those already uploaded, so a loop uploads each of its pictures once.
     uploaded: Vec<Uploaded>,
-    moved: Vec<Moved>,
+    moved: Uploads<Drift>,
 }
 
 impl Clouds {
@@ -88,21 +84,21 @@ impl Clouds {
             coming: HashMap::new(),
             waited: false,
             uploaded: Vec::new(),
-            moved: Vec::new(),
+            moved: Uploads::default(),
         }
     }
 
     pub fn prepare(&mut self, device: &Device, queue: &Queue, shown: Option<Shown<'_>>, theme: Theme) {
         // One nothing else holds has been replaced, or has left the loop.
         self.uploaded.retain(|u| Arc::strong_count(&u.picture) > 1);
-        self.moved.retain(|m| Arc::strong_count(&m.drift) > 1);
+        self.moved.drop_unheld();
         let Some(shown) = shown else { return };
         self.hold(device, queue, shown.picture, theme);
         let Some(Onward { to, drift, .. }) = shown.onward else { return };
         self.hold(device, queue, to, theme);
-        if !self.moved.iter().any(|m| Arc::ptr_eq(&m.drift, drift)) {
+        if !self.moved.has(drift) {
             let group = movement(device, queue, &self.moved_layout, drift);
-            self.moved.push(Moved { drift: drift.clone(), group });
+            self.moved.add(drift, group);
         }
     }
 
@@ -118,7 +114,7 @@ impl Clouds {
         let (sheets, placed) = arrange(picture);
         let codes = sheets.map(|sheet| match sheet {
             Some(sheet) => upload(device, queue, sheet),
-            None => texture(device, queue, TextureFormat::R8Uint, [1, 1], &[&[0]]),
+            None => texture(device, queue, "clouds", TextureFormat::R8Uint, [1, 1], &[&[0]]),
         });
         let placed = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor {
             label: Some("clouds"),
@@ -129,64 +125,65 @@ impl Clouds {
         self.uploaded.push(Uploaded { picture: picture.clone(), codes, placed, group });
     }
 
-    pub fn pipeline(&mut self, device: &Device, format: TextureFormat, shown: Option<Shown<'_>>) {
+    pub fn ready(&mut self, device: &Device, format: TextureFormat, shown: Option<Shown<'_>>) {
         let Some(shown) = shown else { return };
         let layouts = [&self.views.layout, &self.layout, &self.layout, &self.moved_layout];
         self.pipelines.entry((format, false)).or_insert_with(|| timed("clouds", || build(device, &self.module, format, "clouds", layouts)));
         if shown.onward.is_some() && !self.pipelines.contains_key(&(format, true)) {
-            // A phone can take seconds, and would freeze meanwhile. Until it's done the clouds go from picture to picture.
-            let coming = self.coming.entry(format).or_insert_with(|| {
-                let (tell, made) = mpsc::channel();
-                let (device, module) = (device.clone(), self.module.clone());
-                let layouts = layouts.map(Clone::clone);
-                std::thread::spawn(move || {
-                    tell.send(timed("moving clouds", || build(&device, &module, format, "between", layouts.each_ref()))).ok();
-                });
-                made
-            });
-            // Most computers are done at once, and a picture made without a window has to have it.
-            let patience = Duration::from_millis(if rune::is_headless() {
-                60_000
-            } else if self.waited {
-                0
-            } else {
-                100
-            });
-            self.waited = true;
-            if let Ok(made) = coming.recv_timeout(patience) {
-                self.pipelines.insert((format, true), made);
-                self.coming.remove(&format);
-            }
+            self.ready_moving(device, format);
         }
     }
 
-    pub fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>, base: &View) {
-        const STRIPES: f64 = 9.0;
+    /// Has the pipeline for moving clouds made on a thread of its own, and takes it once it's done. A phone can take seconds,
+    /// and would freeze meanwhile. Until then the clouds go from picture to picture.
+    fn ready_moving(&mut self, device: &Device, format: TextureFormat) {
+        let coming = self.coming.entry(format).or_insert_with(|| {
+            let (tell, made) = mpsc::channel();
+            let (device, module) = (device.clone(), self.module.clone());
+            let layouts = [&self.views.layout, &self.layout, &self.layout, &self.moved_layout].map(Clone::clone);
+            threads::start("moving-clouds", move || {
+                tell.send(timed("moving clouds", || build(&device, &module, format, "between", layouts.each_ref()))).ok();
+            });
+            made
+        });
+        // Most computers are done at once, and a picture made without a window has to have it.
+        let has_waited = std::mem::replace(&mut self.waited, true);
+        let patience = Duration::from_millis(if rune::is_headless() {
+            60_000
+        } else if has_waited {
+            0
+        } else {
+            100
+        });
+        if let Ok(made) = coming.recv_timeout(patience) {
+            self.pipelines.insert((format, true), made);
+            self.coming.remove(&format);
+        }
+    }
+
+    pub fn draw(&self, pass: &mut RenderPass<'_>, format: TextureFormat, scene: &Scene<'_>) {
         let group = |picture: &Arc<Picture>| self.uploaded.iter().find(|u| Arc::ptr_eq(&u.picture, picture)).map(|u| &u.group.1);
         let Some(shown) = scene.clouds else { return };
         let Some(first) = group(shown.picture) else { return };
         let onward = shown.onward.filter(|_| self.pipelines.contains_key(&(format, true)));
-        let next = onward.and_then(|on| Some((group(on.to)?, &self.moved.iter().find(|m| Arc::ptr_eq(&m.drift, on.drift))?.group, on.share)));
-        let center = scene.camera.center;
-        let mut view = CloudView {
+        let next = onward.and_then(|on| Some((group(on.to)?, self.moved.find(on.drift)?, on.share)));
+        let base = &scene.base;
+        let view = CloudView {
             center: base.center,
             scale: base.scale,
             encoded: base.encoded,
             slot: base.slot,
             target_size: base.target_size,
             origin: [ORIGIN.lon() as f32, ((0.5 - ORIGIN.y) * std::f64::consts::TAU) as f32],
+            stripes: scene.stripes(),
+            share: next.map_or(0.0, |(_, _, share)| share),
             solid: scene.cloud_opacity,
             ink: opaque(scene.theme.paint().ink),
-            ..CloudView::default()
         };
-        let apart = STRIPES * scene.density as f64;
-        // The stripes stay with the ground as the map moves.
-        view.stripes = [apart as f32, ((center.x + center.y) * base.scale as f64).rem_euclid(apart) as f32];
         pass.set_pipeline(&self.pipelines[&(format, next.is_some())]);
         drew("clouds");
         pass.set_bind_group(1, first, &[]);
-        if let Some((second, moved, share)) = next {
-            view.share = share;
+        if let Some((second, moved, _)) = next {
             pass.set_bind_group(2, second, &[]);
             pass.set_bind_group(3, moved, &[]);
         }
@@ -259,8 +256,8 @@ fn movement(device: &Device, queue: &Queue, layout: &BindGroupLayout, drift: &Dr
         (flowing.places[i], flowing.sizes[i]) = (place(flow.ground).1, [cols, rows, 0.0, 0.0]);
     }
     let moves = [0, 1].map(|i| match drift.flows.get(i) {
-        Some(flow) => texture(device, queue, TextureFormat::Rg32Float, [flow.cols, flow.rows], &[cast_slice(&flow.moves)]),
-        None => texture(device, queue, TextureFormat::Rg32Float, [1, 1], &[&[0; 8]]),
+        Some(flow) => texture(device, queue, "clouds", TextureFormat::Rg32Float, [flow.cols, flow.rows], &[cast_slice(&flow.moves)]),
+        None => texture(device, queue, "clouds", TextureFormat::Rg32Float, [1, 1], &[&[0; 8]]),
     });
     let flowing = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor {
         label: Some("cloud movement"),
@@ -273,7 +270,7 @@ fn movement(device: &Device, queue: &Queue, layout: &BindGroupLayout, drift: &Dr
 }
 
 fn group(device: &Device, queue: &Queue, layout: &BindGroupLayout, codes: &[TextureView; SHEETS], placed: &Buffer, kind: Kind, theme: Theme) -> BindGroup {
-    let colors = texture(device, queue, TextureFormat::Rgba8Unorm, [COLORS, ROWS], &[cast_slice(&kind.table(theme))]);
+    let colors = texture(device, queue, "clouds", TextureFormat::Rgba8Unorm, [COLORS, ROWS], &[cast_slice(&kind.table(theme))]);
     let views = codes.iter().chain([&colors]).map(BindingResource::TextureView).chain([placed.as_entire_binding()]);
     let entries: Vec<_> = views.enumerate().map(|(i, resource)| BindGroupEntry { binding: i as u32, resource }).collect();
     device.create_bind_group(&BindGroupDescriptor { label: Some("clouds"), layout, entries: &entries })
@@ -291,26 +288,5 @@ fn upload(device: &Device, queue: &Queue, sheet: &Sheet) -> TextureView {
     let levels = std::iter::once(&sheet.codes).chain(&sheet.smaller).map(bytes);
     // One too small to halve has fewer.
     let levels: Vec<_> = levels.take(size[0].max(size[1]).ilog2() as usize + 1).collect();
-    texture(device, queue, levels[0].0, size, &levels.iter().map(|l| &l.1[..]).collect::<Vec<_>>())
-}
-
-/// A texture from its pixels at each level, each half the size of the last.
-fn texture(device: &Device, queue: &Queue, format: TextureFormat, [width, height]: [usize; 2], levels: &[&[u8]]) -> TextureView {
-    let size = |level: usize| Extent3d { width: (width >> level).max(1) as u32, height: (height >> level).max(1) as u32, depth_or_array_layers: 1 };
-    let texture = device.create_texture(&TextureDescriptor {
-        label: Some("clouds"),
-        size: size(0),
-        mip_level_count: levels.len() as u32,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format,
-        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
-    for (level, bytes) in levels.iter().enumerate() {
-        let size = size(level);
-        let layout = TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes.len() as u32 / size.height), rows_per_image: None };
-        queue.write_texture(TexelCopyTextureInfo { mip_level: level as u32, ..texture.as_image_copy() }, bytes, layout, size);
-    }
-    texture.create_view(&Default::default())
+    texture(device, queue, "clouds", levels[0].0, size, &levels.iter().map(|l| &l.1[..]).collect::<Vec<_>>())
 }

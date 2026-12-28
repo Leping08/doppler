@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::fires::{Burned, Fire};
-use crate::theme::Paint;
 
 /// How wide a mark is, in points, by its fire's size in acres, largest first.
 const WIDTHS: [(f64, f32); 3] = [(10_000.0, 21.0), (1000.0, 17.0), (0.0, 14.0)];
@@ -53,13 +52,12 @@ impl Fires {
     }
 
     /// The burned areas in view that are more than a speck.
-    fn in_view(&self, base: View) -> impl Iterator<Item = &Area> {
+    fn in_view(&self, base: &View) -> impl Iterator<Item = &Area> + use<'_> {
         const LEAST_PX: f32 = 5.0;
-        let half = [base.slot[2] / base.scale / 2.0, base.slot[3] / base.scale / 2.0];
+        let (bounds, scale) = (base.bounds(), base.scale);
         self.areas.iter().filter(move |area| {
             let [least, most] = area.corners;
-            let sees = |i: usize| most[i] >= base.center[i] - half[i] && least[i] <= base.center[i] + half[i];
-            sees(0) && sees(1) && (0..2).any(|i| (most[i] - least[i]) * base.scale > LEAST_PX)
+            overlap(area.corners, bounds) && (0..2).any(|i| (most[i] - least[i]) * scale > LEAST_PX)
         })
     }
 
@@ -68,7 +66,7 @@ impl Fires {
         let [r, g, b] = paint.fire;
         pen.fill(pass, [r, g, b, 0.3]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
-        for area in self.in_view(pen.base) {
+        for area in self.in_view(&pen.base) {
             pass.draw(area.fill.clone(), 0..1);
         }
     }
@@ -78,7 +76,7 @@ impl Fires {
         pass.set_vertex_buffer(0, self.segments.slice(..));
         for (width, [r, g, b], alpha) in [(3.0, paint.halo, 0.55), (1.2, paint.fire, 0.95)] {
             pen.pick(pass, &line(width, [r, g, b], alpha));
-            for area in self.in_view(pen.base) {
+            for area in self.in_view(&pen.base) {
                 pass.draw(0..4, area.edges.clone());
             }
         }
