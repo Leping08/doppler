@@ -5,7 +5,7 @@
 //! on show.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ use super::ensemble::Counted;
 use super::field::Field;
 use super::picture::{Picture, assemble_since};
 use super::runs::Fault;
-use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
+use super::{Found, HOUR_MS, Lead, MODELS, Model, Piece, Run};
 use crate::feed::tags;
 use crate::net::{Client, Result, is_missing, is_passing};
 use crate::recovery::{Connection, Woke, now_ms, retry_after};
@@ -71,33 +71,46 @@ pub enum Update {
     Bad(Frame, Fault),
 }
 
-/// What the feed's threads share.
+/// What to fetch, and what's under way.
 #[derive(Default)]
 struct Plan {
     /// Most wanted first.
     wanted: Vec<Frame>,
     /// Being fetched, or on their way to the map.
     under_way: Vec<Frame>,
-    /// For each model, its failures in a row and when to try again after the last. One's servers never hold up another's.
+    /// Each model's own: one's servers never hold up another's.
     trouble: [Trouble; MODELS.len()],
     /// Grows when connections made before are dead.
     renewed: u32,
 }
 
+/// Failures in a row, and when to try again after the last.
 #[derive(Clone, Copy, Default)]
 struct Trouble {
     failures: u32,
     resume: Option<Instant>,
 }
 
-impl Plan {
-    /// The frames that nobody is fetching, most wanted first, each with how long its servers need to be left alone.
-    fn waiting(&self) -> impl Iterator<Item = (Frame, Duration)> {
-        let pause = |frame: &Frame| self.trouble[frame.model].resume.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()));
-        self.wanted.iter().filter(|frame| !self.under_way.contains(frame)).map(move |frame| (*frame, pause(frame)))
+impl Trouble {
+    /// How long the servers need to be left alone yet.
+    fn left(&self) -> Duration {
+        self.resume.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
+    }
+
+    fn failed(&mut self) {
+        self.failures += 1;
+        self.resume = Some(Instant::now() + retry_after(self.failures));
     }
 }
 
+impl Plan {
+    /// The frames that nobody is fetching, most wanted first, each with how long its servers need to be left alone.
+    fn waiting(&self) -> impl Iterator<Item = (Frame, Duration)> {
+        self.wanted.iter().filter(|frame| !self.under_way.contains(frame)).map(|frame| (*frame, self.trouble[frame.model].left()))
+    }
+}
+
+/// What the feed's threads share.
 #[derive(Default)]
 struct Shared {
     plan: Mutex<Plan>,
@@ -147,9 +160,8 @@ impl Shared {
     fn failed(&self, model: usize) {
         let trouble = &mut self.plan().trouble[model];
         // Those fetched at the same time fail together, which counts once.
-        if trouble.resume.is_none_or(|at| at <= Instant::now()) {
-            trouble.failures += 1;
-            trouble.resume = Some(Instant::now() + retry_after(trouble.failures));
+        if trouble.left().is_zero() {
+            trouble.failed();
         }
     }
 
@@ -207,15 +219,15 @@ impl Feed {
     /// One with nobody at the other end.
     #[cfg(test)]
     pub fn silent() -> Self {
-        Self { asks: mpsc::channel().0, shared: Arc::default() }
+        Self { asks: std::sync::mpsc::channel().0, shared: Arc::default() }
     }
 
     /// One that only notes which runs it's to look for.
     #[cfg(test)]
     pub fn noting() -> (Self, impl Fn() -> Vec<Vec<(usize, Run)>>) {
-        let (asks, heard) = mpsc::channel();
-        let looks = move || heard.try_iter().filter_map(|ask| if let Ask::Past(runs) = ask { Some(runs) } else { None }).collect();
-        (Self { asks, shared: Arc::default() }, looks)
+        let (feed, asks) = std::sync::mpsc::channel();
+        let looks = move || asks.try_iter().filter_map(|ask| if let Ask::Past(runs) = ask { Some(runs) } else { None }).collect();
+        (Self { asks: feed, shared: Arc::default() }, looks)
     }
 
     /// Time or the network was lost: try now.
@@ -226,11 +238,10 @@ impl Feed {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (asks, heard) = mpsc::channel();
     let shared = Arc::new(Shared::default());
     let publish = |app: AppHandle<State>| move |update| app.update(move |s, _| s.hear_forecast(update));
-    let (lister, renewed) = (publish(app.clone()), shared.clone());
-    threads::start("forecast runs", move || keep_listing(&heard, &renewed, lister));
+    let (hear_runs, listing) = (publish(app.clone()), Listing::new(shared.clone()));
+    let asks = threads::listen("forecast runs", move |asks| listing.run(&asks, &hear_runs));
     for i in 0..FETCHERS {
         let (publish, shared) = (publish(app.clone()), shared.clone());
         threads::start(format!("forecast {i}"), move || keep_fetching(&shared, publish));
@@ -271,7 +282,7 @@ fn address(host: &str, path: &str) -> String {
 }
 
 /// Every page of a listing: a bucket gives a thousand files at a time.
-fn pages(first: &str, mut get: impl FnMut(&str) -> Result<String>) -> Result<Vec<String>> {
+pub fn pages(first: &str, mut get: impl FnMut(&str) -> Result<String>) -> Result<Vec<String>> {
     const MOST: usize = 5;
     let mut pages = vec![get(first)?];
     while pages.len() < MOST {
@@ -353,32 +364,24 @@ fn look(
     mut list: impl FnMut(Run) -> Result<Vec<Lead>>,
     mut tell: impl FnMut(&[Listed], Looked),
 ) -> Result<Duration> {
-    const FURTHEST: usize = 16;
     const MOST_ASKED: usize = 8;
     let first_time = known.is_empty();
     let (mut found, mut asked, mut waiting): (Vec<Listed>, usize, bool) = (Vec::new(), 0, false);
-    let near = started(model, now_ms).enumerate().take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also.ms <= run.ms));
-    let is_sought = |run: &Run| also.iter().any(|also| also.ms == run.ms);
-    for run in near.filter(|(i, run)| (*i < FURTHEST || is_sought(run)) && !is_too_soon(model, *run, now_ms)).map(|(_, run)| run) {
-        let leads = model.leads(run);
-        let covered = |lead: &Lead| found.iter().any(|l| l.leads.iter().any(|held| l.run.at(*held) == run.at(*lead)));
-        let ahead = leads.iter().filter(|lead| run.at(**lead) > now_ms);
-        let is_fallback = found.chunk_by(|a, b| a.run.ms == b.run.ms).count() < 2;
-        if if is_fallback || is_sought(&run) { ahead.count() == 0 } else { ahead.filter(|lead| !covered(lead)).count() == 0 } {
+    for run in candidates(model, also, now_ms) {
+        if !is_worth_showing(model, run, &found, also, now_ms) {
             continue;
         }
-        let is_newest = found.is_empty();
-        let before = found.len();
+        let whole = model.leads(run).len();
+        let (before, is_newest) = (found.len(), found.is_empty());
         // Finer files never come before the others, so a run without those needs no second look.
         for run in [run, run.finer()].into_iter().filter(|run| !run.fine || !is_too_soon(model, *run, now_ms)) {
-            let whole = known.iter().find(|l| l.run == run && l.leads.len() == leads.len());
-            let listed = match whole {
+            let listed = match known.iter().find(|listed| listed.run == run && listed.leads.len() == whole) {
                 Some(listed) => listed.clone(),
                 None if asked == MOST_ASKED => break,
                 None => {
                     asked += 1;
                     let listed = known_of(model, run, list(run)?);
-                    waiting |= listed.leads.len() < leads.len() && is_newest;
+                    waiting |= listed.leads.len() < whole && is_newest;
                     listed
                 }
             };
@@ -397,6 +400,30 @@ fn look(
     Ok(if waiting || known.is_empty() { LOOK } else { LOOK_LATER })
 }
 
+/// The runs that have something out by now, newest first: the latest few, and those in `also` however far back they are.
+fn candidates(model: &dyn Model, also: &[Run], now_ms: i64) -> impl Iterator<Item = Run> {
+    const FURTHEST: usize = 16;
+    started(model, now_ms)
+        .enumerate()
+        .take_while(|(i, run)| *i < FURTHEST || also.iter().any(|also| also.ms <= run.ms))
+        .filter(|(i, run)| *i < FURTHEST || is_among(also, *run))
+        .map(|(_, run)| run)
+        .filter(move |run| !is_too_soon(model, *run, now_ms))
+}
+
+/// Whether a run has hours to come that none of those found does. The first two, and those in `also`, only need some to come.
+fn is_worth_showing(model: &dyn Model, run: Run, found: &[Listed], also: &[Run], now_ms: i64) -> bool {
+    let is_fallback = found.chunk_by(|a, b| a.run.ms == b.run.ms).count() < 2;
+    let may_repeat = is_fallback || is_among(also, run);
+    let is_covered = |lead: Lead| found.iter().any(|listed| listed.leads.iter().any(|held| listed.run.at(*held) == run.at(lead)));
+    model.leads(run).into_iter().any(|lead| run.at(lead) > now_ms && (may_repeat || !is_covered(lead)))
+}
+
+/// Whether one of these starts when a run does, whichever files they're from.
+fn is_among(runs: &[Run], run: Run) -> bool {
+    runs.iter().any(|other| other.ms == run.ms)
+}
+
 /// The times of a run that are out.
 fn list(client: &Client, model: usize, run: Run) -> Result<Vec<Lead>> {
     from_hosts(model, |host| {
@@ -405,115 +432,176 @@ fn list(client: &Client, model: usize, run: Run) -> Result<Vec<Lead>> {
     })
 }
 
-fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update)) {
-    const IDLE: Duration = Duration::from_secs(3600);
-    let mut connection = Connection::patient_unnamed();
-    let mut following: Vec<usize> = Vec::new();
-    let mut known: Vec<Vec<Listed>> = vec![Vec::new(); MODELS.len()];
-    // The runs of the model beside it that each was last looked through for.
-    let mut sought: Vec<Vec<Run>> = vec![Vec::new(); MODELS.len()];
-    // When it's worth looking at each model again, and its failures in a row.
-    let mut due: Vec<Option<Instant>> = vec![None; MODELS.len()];
-    let mut failures = vec![0; MODELS.len()];
-    let mut matched = false;
-    // The runs to look for by themselves, those that were a moment ago, and how that's going.
-    let mut past: Vec<(usize, Run)> = Vec::new();
-    let mut just_listed: Vec<((usize, Run), Instant)> = Vec::new();
-    let mut trouble = Trouble::default();
-    loop {
+/// Keeps up with the models on show, and looks for other runs when asked.
+struct Listing {
+    connection: Connection,
+    shared: Arc<Shared>,
+    /// The models to keep up with: one, a pair or none.
+    following: Vec<usize>,
+    /// What's known of every model, followed or not.
+    models: [Followed; MODELS.len()],
+    /// The map has heard that both of a pair were looked through.
+    matched: bool,
+    /// The runs to look for by themselves, those that were a moment ago, and how that's going.
+    past: Vec<(usize, Run)>,
+    just_listed: Vec<((usize, Run), Instant)>,
+    trouble: Trouble,
+}
+
+#[derive(Default)]
+struct Followed {
+    known: Vec<Listed>,
+    /// The runs of the model beside it that it was last looked through for.
+    sought: Vec<Run>,
+    /// When it's worth looking again.
+    due: Option<Instant>,
+    failures: u32,
+}
+
+impl Listing {
+    fn new(shared: Arc<Shared>) -> Self {
+        Self {
+            connection: Connection::patient_unnamed(),
+            shared,
+            following: Vec::new(),
+            models: Default::default(),
+            matched: false,
+            past: Vec::new(),
+            just_listed: Vec::new(),
+            trouble: Trouble::default(),
+        }
+    }
+
+    fn run(mut self, asks: &Receiver<Ask>, publish: &impl Fn(Update)) {
+        loop {
+            let pause = self.step(publish);
+            match self.connection.wait(asks, pause) {
+                Woke::Asked(asked) => asked.into_iter().for_each(|ask| self.hear(ask)),
+                Woke::Slept => {
+                    self.shared.renew();
+                    self.hear(Ask::Again);
+                }
+                Woke::Due => {}
+                Woke::Quit => return,
+            }
+        }
+    }
+
+    /// Looks for whatever it's time to, and says how long to wait before the next step.
+    fn step(&mut self, publish: &impl Fn(Update)) -> Duration {
         // The first of a pair takes another turn, once it's known when the second's runs started.
-        let turns: Vec<usize> = following.iter().chain(following.get(1).and(following.first())).copied().collect();
-        for id in turns {
-            let model = MODELS[id];
-            let started: Vec<Run> = following
-                .iter()
-                .filter(|other| **other != id)
-                .flat_map(|other| &known[*other])
-                .map(|listed| Run::new(listed.run.ms))
-                .filter(|run| model.runs().contains(&run.hour()))
-                .collect();
-            let more = started.iter().any(|run| !sought[id].contains(run) && !known[id].iter().any(|listed| listed.run.ms == run.ms));
-            // One that can't be reached is still left alone for a while.
-            if due[id].is_some_and(|at| at > Instant::now()) && (!more || failures[id] > 0) {
-                continue;
-            }
-            let pause = match look(
-                model,
-                &mut known[id],
-                &started,
-                now_ms(),
-                |run| list(&connection.client, id, run),
-                |found, looked| publish(Update::Runs(id, found.to_vec(), looked)),
-            ) {
-                Ok(pause) => {
-                    (failures[id], sought[id]) = (0, started);
-                    pause
-                }
-                Err(error) => {
-                    eprintln!("forecast: {} runs: {error}", model.name());
-                    failures[id] += 1;
-                    publish(Update::Offline(id));
-                    retry_after(failures[id])
-                }
-            };
-            due[id] = Some(Instant::now() + pause);
+        let turns: Vec<usize> = self.following.iter().chain(self.following.get(1).and(self.following.first())).copied().collect();
+        turns.into_iter().for_each(|id| self.keep_up(id, publish));
+        self.match_pair(publish);
+        self.look_back(publish);
+        self.left()
+    }
+
+    /// Looks for a model's runs, if it's time to.
+    fn keep_up(&mut self, id: usize, publish: &impl Fn(Update)) {
+        let beside = self.starts_beside(id);
+        if !self.is_due(id, &beside) {
+            return;
         }
-        if let ([a, b], false) = (&following[..], matched)
-            && failures[*a] == 0
-            && failures[*b] == 0
-        {
-            matched = true;
-            publish(Update::Matched([*a, *b]));
-        }
-        just_listed.retain(|listed| listed.1.elapsed() < JUST_LISTED);
-        past.retain(|asked| !just_listed.iter().any(|listed| listed.0 == *asked));
-        // One at a time, so that another choice is heard in between.
-        if let Some(&(id, run)) = past.first().filter(|_| trouble.resume.is_none_or(|at| at <= Instant::now())) {
-            match list(&connection.client, id, run) {
-                Ok(leads) => {
-                    trouble = Trouble::default();
-                    just_listed.push((past.remove(0), Instant::now()));
-                    publish(Update::Past(id, known_of(MODELS[id], run, leads)));
-                }
-                Err(error) => {
-                    eprintln!("forecast: {} run {}: {error}", MODELS[id].name(), run.stamp("%Y%m%d%H"));
-                    trouble.failures += 1;
-                    trouble.resume = Some(Instant::now() + retry_after(trouble.failures));
-                    publish(Update::Offline(id));
-                }
+        let (model, followed) = (MODELS[id], &mut self.models[id]);
+        let list = |run| list(&self.connection.client, id, run);
+        let tell = |found: &[Listed], looked| publish(Update::Runs(id, found.to_vec(), looked));
+        let pause = match look(model, &mut followed.known, &beside, now_ms(), list, tell) {
+            Ok(pause) => {
+                (followed.failures, followed.sought) = (0, beside);
+                pause
             }
-        }
-        let next_past = (!past.is_empty()).then(|| trouble.resume.unwrap_or_else(Instant::now));
-        let pause = following.iter().filter_map(|id| due[*id]).chain(next_past).map(|at| at.saturating_duration_since(Instant::now())).min().unwrap_or(IDLE);
-        let asked = match connection.wait(asks, pause) {
-            Woke::Asked(asked) => asked,
-            Woke::Slept => {
-                shared.renew();
-                vec![Ask::Again]
+            Err(error) => {
+                eprintln!("forecast: {} runs: {error}", model.name());
+                followed.failures += 1;
+                publish(Update::Offline(id));
+                retry_after(followed.failures)
             }
-            Woke::Due => continue,
-            Woke::Quit => return,
         };
-        for ask in asked {
-            match ask {
-                Ask::Follow(models) => {
-                    // Worth a try right away, whatever happened before.
-                    for id in models.iter().filter(|id| !following.contains(id)) {
-                        if std::mem::take(&mut failures[*id]) > 0 {
-                            due[*id] = None;
-                        }
-                    }
-                    (following, matched) = (models, false);
-                }
-                Ask::Past(runs) => past = runs,
-                Ask::Again => {
-                    connection.reconnect();
-                    failures.fill(0);
-                    due.fill(None);
-                    trouble = Trouble::default();
-                }
+        followed.due = Some(Instant::now() + pause);
+    }
+
+    /// When the runs of the model beside this one started, where this one has runs then too.
+    fn starts_beside(&self, id: usize) -> Vec<Run> {
+        let others = self.following.iter().filter(|other| **other != id);
+        let starts = others.flat_map(|other| &self.models[*other].known).map(|listed| Run::new(listed.run.ms));
+        starts.filter(|run| MODELS[id].runs().contains(&run.hour())).collect()
+    }
+
+    /// Whether it's time to look for a model's runs again, or the one beside it has some that it wasn't looked through for.
+    fn is_due(&self, id: usize, beside: &[Run]) -> bool {
+        let followed = &self.models[id];
+        if followed.due.is_none_or(|at| at <= Instant::now()) {
+            return true;
+        }
+        let is_new = |run: &Run| !followed.sought.contains(run) && !followed.known.iter().any(|listed| listed.run.ms == run.ms);
+        // One that can't be reached is still left alone for a while.
+        followed.failures == 0 && beside.iter().any(is_new)
+    }
+
+    /// Says once that both of a pair have been looked through.
+    fn match_pair(&mut self, publish: &impl Fn(Update)) {
+        let [a, b] = self.following[..] else { return };
+        if self.matched || self.models[a].failures > 0 || self.models[b].failures > 0 {
+            return;
+        }
+        self.matched = true;
+        publish(Update::Matched([a, b]));
+    }
+
+    /// Looks for the next run that was asked about by itself. One at a time, so that another choice is heard in between.
+    fn look_back(&mut self, publish: &impl Fn(Update)) {
+        self.just_listed.retain(|(_, at)| at.elapsed() < JUST_LISTED);
+        self.past.retain(|asked| !self.just_listed.iter().any(|(listed, _)| listed == asked));
+        let Some(&(id, run)) = self.past.first().filter(|_| self.trouble.left().is_zero()) else { return };
+        match list(&self.connection.client, id, run) {
+            Ok(leads) => {
+                self.trouble = Trouble::default();
+                self.just_listed.push((self.past.remove(0), Instant::now()));
+                publish(Update::Past(id, known_of(MODELS[id], run, leads)));
+            }
+            Err(error) => {
+                eprintln!("forecast: {} run {}: {error}", MODELS[id].name(), run.stamp("%Y%m%d%H"));
+                self.trouble.failed();
+                publish(Update::Offline(id));
             }
         }
+    }
+
+    /// How long until there's something to look for.
+    fn left(&self) -> Duration {
+        const IDLE: Duration = Duration::from_secs(3600);
+        let runs = self.following.iter().filter_map(|id| self.models[*id].due).map(|at| at.saturating_duration_since(Instant::now()));
+        let past = (!self.past.is_empty()).then(|| self.trouble.left());
+        runs.chain(past).min().unwrap_or(IDLE)
+    }
+
+    fn hear(&mut self, ask: Ask) {
+        match ask {
+            Ask::Follow(models) => self.follow(models),
+            Ask::Past(runs) => self.past = runs,
+            Ask::Again => self.start_again(),
+        }
+    }
+
+    fn follow(&mut self, models: Vec<usize>) {
+        // One that's new is worth a try right away, whatever happened before.
+        for id in models.iter().filter(|id| !self.following.contains(id)) {
+            let followed = &mut self.models[*id];
+            if std::mem::take(&mut followed.failures) > 0 {
+                followed.due = None;
+            }
+        }
+        (self.following, self.matched) = (models, false);
+    }
+
+    /// Forgets every failure and tries now, on fresh connections.
+    fn start_again(&mut self) {
+        self.connection.reconnect();
+        for followed in &mut self.models {
+            (followed.failures, followed.due) = (0, None);
+        }
+        self.trouble = Trouble::default();
     }
 }
 
@@ -533,72 +621,105 @@ fn keep_fetching(shared: &Shared, publish: impl Fn(Update)) {
                 publish(Update::Got(frame, Arc::new(picture)));
             }
             Ok(None) => shared.finish(&frame),
+            Err(error) if is_passing(&*error) => {
+                log(&frame, &*error);
+                shared.failed(frame.model);
+                shared.finish(&frame);
+                publish(Update::Offline(frame.model));
+            }
             Err(error) => {
-                eprintln!("forecast: {} {:?} +{}: {error}", MODELS[frame.model].name(), frame.field, frame.lead);
-                if is_passing(&*error) {
-                    shared.failed(frame.model);
-                    shared.finish(&frame);
-                    publish(Update::Offline(frame.model));
-                } else {
-                    publish(Update::Bad(frame, if is_missing(&*error) { Fault::Missing } else { Fault::Damaged }));
-                }
+                log(&frame, &*error);
+                publish(Update::Bad(frame, if is_missing(&*error) { Fault::Missing } else { Fault::Damaged }));
             }
         }
     }
 }
 
+fn log(frame: &Frame, error: &dyn std::error::Error) {
+    eprintln!("forecast: {} {:?} +{}: {error}", MODELS[frame.model].name(), frame.field, frame.lead);
+}
+
 /// A frame from its model's servers. `None` once it's no longer wanted.
 fn fetch(client: &Client, shared: &Shared, frame: &Frame) -> Result<Option<Picture>> {
-    let &Frame { model: id, field, run, lead, since } = frame;
-    let (model, wanted) = (MODELS[id], || shared.wants(frame));
-    from_hosts(id, |host| {
-        let read = |path: &str, pieces: &[Piece]| {
-            let url = address(host, path);
-            shared.downloads.read(&url, pieces, |from, to| client.range_while(&url, from, to, MOST_BYTES, wanted))
-        };
-        let files = Files {
-            find: &|lead| {
-                if !wanted() {
-                    return Ok(None);
-                }
-                let url = address(host, &model.contents(run, lead, field));
-                let contents = shared.contents.get(client, &url)?;
-                // The next try reads a damaged one again.
-                model.find(&contents, run, lead, field).map(Some).inspect_err(|_| shared.contents.forget(&url))
-            },
-            read: &|lead, pieces| read(&model.file(run, lead, field), pieces),
-        };
-        let beside = || {
-            let Some([file, contents]) = model.beside(run, lead, field).filter(|_| wanted()) else { return Ok(Some(Vec::new())) };
-            let url = address(host, &contents);
-            let pieces = model.find_beside(&shared.contents.get(client, &url)?, run, lead, field).inspect_err(|_| shared.contents.forget(&url))?;
-            read(&file, &pieces)
-        };
-        let picture = || {
-            let Some(mut pieces) = beside()? else { return Ok(None) };
-            let Some(own) = files.gather(frame, &shared.totals[id])? else { return Ok(None) };
-            pieces.extend(own);
-            // One that doesn't come in parts that begin then has what fell before taken away.
-            let mut before = None;
-            if since > Lead::START && !starts_at(&pieces, run.at(since)) {
-                before = files.gather(&Frame { lead: since, since: Lead::START, ..*frame }, &shared.totals[id])?;
-                if before.is_none() {
-                    return Ok(None);
-                }
-            }
-            let _turn = shared.unpacking.lock().unwrap_or_else(|e| e.into_inner());
-            if !wanted() {
+    from_hosts(frame.model, |host| {
+        let fetching = Fetching { client, shared, frame, model: MODELS[frame.model], host };
+        // The next try reads damaged ones again.
+        fetching.picture().inspect_err(|_| shared.downloads.clear())
+    })
+}
+
+/// A frame on its way from one host. Every step gives `None` once it's no longer wanted.
+struct Fetching<'a> {
+    client: &'a Client,
+    shared: &'a Shared,
+    frame: &'a Frame,
+    model: &'static dyn Model,
+    host: &'a str,
+}
+
+impl Fetching<'_> {
+    fn picture(&self) -> Result<Option<Picture>> {
+        let &Frame { field, run, lead, since, .. } = self.frame;
+        let Some(mut pieces) = self.beside()? else { return Ok(None) };
+        let Some(own) = self.gather(self.frame)? else { return Ok(None) };
+        pieces.extend(own);
+        // One that doesn't come in parts that begin then has what fell before taken away.
+        let mut before = None;
+        if since > Lead::START && !starts_at(&pieces, run.at(since)) {
+            before = self.gather(&Frame { lead: since, since: Lead::START, ..*self.frame })?;
+            if before.is_none() {
                 return Ok(None);
             }
-            // What's taken away from a total has to be of as many forecasts as the rest, so both are looked at.
-            let forecasts = Counted::new(model, field);
-            let unpacked = |read: Read| read.into_iter().map(|(part, data)| forecasts.check((part, data.read()?)));
-            let picture = assemble_since(field, run, [since, lead], unpacked(pieces), before.map(unpacked))?;
-            Ok(Some(forecasts.sign(picture)))
-        };
-        // The next try reads damaged ones again.
-        picture().inspect_err(|_| shared.downloads.clear())
-    })
+        }
+        let _turn = self.shared.unpacking.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.is_wanted() {
+            return Ok(None);
+        }
+        // What's taken away from a total has to be of as many forecasts as the rest, so both are looked at.
+        let forecasts = Counted::new(self.model, field);
+        let unpacked = |read: Read| read.into_iter().map(|(part, data)| forecasts.check((part, data.read()?)));
+        let picture = assemble_since(field, run, [since, lead], unpacked(pieces), before.map(unpacked))?;
+        Ok(Some(forecasts.sign(picture)))
+    }
+
+    fn is_wanted(&self) -> bool {
+        self.shared.wants(self.frame)
+    }
+
+    /// The pieces that are in a second file, if any are.
+    fn beside(&self) -> Result<Option<Read>> {
+        let &Frame { field, run, lead, .. } = self.frame;
+        let Some([file, contents]) = self.model.beside(run, lead, field).filter(|_| self.is_wanted()) else { return Ok(Some(Vec::new())) };
+        let pieces = self.look_up(&contents, |contents| self.model.find_beside(contents, run, lead, field))?;
+        self.read(&file, &pieces)
+    }
+
+    /// Every piece from the model's own files that this frame, or one like it at another time, is made from.
+    fn gather(&self, frame: &Frame) -> Result<Option<Read>> {
+        let &Frame { field, run, .. } = frame;
+        let files = Files { find: &|lead| self.find(lead), read: &|lead, pieces| self.read(&self.model.file(run, lead, field), pieces) };
+        files.gather(frame, &self.shared.totals[frame.model])
+    }
+
+    fn find(&self, lead: Lead) -> Result<Option<Found>> {
+        if !self.is_wanted() {
+            return Ok(None);
+        }
+        let &Frame { field, run, .. } = self.frame;
+        self.look_up(&self.model.contents(run, lead, field), |contents| self.model.find(contents, run, lead, field)).map(Some)
+    }
+
+    /// Finds something in a list of contents. The next try reads a damaged one again.
+    fn look_up<T>(&self, path: &str, find: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+        let url = address(self.host, path);
+        let contents = self.shared.contents.get(self.client, &url)?;
+        find(&contents).inspect_err(|_| self.shared.contents.forget(&url))
+    }
+
+    fn read(&self, path: &str, pieces: &[Piece]) -> Result<Option<Read>> {
+        let url = address(self.host, path);
+        self.shared.downloads.read(&url, pieces, |from, to| self.client.range_while(&url, from, to, MOST_BYTES, || self.is_wanted()))
+    }
 }
 
 #[cfg(test)]
@@ -710,17 +831,9 @@ mod tests {
             let (mut told, mut asked, now) = (Vec::new(), Vec::new(), run(12).ms + minutes * 60_000);
             let list = |r: Run| {
                 asked.push(r);
-                Ok(euro
-                    .leads(r)
-                    .into_iter()
-                    .take(if r == run(12).finer() {
-                        fine
-                    } else if r > run(12) {
-                        0
-                    } else {
-                        99
-                    })
-                    .collect())
+                let older = if r > run(12) { 0 } else { 99 };
+                let out = if r == run(12).finer() { fine } else { older };
+                Ok(euro.leads(r).into_iter().take(out).collect())
             };
             let pause = look(euro, &mut Vec::new(), &[], now, list, |found, _| told = found.to_vec()).unwrap();
             (told.iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), pause, asked)
@@ -742,18 +855,10 @@ mod tests {
         let gfs = MODELS[model("gfs")];
         let (mut told, now) = (Vec::new(), run(12).ms + 225 * 60_000);
         // The last finer hour that's out is one behind.
+        let out = [(run(12).finer(), 19), (run(12), 20)];
         let list = |r: Run| {
-            Ok(gfs
-                .leads(r)
-                .into_iter()
-                .take(if r == run(12).finer() {
-                    19
-                } else if r == run(12) {
-                    20
-                } else {
-                    999
-                })
-                .collect())
+            let hours = out.iter().find(|(run, _)| *run == r).map_or(999, |(_, hours)| *hours);
+            Ok(gfs.leads(r).into_iter().take(hours).collect())
         };
         let tell = |found: &[Listed], _| {
             assert!(found.iter().filter(|l| l.run.fine).all(|fine| found.iter().any(|l| l.run == Run::new(fine.run.ms))), "radar is only in the others");
@@ -762,6 +867,26 @@ mod tests {
         let pause = look(gfs, &mut Vec::new(), &[], now, list, tell).unwrap();
         assert_eq!(told[..2].iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), [(run(12).finer(), 19), (run(12), 20)]);
         assert_eq!(pause, LOOK, "the rest is on its way");
+    }
+
+    #[test]
+    fn a_model_is_looked_at_again_sooner_for_another_models_runs_or_when_it_comes_back() {
+        let mut listing = Listing::new(Arc::default());
+        let (hrrr, rrfs) = (model("hrrr"), model("rrfs"));
+        let later = Some(Instant::now() + LOOK_LATER);
+        listing.hear(Ask::Follow(vec![hrrr, rrfs]));
+        assert!(listing.is_due(hrrr, &[]), "it hasn't been looked at yet");
+        listing.models[hrrr].due = later;
+        assert!(!listing.is_due(hrrr, &[]) && listing.is_due(hrrr, &[run(12)]));
+        listing.models[hrrr].sought = vec![run(12)];
+        assert!(!listing.is_due(hrrr, &[run(12)]), "it was looked through for that one");
+        listing.models[hrrr].failures = 1;
+        assert!(!listing.is_due(hrrr, &[run(6)]), "its servers are left alone for a while");
+        listing.hear(Ask::Follow(vec![rrfs, hrrr]));
+        assert!(!listing.is_due(hrrr, &[]), "it never left");
+        listing.hear(Ask::Follow(vec![rrfs]));
+        listing.hear(Ask::Follow(vec![hrrr]));
+        assert!(listing.is_due(hrrr, &[]), "whatever happened before");
     }
 
     #[test]

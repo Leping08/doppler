@@ -12,6 +12,9 @@ use crate::net::{Client, Result};
 /// Pieces no further apart than this come in one request.
 const GAP: u64 = 64 << 10;
 
+/// What a total is once it's been added up: in the field's units already.
+const AS_IS: Part = Part::Value(|value| value);
+
 /// Lists of contents, which every field in a file shares. Each is some tens or hundreds of kilobytes.
 #[derive(Default)]
 pub struct Contents(Mutex<VecDeque<(String, Arc<str>)>>);
@@ -58,21 +61,26 @@ impl Files<'_> {
     pub fn gather(&self, frame: &Frame, totals: &Mutex<Totals>) -> Result<Option<Read>> {
         let lead = frame.lead;
         let Some(found) = (self.find)(lead)? else { return Ok(None) };
-        match found.earlier {
-            None => (self.read)(lead, &found.pieces),
-            Some(Earlier::Rest(_) | Earlier::Before(_)) if found.earlier.is_some_and(|e| e.lead() >= lead) => Err("a field that needs a later one".into()),
-            Some(Earlier::Before(before)) => {
-                let Some(Found { pieces: mut past, .. }) = (self.find)(before)? else { return Ok(None) };
-                // What was falling then says nothing of now.
-                past.retain(|piece| !matches!(piece.part, Part::Falling(_)));
-                let Some(mut all) = (self.read)(lead, &found.pieces)? else { return Ok(None) };
-                let Some(past) = (self.read)(before, &past)? else { return Ok(None) };
-                all.extend(past);
-                Ok(Some(all))
-            }
-            // One at a time: the times beside this one need the same files, and will find them added up.
-            Some(Earlier::Rest(before)) => self.add_up(frame, found.pieces, before, &mut totals.lock().unwrap_or_else(|e| e.into_inner())),
+        let Some(earlier) = found.earlier else { return (self.read)(lead, &found.pieces) };
+        if earlier.lead() >= lead {
+            return Err("a field that needs a later one".into());
         }
+        match earlier {
+            Earlier::Before(before) => self.read_both(lead, &found.pieces, before),
+            // One at a time: the times beside this one need the same files, and will find them added up.
+            Earlier::Rest(before) => self.add_up(frame, found.pieces, before, &mut totals.lock().unwrap_or_else(|e| e.into_inner())),
+        }
+    }
+
+    /// The pieces for a time, and then the field's at one before it.
+    fn read_both(&self, lead: Lead, pieces: &[Piece], before: Lead) -> Result<Option<Read>> {
+        let Some(Found { pieces: mut past, .. }) = (self.find)(before)? else { return Ok(None) };
+        // What was falling then says nothing of now.
+        past.retain(|piece| !matches!(piece.part, Part::Falling(_)));
+        let Some(mut all) = (self.read)(lead, pieces)? else { return Ok(None) };
+        let Some(past) = (self.read)(before, &past)? else { return Ok(None) };
+        all.extend(past);
+        Ok(Some(all))
     }
 
     /// A total from the parts that make it up, kept so that those after it only need what fell since. It goes back to where it's meant
@@ -80,7 +88,7 @@ impl Files<'_> {
     fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: Lead, totals: &mut Totals) -> Result<Option<Read>> {
         // Those after it, fetched first, may have needed it.
         if let Some(sum) = totals.get(frame) {
-            return Ok(Some(vec![(Part::Value(|value| value), Data::Ready(sum))]));
+            return Ok(Some(vec![(AS_IS, Data::Ready(sum))]));
         }
         let is_part = |lead: &Lead| *lead != frame.since;
         let (mut parts, mut next, mut sum) = (vec![(frame.lead, last)], Some(before).filter(is_part), None);
@@ -99,30 +107,33 @@ impl Files<'_> {
         }
         for (lead, pieces) in parts.into_iter().rev() {
             let Some(read) = (self.read)(lead, &pieces)? else { return Ok(None) };
-            let mut share = None;
-            for (part, data) in read {
-                match (part, data.read()?) {
-                    (Part::Share(convert), mut message) if share.is_none() => {
-                        message.values.iter_mut().for_each(|value| *value = convert(*value));
-                        share = Some(message);
-                    }
-                    piece => sum = Some(add(sum.take(), piece, share.take())?),
-                }
-            }
-            if share.is_some() {
-                return Err("a share without its total".into());
-            }
+            sum = add_pieces(sum, read)?;
             if let Some(sum) = &sum {
                 totals.keep(Frame { lead, ..*frame }, sum.clone());
             }
         }
-        Ok(sum.map(|sum| vec![(Part::Value(|value| value), Data::Ready(sum))]))
+        Ok(sum.map(|sum| vec![(AS_IS, Data::Ready(sum))]))
     }
 }
 
 /// Whether a total was added up from its parts just as far back as a time.
 pub fn starts_at(read: &Read, ms: i64) -> bool {
     read.iter().any(|(_, data)| matches!(data, Data::Ready(sum) if sum.from_ms == ms))
+}
+
+/// Adds what a file has of a total to what fell before it. A share comes before the piece it's of.
+fn add_pieces(mut sum: Option<Message>, read: Read) -> Result<Option<Message>> {
+    let mut share = None;
+    for (part, data) in read {
+        match (part, data.read()?) {
+            (Part::Share(convert), mut message) if share.is_none() => {
+                message.values.iter_mut().for_each(|value| *value = convert(*value));
+                share = Some(message);
+            }
+            piece => sum = Some(add(sum, piece, share.take())?),
+        }
+    }
+    if share.is_some() { Err("a share without its total".into()) } else { Ok(sum) }
 }
 
 /// Adds a part of a total, or the share of it that counts, to what fell before it.
@@ -213,26 +224,34 @@ impl Downloads {
 
     /// Pieces of a file, from here where they can be. `None` if `get` gave that.
     pub fn read(&self, url: &str, pieces: &[Piece], get: impl FnMut(u64, Option<u64>) -> Result<Option<Vec<u8>>>) -> Result<Option<Read>> {
-        let messages = {
-            let mut held = self.held();
-            let download = match held.iter().position(|download| download.url == url) {
-                Some(at) => held.remove(at),
-                None => Download { url: url.to_owned(), bytes: 0, messages: Arc::default() },
-            };
-            let messages = download.messages.clone();
-            held.push(download);
-            messages
-        };
+        let messages = self.messages_of(url);
         let mut messages = messages.lock().unwrap_or_else(|e| e.into_inner());
         let read = read(pieces, &mut messages, get);
+        self.make_room(url, messages.iter().map(|message| message.1.len()).sum());
+        read
+    }
+
+    /// What's here of a file, which is now the last used.
+    fn messages_of(&self, url: &str) -> Arc<Mutex<Messages>> {
+        let mut held = self.held();
+        let download = match held.iter().position(|download| download.url == url) {
+            Some(at) => held.remove(at),
+            None => Download { url: url.to_owned(), bytes: 0, messages: Arc::default() },
+        };
+        let messages = download.messages.clone();
+        held.push(download);
+        messages
+    }
+
+    /// Notes how much of a file is here, and drops those unused for longest if that makes too much.
+    fn make_room(&self, url: &str, bytes: usize) {
         let mut held = self.held();
         if let Some(download) = held.iter_mut().find(|download| download.url == url) {
-            download.bytes = messages.iter().map(|message| message.1.len()).sum();
+            download.bytes = bytes;
         }
         while held.len() > 1 && held.iter().map(|download| download.bytes).sum::<usize>() > Self::MOST_BYTES {
             held.remove(0);
         }
-        read
     }
 
     pub fn clear(&self) {
@@ -300,8 +319,6 @@ mod tests {
     fn frame(field: Field, hour: u16) -> Frame {
         Frame { model: 0, field, run: run(12), lead: Lead::hours(hour), since: Lead::START }
     }
-
-    const AS_IS: Part = Part::Value(|value| value);
 
     fn piece(from: u64, to: u64, part: Part) -> Piece {
         Piece { from, to: Some(to), nth: 0, part }
