@@ -149,7 +149,7 @@ impl Sections<'_> {
         let reference_ms = section(1)?.time(12)?;
         let (from_ms, to_ms) = period(section(4)?, reference_ms)?;
         let made = made(section(4)?)?;
-        let (grid, winds_follow_grid, turns) = grid(section(3)?)?;
+        let Layout { grid, winds_follow_grid, turns } = layout(section(3)?)?;
         let present = match section(6)?.u8(5)? {
             255 => None,
             254 => Some(self.bitmap.ok_or("a GRIB2 field shares a bitmap that isn't there")?),
@@ -279,11 +279,18 @@ fn made(section: Section<'_>) -> Result<Made> {
     }
 }
 
-/// The grid, whether winds follow it, and whether every second row runs back the other way.
-fn grid(section: Section<'_>) -> Result<(Grid, bool, bool)> {
-    /// Columns before rows, or rows set off from one another.
-    const UNREADABLE: u8 = 0b0010_1111;
-    const ALONG_GRID: u8 = 0b1000;
+/// The grid, and how the file's values lie on it.
+struct Layout {
+    grid: Grid,
+    winds_follow_grid: bool,
+    /// Every second row runs back the other way.
+    turns: bool,
+}
+
+/// In flags that also say something else of the grid: winds follow it.
+const ALONG_GRID: u8 = 0b1000;
+
+fn layout(section: Section<'_>) -> Result<Layout> {
     let template = section.u16(12)?;
     if section.u8(5)? != 0 || section.u8(10)? != 0 {
         return Err("a GRIB2 grid whose rows differ in length".into());
@@ -292,49 +299,66 @@ fn grid(section: Section<'_>) -> Result<(Grid, bool, bool)> {
     if cols < 2 || rows < 2 || cols.checked_mul(rows).is_none_or(|n| n > MOST_POINTS || n != section.u32(6).map_or(0, |n| n as usize)) {
         return Err(format!("a GRIB2 grid of {cols} by {rows}").into());
     }
-    // Rows run one after another. Which way they go is in the grid itself.
-    let scan = |at: usize| -> Result<(bool, bool, bool)> {
-        let flags = section.u8(at)?;
-        if flags & UNREADABLE != 0 {
-            return Err(format!("can't read GRIB2 scanning mode {flags}").into());
-        }
-        Ok((flags & 0x80 != 0, flags & 0x40 != 0, flags & 0x10 != 0))
-    };
     match template {
-        0 | 40 => {
-            if !matches!(section.u32(38)?, 0 | u32::MAX) {
-                return Err("a GRIB2 grid in units of its own".into());
-            }
-            let (west, _, turns) = scan(71)?;
-            let from = [section.degrees(46)?, section.degrees(50)?];
-            let to = [section.degrees(55)?, section.degrees(59)?];
-            // A Gaussian grid's rows are a hair off even steps, which suits the sums of the model it's from. Placed evenly, none is
-            // more than a fiftieth of a cell out, so long as they're all there from pole to pole.
-            if template == 40 && (section.u32(67)? as usize * 2 != rows || (from[0] + to[0]).abs() > 1e-3 || 90.0 - from[0].abs() > 180.0 / rows as f64) {
-                return Err(format!("a Gaussian GRIB2 grid of {rows} rows from {} to {}", from[0], to[0]).into());
-            }
-            Ok((Grid::lat_lon(cols, rows, from, to, west)?, section.u8(54)? & ALONG_GRID != 0, turns))
-        }
-        30 => {
-            if section.u8(63)? & 0x80 != 0 {
-                return Err("a GRIB2 grid seen from the south pole".into());
-            }
-            let (west, north, turns) = scan(64)?;
-            let cell = [section.u32(55)? as f64 / 1000.0 * if west { -1.0 } else { 1.0 }, section.u32(59)? as f64 / 1000.0 * if north { 1.0 } else { -1.0 }];
-            let from = [section.degrees(38)?, section.degrees(42)?];
-            let grid = Grid::lambert(cols, rows, from, cell, section.degrees(51)?, [section.degrees(65)?, section.degrees(69)?], earth_m(section)?)?;
-            Ok((grid, section.u8(46)? & ALONG_GRID != 0, turns))
-        }
+        0 | 40 => lat_lon(section, cols, rows, template == 40),
+        30 => lambert(section, cols, rows),
         other => Err(format!("can't read GRIB2 grid template 3.{other}").into()),
     }
+}
+
+fn lat_lon(section: Section<'_>, cols: usize, rows: usize, is_gaussian: bool) -> Result<Layout> {
+    if !matches!(section.u32(38)?, 0 | u32::MAX) {
+        return Err("a GRIB2 grid in units of its own".into());
+    }
+    let Scan { west, turns, .. } = scan(section, 71)?;
+    let from = [section.degrees(46)?, section.degrees(50)?];
+    let to = [section.degrees(55)?, section.degrees(59)?];
+    // A Gaussian grid's rows are a hair off even steps, which suits the sums of the model it's from. Placed evenly, none is
+    // more than a fiftieth of a cell out, so long as they're all there from pole to pole.
+    if is_gaussian && (section.u32(67)? as usize * 2 != rows || (from[0] + to[0]).abs() > 1e-3 || 90.0 - from[0].abs() > 180.0 / rows as f64) {
+        return Err(format!("a Gaussian GRIB2 grid of {rows} rows from {} to {}", from[0], to[0]).into());
+    }
+    Ok(Layout { grid: Grid::lat_lon(cols, rows, from, to, west)?, winds_follow_grid: section.u8(54)? & ALONG_GRID != 0, turns })
+}
+
+fn lambert(section: Section<'_>, cols: usize, rows: usize) -> Result<Layout> {
+    if section.u8(63)? & 0x80 != 0 {
+        return Err("a GRIB2 grid seen from the south pole".into());
+    }
+    let Scan { west, north, turns } = scan(section, 64)?;
+    let cell_m = [section.u32(55)? as f64 / 1000.0 * if west { -1.0 } else { 1.0 }, section.u32(59)? as f64 / 1000.0 * if north { 1.0 } else { -1.0 }];
+    let from = [section.degrees(38)?, section.degrees(42)?];
+    let true_lats = [section.degrees(65)?, section.degrees(69)?];
+    let grid = Grid::lambert(cols, rows, from, cell_m, section.degrees(51)?, true_lats, earth_m(section)?)?;
+    Ok(Layout { grid, winds_follow_grid: section.u8(46)? & ALONG_GRID != 0, turns })
+}
+
+/// Which way columns and rows run, and whether every second row turns back.
+struct Scan {
+    west: bool,
+    north: bool,
+    turns: bool,
+}
+
+/// Rows have to run one after another.
+fn scan(section: Section<'_>, at: usize) -> Result<Scan> {
+    /// Columns before rows, or rows set off from one another.
+    const UNREADABLE: u8 = 0b0010_1111;
+    let flags = section.u8(at)?;
+    if flags & UNREADABLE != 0 {
+        return Err(format!("can't read GRIB2 scanning mode {flags}").into());
+    }
+    Ok(Scan { west: flags & 0x80 != 0, north: flags & 0x40 != 0, turns: flags & 0x10 != 0 })
 }
 
 /// The earth's radius. A projection onto anything but a sphere would need other sums.
 fn earth_m(section: Section<'_>) -> Result<f64> {
     match section.u8(14)? {
         0 => Ok(6_367_470.0),
-        1 => Ok(section.u32(16)? as f64 / 10f64.powi(section.u8(15)? as i32))
-            .and_then(|radius: f64| if (6.3e6..6.5e6).contains(&radius) { Ok(radius) } else { Err("a GRIB2 grid on another planet".into()) }),
+        1 => {
+            let radius = section.u32(16)? as f64 / 10f64.powi(section.u8(15)? as i32);
+            if (6.3e6..6.5e6).contains(&radius) { Ok(radius) } else { Err("a GRIB2 grid on another planet".into()) }
+        }
         6 => Ok(6_371_229.0),
         8 => Ok(6_371_200.0),
         other => Err(format!("can't read GRIB2 earth shape {other}").into()),
@@ -454,21 +478,7 @@ fn complex(packing: Section<'_>, data: &[u8], count: usize, scaling: &Scaling, d
     if groups > count || width_bits > 32 || length_bits > 32 {
         return Err(format!("{groups} GRIB2 groups for {count} values").into());
     }
-    let (mut undo, data) = match differences {
-        None => (Undo::default(), data),
-        Some((order @ (1 | 2), octets @ 1..=4)) => {
-            let (start, data) = data.split_at_checked((order as usize + 1) * octets as usize).ok_or("GRIB2 data is cut short")?;
-            let signed = |b: &[u8]| {
-                let raw = b.iter().fold(0i64, |n, &b| n << 8 | b as i64);
-                let top = 1i64 << (b.len() * 8 - 1);
-                if raw & top == 0 { raw } else { -(raw ^ top) }
-            };
-            let mut starts = start.chunks(octets as usize).map(signed);
-            let firsts = [starts.next(), starts.next().filter(|_| order == 2)];
-            (Undo { order, firsts, least: signed(&start[order as usize * octets as usize..]), ..Undo::default() }, data)
-        }
-        Some((order, octets)) => return Err(format!("can't read GRIB2 differences of order {order} in {octets} octets").into()),
-    };
+    let (mut undo, data) = Undo::start(differences, data)?;
     let mut from = Bits::new(data);
     let references = from.list(groups, bits)?;
     let widths = from.list(groups, width_bits)?;
@@ -518,6 +528,24 @@ struct Undo {
 }
 
 impl Undo {
+    /// Reads what comes before the groups: the first values and the least difference, in so many octets each. Gives the rest too.
+    fn start(differences: Option<(u8, u8)>, data: &[u8]) -> Result<(Self, &[u8])> {
+        let Some((order, octets)) = differences else { return Ok((Self::default(), data)) };
+        if !matches!((order, octets), (1 | 2, 1..=4)) {
+            return Err(format!("can't read GRIB2 differences of order {order} in {octets} octets").into());
+        }
+        let (start, data) = data.split_at_checked((order as usize + 1) * octets as usize).ok_or("GRIB2 data is cut short")?;
+        let signed = |bytes: &[u8]| {
+            let raw = bytes.iter().fold(0i64, |n, &byte| n << 8 | byte as i64);
+            let top = 1i64 << (bytes.len() * 8 - 1);
+            if raw & top == 0 { raw } else { -(raw ^ top) }
+        };
+        let mut starts = start.chunks(octets as usize).map(signed);
+        let firsts = [starts.next(), starts.next().filter(|_| order == 2)];
+        let least = signed(&start[order as usize * octets as usize..]);
+        Ok((Self { order, firsts, least, ..Self::default() }, data))
+    }
+
     fn next(&mut self, raw: i64) -> i64 {
         let next = match (self.order, self.firsts[0].take().or_else(|| self.firsts[1].take())) {
             (0, _) => return raw,

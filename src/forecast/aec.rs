@@ -21,6 +21,7 @@ const LARGEST_PAIR: u32 = 90;
 
 const SHORT: &str = "the packed data ends early";
 const DAMAGED: &str = "the packed data is damaged";
+const UNREADABLE: &str = "packed in a way this can't read";
 
 /// Unpacks `count` whole numbers of `bits` bits each. The rest are as the file's section 5 gives them.
 pub fn unpack(data: &[u8], bits: u8, flags: u8, block: u8, interval: u16, count: usize) -> Result<Vec<u32>> {
@@ -31,13 +32,13 @@ pub fn unpack(data: &[u8], bits: u8, flags: u8, block: u8, interval: u16, count:
         return Ok(vec![0; count]);
     }
     if bits > 32 || !matches!(block, 8 | 16 | 32 | 64) || !(1..=4096).contains(&interval) || flags & SIGNED != 0 {
-        return Err("packed in a way this can't read".into());
+        return Err(UNREADABLE.into());
     }
     let name_bits = match bits {
         17.. => 5,
         9..=16 => 4,
         _ if flags & SHORT_NAMES == 0 => 3,
-        5..=8 => return Err("packed in a way this can't read".into()),
+        5..=8 => return Err(UNREADABLE.into()),
         3..=4 => 2,
         _ => 1,
     };
@@ -75,6 +76,7 @@ impl Coding {
     /// Reads a block, or a run of empty ones, of the interval that began at `start`.
     fn block(&self, reader: &mut Reader, numbers: &mut Vec<u32>, start: usize, size: usize) -> Result<()> {
         let used = numbers.len() - start;
+        // An interval of steps starts with a whole number.
         let whole = (self.steps && used == 0) as usize;
         let name = reader.bits(self.name_bits)?;
         let pairs = name == 0 && reader.bits(1)? == 1;
@@ -89,51 +91,40 @@ impl Coding {
         }
         let first = numbers.len();
         if name > 0 {
-            let low = name - 1;
-            for _ in whole..self.block {
-                let high = (reader.zeros()? as u64) << low;
-                numbers.push(u32::try_from(high).map_err(|_| DAMAGED)?);
-            }
-            if low > 0 {
-                for number in &mut numbers[first..] {
-                    *number |= reader.bits(low)?;
-                }
-            }
+            split(reader, numbers, self.block - whole, name - 1)?;
         } else if pairs {
-            let mut at = whole;
-            while at < self.block {
-                let pair = reader.zeros()?;
-                if pair > LARGEST_PAIR {
-                    return Err(DAMAGED.into());
-                }
-                let (mut sum, mut below) = (0, 0);
-                while below + sum < pair {
-                    sum += 1;
-                    below += sum;
-                }
-                let second = pair - below;
-                // The whole number takes the place of the first one's partner.
-                if at.is_multiple_of(2) {
-                    numbers.push(sum - second);
-                    at += 1;
-                }
-                numbers.push(second);
-                at += 1;
-            }
+            self.pairs(reader, numbers, whole)?;
         } else {
-            let done = used / self.block;
-            let blocks = match reader.zeros()?.saturating_add(1) {
-                TO_THE_END => (size / self.block - done).min(64 - done % 64),
-                run if run > TO_THE_END => run as usize - 1,
-                run => run as usize,
-            };
-            if blocks > size / self.block - done {
-                return Err(DAMAGED.into());
-            }
+            let blocks = empty(reader, used / self.block, size / self.block)?;
             numbers.resize(start + used + blocks * self.block, 0);
         }
         if numbers[first..].iter().any(|&n| n > self.most) {
             return Err(DAMAGED.into());
+        }
+        Ok(())
+    }
+
+    /// Reads numbers two at a time, each pair as one that stands for both.
+    fn pairs(&self, reader: &mut Reader, numbers: &mut Vec<u32>, whole: usize) -> Result<()> {
+        let mut at = whole;
+        while at < self.block {
+            let pair = reader.zeros()?;
+            if pair > LARGEST_PAIR {
+                return Err(DAMAGED.into());
+            }
+            let (mut sum, mut below) = (0, 0);
+            while below + sum < pair {
+                sum += 1;
+                below += sum;
+            }
+            let second = pair - below;
+            // The whole number takes the place of the first one's partner.
+            if at.is_multiple_of(2) {
+                numbers.push(sum - second);
+                at += 1;
+            }
+            numbers.push(second);
+            at += 1;
         }
         Ok(())
     }
@@ -155,6 +146,31 @@ impl Coding {
             *number = last;
         }
     }
+}
+
+/// Reads numbers split in two: the high parts of them all, and then as many low bits of each.
+fn split(reader: &mut Reader, numbers: &mut Vec<u32>, count: usize, low: u32) -> Result<()> {
+    let first = numbers.len();
+    for _ in 0..count {
+        let high = (reader.zeros()? as u64) << low;
+        numbers.push(u32::try_from(high).map_err(|_| DAMAGED)?);
+    }
+    if low > 0 {
+        for number in &mut numbers[first..] {
+            *number |= reader.bits(low)?;
+        }
+    }
+    Ok(())
+}
+
+/// How many blocks in a row are empty, after those of the interval that are done.
+fn empty(reader: &mut Reader, done: usize, blocks: usize) -> Result<usize> {
+    let run = match reader.zeros()?.saturating_add(1) {
+        TO_THE_END => (blocks - done).min(64 - done % 64),
+        run if run > TO_THE_END => run as usize - 1,
+        run => run as usize,
+    };
+    if run > blocks - done { Err(DAMAGED.into()) } else { Ok(run) }
 }
 
 /// Reads bits from the top of each byte down.

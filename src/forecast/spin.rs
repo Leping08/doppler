@@ -1,13 +1,12 @@
 //! How fast the air turns on the spot, worked out from its wind for models that don't give it: relative vorticity, which leaves
 //! out the turning of the earth itself. Against the clock is more than nought in both halves of the world.
 
-use super::grid::Grid;
+use super::grid::{EARTH_M, Grid};
 
 /// A turn's rate is kept in hundred-thousandths a second.
 const PER_SECOND: f64 = 1e5;
 /// How fast the earth turns, in radians a second.
 const EARTH_TURNS: f64 = 7.292_115e-5;
-const EARTH_M: f64 = 6_371_229.0;
 
 /// From the wind along the grid's rows and up its columns, in m/s: how much the one changes across the other, between the cells
 /// on either side.
