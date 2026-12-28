@@ -59,8 +59,8 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 Everything can be done with the mouse:
 
 - *Radar*, *Satellite*, *Rainfall* and *Forecast* at the top left change what the map shows. The radar's name beside them finds another one.
-- *7 days*, *Layers*, *Go to* and *More* at the right each open a panel beside them, one at a time. Its X, the same button again, a click
-  on the map or Esc puts it away.
+- *7 days*, *Layers*, *Go to* and *More* at the right each open a panel beside them, one at a time. Its X, the same button again or
+  Esc puts it away, and so does a click on the map, except for *7 days* and your places, which stay while you use the map.
 - *Layers* turns on what's drawn over the map, and the number on its button is how many are on. A line names those that don't go with the
   view you're in. *Go to* has your location, the whole country, your places and other radars. *More* has the tools that measure, two maps
   side by side, the three maps, alerts and units.
@@ -135,7 +135,7 @@ On a computer keys do the same things, and on a Mac the menu bar lists them. On 
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Press play under the map, or Space | Play or pause the past hour, or a forecast |
-| Click the time in the bar | Choose how fast that plays, from half speed to four times, and what happens at the end: stop, start over, or rock back and forth. *Back to now* is there too |
+| Click the time in the bar | Choose how fast that plays, from half speed to four times, and what happens at the end: stop, start over, or rock back and forth. *Now*, beside it while you look at the past, goes back |
 | Press the arrows beside play, or ←, → | Pause, and step back or forward one scan, or a forecast's next step: 15 minutes, an hour or more |
 | ↑, ↓ | Go to a higher or lower tilt |
 | D | Dealias velocity, or show it as measured |

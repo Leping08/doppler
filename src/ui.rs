@@ -175,7 +175,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
     root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
-    root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
+    root = root.child(streets::credits(s)).children(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
     if let Some(header) = forecast::run_header(s) {
         root = root.child(header);
     }
@@ -196,7 +196,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(card);
     }
     if let Some(round) = s.nearby_card() {
-        root = root.child(nearby::card(s, round));
+        root = root.children(nearby::card(s, round));
     }
     root = root.children(side::card(s));
     if let Some(notice) = s.notice() {
@@ -260,7 +260,9 @@ pub fn clear_of_list(s: &State) -> [f32; 2] {
 
 /// The right edge of what opens beside the warnings list.
 fn beside_list(s: &State) -> f32 {
-    side::left(s) - BESIDE - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
+    // A phone's buttons are out of the way of what opens.
+    let edge = if phone::is_on() { s.window[0] - MARGIN } else { side::left(s) - BESIDE };
+    edge - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
 }
 
 /// The right edge of what goes beside the warnings list, the saved places or a week, and a sounding.
@@ -283,10 +285,11 @@ fn notes_h(s: &State) -> f32 {
     notes(s).iter().map(|n| n.1).sum()
 }
 
-fn layer_notes(s: &State) -> El {
+fn layer_notes(s: &State) -> Option<El> {
+    let left = side::corner(s, NOTES_W)?;
     let (notes, heights): (Vec<El>, Vec<f32>) = notes(s).into_iter().unzip();
     let top = above_dock(s, heights.iter().sum::<f32>() - 6.0);
-    col().key("layer-notes").absolute(side::corner(s), top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes)
+    Some(col().key("layer-notes").absolute(left, top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes))
 }
 
 fn map(s: &State, side: Side) -> El {

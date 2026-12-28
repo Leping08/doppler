@@ -265,9 +265,12 @@ impl State {
             Command::Rotation => self.toggle_rotation(),
             Command::Section => {
                 self.show_radar_for_tool();
-                // The national picture has no heights.
+                // The national picture has no heights, and one drawn before it comes back with the radar.
                 if self.national {
                     self.leave_national();
+                    if self.section.is_some() {
+                        return;
+                    }
                 }
                 self.toggle_section();
             }

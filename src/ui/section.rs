@@ -146,7 +146,7 @@ pub fn panel(s: &State) -> Option<El> {
         return None;
     }
     // What the bars and the panels at the sides leave clear.
-    let left = sun::right(s).map_or(MARGIN, |card| card + MARGIN);
+    let left = sun::right(s).map_or_else(|| side::corner(s, NARROW_W).unwrap_or(MARGIN), |card| card + MARGIN);
     let right = if beside_panels(s) - left > 420.0 { beside_panels(s) } else { beside_list(s) };
     let tall = (s.window[1] * 0.25).clamp(124.0, 220.0).floor();
     // Placed with room for the usual notes, so that one coming or going doesn't move it.

@@ -42,7 +42,14 @@ pub fn buttons(s: &State) -> Vec<El> {
         s.toggle_week();
     });
     let layers = button(s, "layers", "Layers", "What else is on the map", icon(LAYERS, ink), s.is_open(Open::Layers), |s| toggle(s, Open::Layers));
-    let here = button(s, "go-to", "Go to", "Go to a place or a radar", icon(HERE, ink), s.is_open(Open::GoTo) || s.is_open(Open::Places), |s| toggle(s, Open::GoTo));
+    let here = button(s, "go-to", "Go to", "Go to a place or a radar", icon(HERE, ink), s.is_open(Open::GoTo) || s.is_open(Open::Places), |s| {
+        // The places are what it led to.
+        if s.is_open(Open::Places) {
+            (s.open, s.editing) = (None, None);
+        } else {
+            toggle(s, Open::GoTo);
+        }
+    });
     let more = button(s, "more", "More", "Tools and settings", icon(MORE, ink), s.is_open(Open::More), |s| toggle(s, Open::More));
     vec![week, el().child(layers).children(badge), here, more]
 }
@@ -109,9 +116,10 @@ fn card_w(s: &State) -> Option<f32> {
     }
 }
 
-/// Where what's in the corner over the bar starts, which is beside an open card.
-pub fn corner(s: &State) -> f32 {
-    card_w(s).map_or(MARGIN, |w| dock_left(s) + w + BESIDE)
+/// Where something `w` wide in the corner over the bar starts, which is beside an open card. `None` if there isn't room for it there.
+pub fn corner(s: &State, w: f32) -> Option<f32> {
+    let Some(card) = card_w(s) else { return Some(MARGIN) };
+    Some(dock_left(s) + card + BESIDE).filter(|left| left + w <= beside_list(s))
 }
 
 /// What's open of the cards over the bar. They all rise from its left end, where their buttons are.
@@ -128,4 +136,20 @@ pub fn card(s: &State) -> Option<El> {
     let top = clear_top(s) + if s.forecast.on { forecast::run_header_h(s).max(forecast::ONE_LINE_H) } else { 0.0 };
     let card = card.w(w).max_h(foot - top).on_wheel(|_: &mut State, _, _| true);
     Some(col().key("card-place").absolute(dock_left(s), top).h(foot - top).justify_end().frame_motion(Anim::INSTANT).child(card))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_in_the_corner_moves_beside_a_card_but_never_over_the_warnings() {
+        let mut s = State::new();
+        s.window = [LEAST_W, 560.0];
+        assert_eq!(corner(&s, PANEL_W), Some(MARGIN));
+        s.open = Some(Open::Fields);
+        assert!(corner(&s, PANEL_W).unwrap() >= dock_left(&s) + PANEL_W);
+        s.list_open = true;
+        assert_eq!(corner(&s, PANEL_W), None);
+    }
 }
