@@ -10,6 +10,7 @@ on alerts and layers. Commit straight to `main`. There are no pull requests unti
 ## Check your work
 
 ```sh
+cargo fmt
 cargo test
 cargo clippy --all-targets
 ```
@@ -76,13 +77,27 @@ this folder. Never make another, copy it in here or print its password: phones r
 
 ## How code is written here
 
-- Names read as plain English: `self.say("No radar here covers this place")`, `hear_alerts`, `follow`.
-- A file opens with a `//!` line on what it's for. Comments after that say why, not what.
-- Return early with `let ... else { return }`, and give a step its own function once it has a natural name, as
-  `alerts::rings` does. Leave maths that reads top to bottom whole.
-- Use a small enum where a boolean would need explaining: `Link::Offline`, `Show::Paused`.
-- Each thing has one home. Feeds wait and retry through `recovery::Connection`, `files::replace` saves files,
-  `ui/card.rs` makes the map's cards, and `units.rs` writes times and measurements.
+The north star is Laravel's own source: small steps with plain names, one way to do each thing, and code that reads like prose. It's
+the spirit that carries over, not the PHP: no facades, managers, macros or docblocks that repeat a name.
+
+- `cargo fmt` has the last word on layout, and the tests' workflow checks it.
+- Names read as plain English: `self.say("No radar here covers this place")`, `hear_alerts`, `follow`. Write a name out rather than
+  shorten it, but for the usual `s` for the state, `t` for the theme, `tx`, and `x`, `y`, `w` and `h`.
+- A file opens with a `//!` line on what it's for, and goes from the public to the private: constants, types, what they do, what
+  `State` does with them, the feed, helpers, tests. Comments say why, not what. A `// ---- the feed` line may part a long file.
+- A function does one thing. One that runs a process reads as a list of its steps, as `polling::Polling::step` does, and a step
+  gets its own function once it has a natural name, as `alerts::rings` does. Past about 40 lines, look for one. Leave maths that
+  reads top to bottom, tables and layouts whole.
+- Return early with `let ... else { return }`, and don't nest a `match` in a `match` in a loop.
+- What answers yes or no reads as a question or a claim: `is_settled`, `has_side_panel`, `can_change_run`, `wants_clouds`. What
+  changes something starts with a verb.
+- Use a small enum where a boolean would need explaining: `Link::Offline`, `Show::Paused`. Name the enum in patterns and values,
+  `Layer::Fires`, and keep `Self` for structs and for signatures.
+- Each thing has one home. Feeds wait and retry through `recovery::Connection`, `threads.rs` starts threads, `files::replace` saves
+  files, `ui/card.rs` makes the map's cards, and `units.rs` writes times and measurements.
+- Every feed has the same words: it's told an `Ask` (or `polling::Show`, if on and off is all there is to say), a `Want` is what
+  to fetch, it publishes an `Update`, and `State` hears it in `hear_...`. Its module's `start(app)` starts it. One that asks the same
+  thing every so often implements `polling::Poll`.
 - A new layer starts as a variant of `Layer` in `layers.rs`. The compiler and the tests then ask for everything else it needs.
 - Share code once a second place needs it, not before, and without managers, macros or new crates.
 - A test is named as the sentence it proves: `tries_space_out_but_never_by_more_than_half_a_minute`.
