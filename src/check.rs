@@ -14,28 +14,34 @@ use rune::{App, AppSpec, Color, Cx, El, ScrollSpec, Share, Tx, col, el, row, tex
 use rune_gpu::{Device, ErrorFilter, Instance, InstanceDescriptor, RequestAdapterOptions, TextureFormat};
 
 use crate::geo::Camera;
-use crate::{State, gpu, ui};
+use crate::{State, files, gpu, ui};
 
-/// A scene, what it tries, whether it waits for something to be fetched, and what must be on the map by its end.
-struct Step(&'static str, &'static str, bool, &'static [&'static str]);
+struct Step {
+    scene: &'static str,
+    tries: &'static str,
+    /// It waits for something to be fetched.
+    fetches: bool,
+    /// What must be on the map by its end.
+    draws: &'static [&'static str],
+}
 
 const STEPS: &[Step] = &[
-    Step("streets", "Streets, borders and one radar's rain", true, &["streets", "radar"]),
-    Step("satellite-map", "Photos of the ground", true, &["photos", "radar"]),
-    Step("national", "The whole country's rain", true, &["the country's rain"]),
-    Step("rotation", "Winds seen by radar, and an outline round them", false, &["radar"]),
-    Step("satellite-view", "Clouds as a satellite sees them", false, &["clouds"]),
-    Step("clouds-color", "Clouds in true colour", false, &["clouds"]),
-    Step("rainfall", "Rainfall, with stripes where there's none measured", false, &["rainfall"]),
-    Step("forecast", "A forecast's radar", false, &["a forecast"]),
-    Step("forecast-pressure", "A forecast's pressure, with lines", false, &["a forecast"]),
-    Step("forecast-wind", "A forecast's wind, with arrows", false, &["a forecast"]),
-    Step("compare", "Two maps side by side", false, &["radar"]),
-    Step("warnings-many-closed", "Many warnings at once", false, &["warnings"]),
-    Step("hurricanes", "A hurricane's path", false, &["hurricanes"]),
-    Step("sun-national", "Day and night", false, &["night"]),
+    Step { scene: "streets", tries: "Streets, borders and one radar's rain", fetches: true, draws: &["streets", "radar"] },
+    Step { scene: "satellite-map", tries: "Photos of the ground", fetches: true, draws: &["photos", "radar"] },
+    Step { scene: "national", tries: "The whole country's rain", fetches: true, draws: &["the country's rain"] },
+    Step { scene: "rotation", tries: "Winds seen by radar, and an outline round them", fetches: false, draws: &["radar"] },
+    Step { scene: "satellite-view", tries: "Clouds as a satellite sees them", fetches: false, draws: &["clouds"] },
+    Step { scene: "clouds-color", tries: "Clouds in true colour", fetches: false, draws: &["clouds"] },
+    Step { scene: "rainfall", tries: "Rainfall, with stripes where there's none measured", fetches: false, draws: &["rainfall"] },
+    Step { scene: "forecast", tries: "A forecast's radar", fetches: false, draws: &["a forecast"] },
+    Step { scene: "forecast-pressure", tries: "A forecast's pressure, with lines", fetches: false, draws: &["a forecast"] },
+    Step { scene: "forecast-wind", tries: "A forecast's wind, with arrows", fetches: false, draws: &["a forecast"] },
+    Step { scene: "compare", tries: "Two maps side by side", fetches: false, draws: &["radar"] },
+    Step { scene: "warnings-many-closed", tries: "Many warnings at once", fetches: false, draws: &["warnings"] },
+    Step { scene: "hurricanes", tries: "A hurricane's path", fetches: false, draws: &["hurricanes"] },
+    Step { scene: "sun-national", tries: "Day and night", fetches: false, draws: &["night"] },
     // Frosted glass draws the map in two goes, and a Pixel 10's driver has been seen to lose the first.
-    Step(FROSTED, "The map under frosted glass", false, &["hurricanes"]),
+    Step { scene: FROSTED, tries: "The map under frosted glass", fetches: false, draws: &["hurricanes"] },
 ];
 const FROSTED: &str = "hurricanes-national";
 
@@ -89,6 +95,11 @@ pub fn main() {
 
 // ---- the steps
 
+/// The one under way.
+fn step() -> &'static Step {
+    &STEPS[with(|c| c.step)]
+}
+
 fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     s.poll(now, tx);
     if s.window[0] == 0.0 || with(|c| c.is_done) {
@@ -99,8 +110,7 @@ fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::ZERO);
         return true;
     };
-    let Step(_, _, fetches, _) = STEPS[with(|c| c.step)];
-    let settle = if fetches { FETCH } else { SETTLE };
+    let settle = if step().fetches { FETCH } else { SETTLE };
     let moving = now - began - settle;
     if moving >= 0.0 {
         with(|c| {
@@ -129,14 +139,14 @@ fn sway(home: Camera, seconds: f64) -> Camera {
 
 /// Sets a scene, as a picture's is set. What needs fetching comes first, while the feeds are there to do it.
 fn begin(s: &mut State, now: f64) {
-    let Step(name, _, fetches, _) = STEPS[with(|c| c.step)];
+    let step = step();
     let window = s.window;
-    if !fetches {
+    if !step.fetches {
         *s = State::new();
     }
     (s.now, s.window) = (now, window);
     s.size = s.map_size();
-    let scene = ui::SCENES.iter().find(|scene| scene.0 == name).expect("every step is a scene").1;
+    let scene = ui::SCENES.iter().find(|scene| scene.0 == step.scene).expect("every step is a scene").1;
     scene(s);
     s.size = s.map_size();
     s.pointer = None;
@@ -144,13 +154,14 @@ fn begin(s: &mut State, now: f64) {
         (c.began, c.home, c.last) = (Some(now), None, None);
         (c.frames, c.drawing, c.drawn) = Default::default();
         // Whatever stops the app, the report says how far it came.
-        c.report += &format!("\n{:>2}. {}: ", c.step + 1, STEPS[c.step].1);
+        c.report += &format!("\n{:>2}. {}: ", c.step + 1, step.tries);
         save(&whole(c));
     });
 }
 
 fn finish_step(s: &State) {
-    let loaded = s.is_radar_settled() && s.is_tiles_settled() || !STEPS[with(|c| c.step)].2;
+    let step = step();
+    let loaded = s.is_radar_settled() && s.is_tiles_settled() || !step.fetches;
     with(|c| {
         let drawing = std::mem::take(&mut c.drawing);
         c.report += &format!("{}, drawing takes {}", timing(&mut c.frames), timing_of(drawing));
@@ -158,7 +169,7 @@ fn finish_step(s: &State) {
             c.report += ". Not everything had loaded";
         }
         c.report += &format!("\n    On the map: {}", if c.drawn.is_empty() { "only what's built in".to_owned() } else { c.drawn.join(", ") });
-        for missing in STEPS[c.step].3.iter().filter(|layer| !c.drawn.contains(layer)) {
+        for missing in step.draws.iter().filter(|layer| !c.drawn.contains(layer)) {
             c.report += &format!("\n    MISSING: {missing}, which this step is for");
         }
         for error in std::mem::take(&mut c.errors) {
@@ -197,12 +208,12 @@ fn whole(c: &Check) -> String {
     format!("{}\n{}\n", c.report.replacen("\n\n", &format!("\n{}\n", c.about_graphics), 1), if c.is_done { "" } else { "(not finished)" })
 }
 
-fn place() -> Option<PathBuf> {
-    Some(crate::files::folder()?.join("map-check.txt"))
+fn report_file() -> Option<PathBuf> {
+    Some(files::folder()?.join("map-check.txt"))
 }
 
 fn save(report: &str) {
-    if let Some(file) = place() {
+    if let Some(file) = report_file() {
         file.parent().map(std::fs::create_dir_all);
         _ = std::fs::write(file, report);
     }
@@ -320,14 +331,14 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (white, dark) = (Color::srgb(0xffffff), Color::srgb(0x12151c).alpha(0.94));
     let [top, _, bottom, _] = cx.safe_area();
     let map = el().w_full().h_full().on_layout(State::on_resize).child(ui::map_alone(s));
-    let (step, done, free, report) = with(|c| (c.step, c.is_done, c.is_free, if c.is_done { whole(c) } else { String::new() }));
+    let (at, done, free, report) = with(|c| (c.step, c.is_done, c.is_free, if c.is_done { whole(c) } else { String::new() }));
     if free {
         return map;
     }
     if !done {
-        let says = format!("{} of {}: {}", step + 1, STEPS.len(), STEPS[step].1);
+        let says = format!("{} of {}: {}", at + 1, STEPS.len(), step().tries);
         let sign = row().absolute(12.0, top + 8.0).padding(12.0).radius(12.0).child(text(says).font(WORDS).color(white));
-        return map.child(if STEPS[step].0 == FROSTED { sign.fill(dark.alpha(0.5)).backdrop_blur(22.0) } else { sign.fill(dark) });
+        return map.child(if step().scene == FROSTED { sign.fill(dark.alpha(0.5)).backdrop_blur(22.0) } else { sign.fill(dark) });
     }
     let button = |key: &'static str, says: &'static str| {
         row()

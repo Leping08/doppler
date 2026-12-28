@@ -10,9 +10,13 @@ fn main() {
         return;
     }
     list_shaders();
-    if var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu") {
-        return;
+    if var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu") {
+        link_resources();
     }
+}
+
+/// Has the exe carry its icon, name and version.
+fn link_resources() {
     let [major, minor, patch, version] =
         ["MAJOR", "MINOR", "PATCH", ""].map(|part| var(format!("CARGO_PKG_VERSION_{part}").trim_end_matches('_')).expect("Cargo sets it"));
     let object = format!("{}/doppler-resources.o", var("OUT_DIR").expect("Cargo sets it"));

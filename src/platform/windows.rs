@@ -23,7 +23,7 @@ use windows_registry::CURRENT_USER;
 use super::compiled;
 use crate::geo::Point;
 use crate::location::UNASKED;
-use crate::{State, notify};
+use crate::{State, notify, threads};
 
 /// What the user would call the machine.
 pub const MACHINE: &str = "PC";
@@ -249,13 +249,13 @@ impl Locator {
     /// Asks once. Windows may ask the user first.
     pub fn request(&self) {
         let hear = self.0.clone();
-        std::thread::spawn(move || hear(find()));
+        threads::start("location", move || hear(find()));
     }
 
     /// Asks once, and never the user.
     pub fn request_if_allowed(&self) {
         let hear = self.0.clone();
-        std::thread::spawn(move || hear(allowed().and_then(|()| find())));
+        threads::start("location", move || hear(allowed().and_then(|()| find())));
     }
 }
 
