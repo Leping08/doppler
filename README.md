@@ -179,7 +179,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `feed/airport.rs` does the same for an airport's radar, from NOAA's Level III files. A scan of each tilt
   comes about every six minutes, and the lowest about every minute with storms near the airport. Not every
   airport's radar is always on the air.
-- `level3.rs` opens those files, and the storm cells'.
+- `feed/history.rs` fetches the past hour at one tilt, newest first, for both kinds of radar.
+- `level3.rs` lists, names and opens an airport's files, and the storm cells'.
 - `forecast.rs` says what every weather model has to provide, with a guide to adding one at the top.
   `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
   their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
