@@ -3,7 +3,7 @@
 //! The Level II files the app follows are some fifty for each scan. NOAA also has the lowest tilt's reflectivity as one file, at the
 //! same detail: 50 to 400 KB, about every seven minutes. What's fetched stays in memory. Only the time it's from is ever saved.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,11 +13,10 @@ use super::layout::{Look, PAD, line, that_fits};
 use super::picture::{Align, Area, Mark, Picture, Words, argb, height, width};
 use super::{Drawn, MINUTE_MS, clock, only_words};
 use crate::basemap::{self, Layer};
-use crate::feed::tags;
 use crate::files;
 use crate::geo::{self, Camera, ORIGIN, PLACES, Site};
 use crate::level3::radials::Radials;
-use crate::level3::{BUCKET, stamp, starts};
+use crate::level3::{self, BUCKET, key, stamp, starts};
 use crate::net::{Client, Result};
 use crate::palette::{Moment, Product};
 use crate::places::Place;
@@ -72,12 +71,12 @@ pub fn renew(places: &[Place]) -> bool {
 
 fn renew_one(client: &Client, site: &'static Site) -> Result<()> {
     let asked_ms = now_ms();
-    let prefix = format!("{}_{PRODUCT}_", &site.id[1..]);
-    let newest = newest_time(client, &prefix, asked_ms)?;
+    // Those too old to show aren't looked for.
+    let times: BTreeSet<String> = level3::times(&|url| client.bytes(url), site, PRODUCT, &stamp(asked_ms - GONE_MS)?)?;
     let held_ms = all_held().get(site.id).map(|held| held.sweep.newest_ms);
     // With none newer the radar may be down, which is no fault of the network's.
-    let newer = newest.filter(|time| held_ms.is_none_or(|held| starts(time).is_some_and(|ms| ms > held + MINUTE_MS)));
-    let sweep = newer.map(|time| sweep(&client.bytes(&format!("{BUCKET}/{prefix}{time}"))?, site)).transpose()?;
+    let newer = times.last().filter(|time| held_ms.is_none_or(|held| starts(time).is_some_and(|ms| ms > held + MINUTE_MS)));
+    let sweep = newer.map(|time| sweep(&client.bytes(&format!("{BUCKET}/{}", key(site, PRODUCT, time)))?, site)).transpose()?;
     let mut held = all_held();
     if let Some(sweep) = sweep {
         note_time(site, sweep.newest_ms);
@@ -86,14 +85,6 @@ fn renew_one(client: &Client, site: &'static Site) -> Result<()> {
         held.checked_ms = asked_ms;
     }
     Ok(())
-}
-
-/// When the newest file with this prefix is from, as its name has it, if there's one that isn't too old to show.
-fn newest_time(client: &Client, prefix: &str, now_ms: i64) -> Result<Option<String>> {
-    let since = stamp(now_ms - GONE_MS)?;
-    let listing = client.text(&format!("{BUCKET}/?list-type=2&prefix={prefix}&start-after={prefix}{since}"))?;
-    let times = tags(&listing, "Key").filter_map(|key| key.strip_prefix(prefix)).filter(|time| starts(time).is_some());
-    Ok(times.max().map(str::to_owned))
 }
 
 pub fn sweep(file: &[u8], site: &Site) -> Result<Sweep> {
