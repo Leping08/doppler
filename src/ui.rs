@@ -7,7 +7,7 @@ mod dock;
 mod fires;
 mod forecast;
 mod hurricanes;
-mod layers;
+mod icons;
 mod menus;
 mod nearby;
 mod names;
@@ -16,10 +16,11 @@ mod picker;
 mod places;
 mod playing;
 mod rainfall;
+mod rows;
 mod satellite;
 mod scenes;
 mod section;
-pub mod settings;
+mod side;
 mod sounding;
 mod stations;
 mod streets;
@@ -41,6 +42,7 @@ pub use hurricanes::{cone_at, hurricane_at};
 pub use phone::{go_back, is_on as on_a_phone, show_clear};
 pub use places::place_at;
 pub use scenes::SCENES;
+pub use side::BUTTON;
 
 use std::ops::Range;
 
@@ -84,10 +86,8 @@ const DOCK_PAD: f32 = 8.0;
 const LEGEND_W: f32 = 190.0;
 /// How far down the top bar's buttons reach, and about how far across those at the left do, without the radar's name and with it.
 const TOP_H: f32 = 44.0;
-const TOP_LEFT_W: [f32; 2] = [400.0, 680.0];
-/// Below this much window, the top bar has to say less.
-const ROOMY_W: f32 = 996.0 + platform::BUTTONS_W;
-/// The narrowest the window goes, where the top bar just fits.
+const TOP_LEFT_W: [f32; 2] = [500.0, 760.0];
+/// The narrowest the window goes, where the bar at the bottom just fits.
 pub const LEAST_W: f32 = 836.0 + platform::BUTTONS_W;
 
 fn rgb([r, g, b]: [u8; 3]) -> Color {
@@ -166,7 +166,7 @@ fn rule(t: Theme) -> El {
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    crate::prefs::follow_system(s, &s.heard_dark[0], cx);
+    crate::prefs::follow_system(s, cx);
     platform::hear_drawing(cx.render_tier());
     if phone::is_on() {
         return phone::view(s, cx);
@@ -175,7 +175,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
     root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
-    root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
+    root = root.child(streets::credits(s)).children(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
     if let Some(header) = forecast::run_header(s) {
         root = root.child(header);
     }
@@ -188,27 +188,17 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.list_open {
         root = root.child(warnings::panel(s));
     }
-    if s.is_open(Open::Places) {
-        root = root.child(places::panel(s));
-    }
-    if s.is_open(Open::Week) {
-        root = root.child(week::panel(s));
-    }
+    root = root.child(side::column(s)).children(side::open(s));
     if let Some(card) = forecast::credit_card(s) {
         root = root.child(card);
     }
     if let Some(card) = sun::card(s) {
         root = root.child(card);
     }
-    if let Some(card) = playing::card(s).or_else(|| forecast::choices(s)) {
-        root = root.child(card);
-    }
     if let Some(round) = s.nearby_card() {
-        root = root.child(nearby::card(s, round));
+        root = root.children(nearby::card(s, round));
     }
-    if let Some(menu) = menus::panel(s) {
-        root = root.child(menu);
-    }
+    root = root.children(side::card(s));
     if let Some(notice) = s.notice() {
         root = root.child(notice_pill(s, notice));
     }
@@ -253,26 +243,26 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     ahead.chain(notes.into_iter().flatten()).collect()
 }
 
-/// Where a stack of cards `height` tall goes above the dock at the left, and above the choices rising from it.
+/// Where a stack of cards `height` tall goes above the dock at the left.
 fn above_dock(s: &State, height: f32) -> f32 {
-    let choices = forecast::choices_h(s).map_or(0.0, |h| h + BESIDE);
-    (s.window[1] - dock_h(s) - 2.0 * MARGIN - 2.0 - choices - height).max(56.0)
+    (s.window[1] - dock_h(s) - 2.0 * MARGIN - 2.0 - height).max(56.0)
 }
 
-/// How tall a panel under the top bar may be: down to the dock, or to the choices rising from it.
+/// How tall a panel beside the buttons may be: down to the dock.
 fn side_h(s: &State) -> f32 {
-    let choices = forecast::choices_h(s).map_or(0.0, |h| h + BESIDE);
-    s.window[1] - 52.0 - dock_h(s) - 2.0 * MARGIN - choices
+    s.window[1] - side::TOP - dock_h(s) - 2.0 * MARGIN
 }
 
 /// How far to move the map so that a warning chosen in the list is in the part the list leaves clear.
 pub fn clear_of_list(s: &State) -> [f32; 2] {
-    if phone::is_on() { phone::clear_of_sheet(s) } else { [-PANEL_W / 2.0, 0.0] }
+    if phone::is_on() { phone::clear_of_sheet(s) } else { [(side::left(s) - BESIDE - PANEL_W - s.window[0]) / 2.0, 0.0] }
 }
 
 /// The right edge of what opens beside the warnings list.
 fn beside_list(s: &State) -> f32 {
-    s.window[0] - MARGIN - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
+    // A phone's buttons are out of the way of what opens.
+    let edge = if phone::is_on() { s.window[0] - MARGIN } else { side::left(s) - BESIDE };
+    edge - if s.list_open { PANEL_W + BESIDE } else { 0.0 }
 }
 
 /// The right edge of what goes beside the warnings list, the saved places or a week, and a sounding.
@@ -281,19 +271,13 @@ fn beside_panels(s: &State) -> f32 {
     sounding::left(s).map_or(right, |left| right.min(left - BESIDE))
 }
 
+/// Where the panels at the right start, if there are any.
+fn panels_from(s: &State) -> Option<f32> {
+    Some(beside_panels(s)).filter(|from| !phone::is_on() && *from < side::left(s) - BESIDE)
+}
+
 fn dock_left(s: &State) -> f32 {
     ((s.window[0] - DOCK_W) / 2.0).max(MARGIN)
-}
-
-/// A card of choices that rises from a button in the dock.
-fn above(s: &State, key: &'static str, left: f32, height: f32, choices: El) -> El {
-    let top = s.window[1] - dock_h(s) - MARGIN - 2.0 - BESIDE - height;
-    let card = solid(glass(s.theme, choices.h(height))).key(key).on_wheel(|_: &mut State, _, _| true);
-    el().key("choices-place").absolute(left, top).frame_motion(Anim::INSTANT).child(card)
-}
-
-fn is_narrow(s: &State) -> bool {
-    s.window[0] < ROOMY_W
 }
 
 /// How much of the corner above the dock the layers' notes take.
@@ -301,10 +285,11 @@ fn notes_h(s: &State) -> f32 {
     notes(s).iter().map(|n| n.1).sum()
 }
 
-fn layer_notes(s: &State) -> El {
+fn layer_notes(s: &State) -> Option<El> {
+    let left = side::corner(s, NOTES_W)?;
     let (notes, heights): (Vec<El>, Vec<f32>) = notes(s).into_iter().unzip();
     let top = above_dock(s, heights.iter().sum::<f32>() - 6.0);
-    col().key("layer-notes").absolute(MARGIN, top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes)
+    Some(col().key("layer-notes").absolute(left, top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes))
 }
 
 fn map(s: &State, side: Side) -> El {
@@ -350,10 +335,14 @@ fn covered(s: &State) -> Vec<[f32; 4]> {
     let left = TOP_LEFT_W[top_bar::names_radar(s) as usize];
     let mut hidden = match s.is_split() {
         true => vec![strip, compare::HEADER],
-        // Until it's laid out, the menus could be anywhere.
-        false if s.menus_at <= left => vec![strip],
-        false => vec![[0.0, 0.0, left, TOP_H], [s.menus_at, 0.0, s.size[0], TOP_H]],
+        // Until it's laid out, the warnings' button could be anywhere.
+        false if s.warnings_at <= left => vec![strip],
+        false => vec![[0.0, 0.0, left, TOP_H], [s.warnings_at, 0.0, s.size[0], TOP_H]],
     };
+    // In a split map that's in the right half.
+    let [from, top, to, bottom] = side::room(s);
+    let half = if s.is_split() { s.size[0] } else { 0.0 };
+    hidden.push([from - half, top, to - half, bottom]);
     hidden.extend(streets::credits_room(s));
     hidden
 }
@@ -720,7 +709,10 @@ mod tests {
         for under_radar in [false, true] {
             let (mut rt, _) = placed([1280.0, 820.0], move |s| {
                 crate::satellite::example(s);
-                if under_radar { (s.open, s.options_of) = (Some(Open::Layers), Some(crate::layers::Layer::Satellite)) } else { s.show_satellite() }
+                if !under_radar {
+                    s.show_satellite();
+                }
+                s.open = Some(if under_radar { Open::Layers } else { Open::Fields });
             });
             let picture = std::sync::Arc::as_ptr(rt.state.shown_clouds().unwrap().picture);
             assert_eq!(rt.state.layers.cloud_solidity, 100);
@@ -902,9 +894,9 @@ mod tests {
         assert!(cut.is_empty(), "the window is 920 wide: {cut:?}");
     }
 
-    /// The names of the views, the radar's and the menus' as they're drawn, against the room they have.
+    /// The names of the views and the radar's as they're drawn, against the room they have.
     #[test]
-    fn the_four_views_the_menus_and_the_warnings_fit_in_the_smallest_window() {
+    fn the_four_views_the_radar_and_the_warnings_fit_in_the_smallest_window() {
         // Where a Mac and Windows have the window's own buttons.
         fit_between(920.0, 84.0, 0.0);
         fit_between(974.0, 0.0, 138.0);
@@ -934,13 +926,31 @@ mod tests {
                 };
                 let seen = format!("{width} wide, view {view}, {radar}, {link:?}");
                 let views = ["Radar", "Satellite", "Rainfall", "Forecast"].map(across);
-                let menus = ["Layers", "Tools", "Go to", "Map"].map(across);
                 let radar = found.iter().any(|(key, _)| key == "site").then(|| across("site"));
                 assert_eq!(radar.is_some(), view == 0 || view == 2, "{seen}: only these are of a radar");
-                let line: Vec<_> = views.into_iter().chain(radar).chain(menus).chain([across("warnings")]).collect();
+                let line: Vec<_> = views.into_iter().chain(radar).chain([across("warnings")]).collect();
                 assert!(line[0][0] >= leading && line.windows(2).all(|pair| pair[0][1] <= pair[1][0] + 0.5) && line.last().unwrap()[1] <= width - trailing - MARGIN + 0.5, "{seen}: {line:?}");
-                assert!(views.iter().all(|[from, to]| to - from >= 50.0), "{seen}: {views:?}");
+                assert!(views.iter().all(|[from, to]| to - from >= 80.0), "{seen}: {views:?}");
+                let side = bounds(&found, "side");
+                assert!(["week", "layers", "go-to", "more"].map(across) == [[side[0], side[0] + side[2]]; 4] && side[0] + side[2] <= width - MARGIN, "{seen}: {side:?}");
                 assert!(radar.is_none_or(|[from, to]| to - from >= 80.0), "{seen}: it can still be read, if not all of it. {radar:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_opens_whats_behind_each_button_and_another_puts_it_away() {
+        for (key, what) in [("week", Open::Week), ("layers", Open::Layers), ("go-to", Open::GoTo), ("more", Open::More), ("shows", Open::Fields), ("time", Open::Pace)] {
+            let (mut rt, _) = placed([920.0, 560.0], |s| {
+                crate::satellite::example_of(s, Clouds::Infrared, false);
+                s.show_satellite();
+            });
+            for (turn, open) in [(1.0, Some(what)), (2.0, None)] {
+                rt.click(key);
+                (0..4).for_each(|i| {
+                    rt.frame(turn + i as f64 / 60.0);
+                });
+                assert_eq!(rt.state.open, open, "{key}");
             }
         }
     }
@@ -956,11 +966,9 @@ mod tests {
                 let [x, y, w, h] = bounds(&found, key);
                 [x, y, x + w, y + h]
             };
-            let (bar, track, time, kinds, about) = (edges("dock-surface"), edges("scrubber"), edges("time"), edges("cloud-pictures"), edges("about-clouds"));
-            let solidity = edges("solidity");
-            assert!(track[2] <= time[0] && time[2] <= solidity[0] && kinds[2] <= about[0], "{kind:?}: {track:?} {time:?} {solidity:?} {kinds:?} {about:?}");
-            assert!((bar[2] - solidity[2] - DOCK_PAD).abs() < 1.0 && (solidity[2] - about[2] - 8.0).abs() < 1.0, "{kind:?}: {bar:?} {solidity:?} {about:?}");
-            assert!(time[0] - track[2] < 40.0, "{kind:?}: nothing's left empty before the time either");
+            let (bar, track, time, shows, about) = (edges("dock-surface"), edges("scrubber"), edges("time"), edges("shows"), edges("about-clouds"));
+            assert!(time[2] <= track[0] && shows[2] <= about[0] && shows[0] == bar[0] + DOCK_PAD, "{kind:?}: {track:?} {time:?} {shows:?} {about:?}");
+            assert!((bar[2] - track[2] - DOCK_PAD).abs() < 1.0 && about[2] <= track[2] + 0.5, "{kind:?}: {bar:?} {track:?} {about:?}");
             assert!(about[3] <= bar[3], "{kind:?}: {about:?}");
         }
     }
@@ -969,25 +977,27 @@ mod tests {
     #[test]
     fn nothing_that_opens_covers_the_warnings() {
         let sizes = [[920.0, 560.0], [1280.0, 820.0]];
-        let opens = [Open::Layers, Open::Tools, Open::GoTo, Open::Map, Open::Places, Open::Week, Open::Pace, Open::Fields, Open::Models];
-        for (size, open) in sizes.into_iter().flat_map(|size| opens.map(|open| (size, open))) {
-            let (_, found) = placed(size, move |s| {
+        let opens = [Open::Layers, Open::GoTo, Open::More, Open::Places, Open::Week, Open::Pace, Open::Fields, Open::Models];
+        let views = [State::show_radar as fn(&mut State), State::show_satellite, State::show_forecast];
+        for ((size, open), show) in sizes.into_iter().flat_map(|size| opens.map(|open| (size, open))).flat_map(|open| views.map(|show| (open, show))) {
+            let (rt, found) = placed(size, move |s| {
                 scenes::watches(s);
-                if matches!(open, Open::Fields | Open::Models) {
-                    s.show_forecast();
-                }
+                show(s);
                 if open == Open::Week {
                     crate::week::example::show_day(s, 3);
                 }
                 s.open = Some(open);
             });
             let key = match open {
+                Open::Layers => "layers-panel",
+                Open::GoTo => "go-to-panel",
+                Open::More => "more-panel",
                 Open::Places => "places-panel",
                 Open::Week => "week-panel",
                 Open::Pace => "pace-card",
-                Open::Fields => "fields-card",
-                Open::Models => "models-card",
-                _ => "menu",
+                Open::Fields => "shows-card",
+                _ if !rt.state.forecast.on => continue,
+                _ => "models-card",
             };
             let edges = |key: &str| {
                 let [x, y, w, h] = bounds(&found, key);
@@ -995,6 +1005,7 @@ mod tests {
             };
             let (card, dock) = (edges(key), edges("dock-surface"));
             assert!(!overlap(card, edges("warnings")) && !overlap(card, edges("warning-panel")), "{open:?} at {card:?} in {size:?}");
+            assert!(!overlap(card, edges("side")), "{open:?} at {card:?} in {size:?}: the way to the others stays in sight");
             assert!(card[0] >= 0.0 && card[1] >= 0.0 && card[2] <= size[0] && !overlap(card, dock), "{open:?} at {card:?} in {size:?}");
         }
     }
@@ -1020,15 +1031,15 @@ mod tests {
                     let seen = format!("{what} at {size:?}, warned: {warned}");
                     if rt.state.is_open(Open::Models) {
                         let (card, part) = (edges("models-card"), edges("run"));
-                        assert!(card[1] >= TOP_H && !overlap(card, edges("dock-surface")) && part[3] <= card[3] && part[2] <= card[2], "{seen}: {part:?} in {card:?}");
+                        assert!(card[1] >= TOP_H && !overlap(card, edges("dock-surface")) && part[1] >= card[1] && part[2] <= card[2], "{seen}: {part:?} in {card:?}");
                         assert!(!warned || !overlap(card, edges("warning-panel")) && edges("warning-panel")[3] - edges("warning-panel")[1] > 100.0, "{seen}");
                     }
                     if rt.state.forecast.chosen_run().is_some() {
                         let header = edges("run-header");
                         assert!(header[0] >= 0.0 && header[2] <= size[0] && !overlap(header, edges("warnings")), "{seen}: {header:?}");
                         assert!(!warned || !overlap(header, edges("warning-panel")), "{seen}: {header:?}");
-                        let (back, model) = (edges("run-newest"), edges("model"));
-                        assert!(back[2] <= model[0] && back[2] - back[0] > 60.0 && model[2] <= edges("strip")[2], "{seen}: {back:?} beside {model:?}");
+                        let (model, time, back) = (edges("model"), edges("time"), edges("run-newest"));
+                        assert!(model[2] <= time[0] && time[2] <= back[0] && back[2] - back[0] > 60.0 && back[2] <= edges("strip")[2], "{seen}: {model:?}, {time:?}, {back:?}");
                     }
                 }
             }
@@ -1065,8 +1076,8 @@ mod tests {
         ];
         for (i, scene) in scenes.into_iter().enumerate() {
             let (_, found) = placed([920.0, 560.0], scene);
-            let ([x, _, w, h], [left, _, room, _], [model, ..]) = (bounds(&found, "whose"), bounds(&found, "headline"), bounds(&found, "model"));
-            assert!(x + w <= left + room && left + room < model && h < 20.0, "{i}: {w:.0} wide and {h:.0} tall, in {room:.0}");
+            let ([x, _, w, h], [left, _, room, _], [time, _, time_w, _]) = (bounds(&found, "whose"), bounds(&found, "model"), bounds(&found, "time"));
+            assert!(x + w <= left + room && left + room < time && time_w > 90.0 && h < 20.0, "{i}: {w:.0} wide and {h:.0} tall, in {room:.0}, and {time_w:.0} for the time");
         }
     }
 

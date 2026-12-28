@@ -1,16 +1,11 @@
-//! The buttons that play a timeline, which the past hour and forecasts share: a step back, play, a step forward, and how fast it
-//! goes and what it does at the end.
+//! The buttons that play a timeline, which the past hour and forecasts share: a step back, play and a step forward.
 
 use super::*;
-use crate::playback::{Ending, Speed};
 
 /// The room that [`buttons`] take.
-pub const W: f32 = 2.0 * STEP_W + PLAY_W + PACE_W + 4.0;
+pub const W: f32 = 2.0 * STEP_W + PLAY_W;
 const STEP_W: f32 = 26.0;
 const PLAY_W: f32 = 34.0;
-const PACE_W: f32 = 50.0;
-const CARD_W: f32 = 296.0;
-const CARD_H: f32 = 84.0;
 
 pub fn buttons(s: &State) -> El {
     row()
@@ -20,8 +15,6 @@ pub fn buttons(s: &State) -> El {
         .child(step_button(s, Command::StepBack))
         .child(play_button(s))
         .child(step_button(s, Command::StepForward))
-        .child(spacer())
-        .child(pace_button(s))
 }
 
 fn button(s: &State, key: &'static str, name: &'static str, width: f32, ready: bool) -> El {
@@ -66,40 +59,4 @@ fn step_button(s: &State, step: Command) -> El {
     };
     let icon = Shape::new().rounded_rect([bar, 1.6, 1.6, 8.8], 0.6, color).fill(arrow, color);
     button(s, key, name, STEP_W, ready).on_press(move |s: &mut State, tx: &mut Tx| s.run(step, tx)).child(canvas(icon).size(12.0, 12.0))
-}
-
-/// The speed and the ending in short. Press it to choose others.
-fn pace_button(s: &State) -> El {
-    let (t, pace, open) = (s.theme, s.playback.pace, s.is_open(Open::Pace));
-    let color = if open { t.ink() } else { t.soft() };
-    let ending = match pace.ending {
-        Ending::Stop => "M1 6H8M5.4 3.2L8.2 6L5.4 8.8M10.8 2V10",
-        Ending::StartOver => "M10.4 6A4.4 4.4 0 1 1 8.9 2.7M9.2 0.8V3.1H6.9",
-        Ending::Rock => "M1 6H11M3.6 3.4L1 6L3.6 8.6M8.4 3.4L11 6L8.4 8.6",
-    };
-    let icon = Shape::new().stroke_svg(ending, 1.3, LineCap::Round, color);
-    button(s, "pace", "Speed, and what happens at the end", PACE_W, true)
-        .gap(6.0)
-        .fill(t.tint(if open { 0.09 } else { 0.05 }))
-        .h(24.0)
-        .on_press(|s: &mut State| s.toggle(Open::Pace))
-        .child(text(pace.speed.short_name()).font(CLOCK).color(color))
-        .child(canvas(icon).size(12.0, 12.0))
-}
-
-/// The choice of speed and ending, over the button it opens from.
-pub fn card(s: &State) -> Option<El> {
-    // Rainfall has no timeline.
-    if !s.is_open(Open::Pace) || s.rainfall.shown.is_some() {
-        return None;
-    }
-    let (t, pace) = (s.theme, s.playback.pace);
-    let speeds = Speed::ALL.map(|speed| (speed, speed.short_name(), speed.name()));
-    let endings = Ending::ALL.map(|ending| (ending, ending.short_name(), ending.name()));
-    let rows = col()
-        .w(CARD_W)
-        .padding(6.0)
-        .child(settings::choice(t, "Speed", &speeds, pace.speed, State::set_speed))
-        .child(settings::choice(t, "At the end", &endings, pace.ending, State::set_ending));
-    Some(above(s, "pace-card", dock_left(s), CARD_H, rows))
 }

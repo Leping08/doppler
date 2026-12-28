@@ -188,7 +188,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("phone-more", |s| {
         clouded(s);
-        s.open = Some(Open::Map);
+        s.open = Some(Open::More);
     }),
     ("phone-go-to", |s| {
         super::super::places::scene(s);

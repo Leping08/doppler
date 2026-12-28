@@ -36,7 +36,7 @@ pub fn mark(t: Theme, kind: Option<Kind>) -> El {
 
 pub fn panel(s: &State) -> El {
     let (t, listed) = (s.theme, s.listed());
-    let mut list = col().key("list").w_full().shrink().min_h(0.0).padding(6.0).gap(1.0).scroll(ScrollSpec::default());
+    let mut list = col().key("list").w_full().gap(1.0);
     let say = |note: String, color: Color| text(note).font(BODY).color(color).wrap().w_full().padding(11.0);
     if let Some((note, doubtful)) = panel::trust_note(&listed, &jiff::Zoned::now()) {
         list = list.child(say(note, if doubtful { t.amber() } else { t.soft() }));
@@ -86,8 +86,8 @@ pub fn panel(s: &State) -> El {
         }
     }
     list = list.children(panel::left_out_note(&listed, !watched.is_empty()).map(|note| say(note, t.soft())));
-    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
+    let panel = side::panel(s, "warning-panel", "Warnings", None, list, |s| s.list_open = false).max_h(side_h(s));
+    el().key("warning-place").absolute(side::left(s) - BESIDE - PANEL_W, side::TOP).frame_motion(Anim::INSTANT).child(panel)
 }
 
 pub fn arrival_lines(s: &State, w: &Warning) -> Vec<String> {

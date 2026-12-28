@@ -58,26 +58,29 @@ To release, set the version in `Cargo.toml`, push to `main`, then push a matchin
 
 Everything can be done with the mouse:
 
-- *Radar*, *Satellite*, *Rainfall* and *Forecast* at the top left change what the map shows. In the radar's view, the radar's name
-  beside them finds another one.
-- *Satellite* shows clouds by themselves, with no radar. The bar at the bottom plays their past hour and chooses the kind of picture.
-  *Satellite clouds* in *Layers* is another thing: it puts clouds under the radar, and stays as you left it there.
-- To see the streets through the clouds, drag the slider from *Solid* towards *Clear*. It's in the satellite's bar, and in *Layers*
-  with the kinds of picture. It's one setting, for every kind of cloud in both places, and *Clear* still leaves some cloud.
-- *Layers* turns on what's drawn over the map, with a tick beside what's on and the number of them on the button. *Tools* measures,
-  and puts two maps side by side. *Go to* has your location, the whole country, your places and other radars. *Map* has the three
-  maps and the settings.
+- *Radar*, *Satellite*, *Rainfall* and *Forecast* at the top left change what the map shows. The radar's name beside them finds another one.
+- *7 days*, *Layers*, *Go to* and *More* at the right each open a panel beside them, one at a time. Its X, the same button again or
+  Esc puts it away, and so does a click on the map, except for *7 days* and your places, which stay while you use the map.
+- *Layers* turns on what's drawn over the map, and the number on its button is how many are on. A line names those that don't go with the
+  view you're in. *Go to* has your location, the whole country, your places and other radars. *More* has the tools that measure, two maps
+  side by side, the three maps, alerts and units.
+- The bar at the bottom goes with what the map shows. Beside play is the time, and how old it is. Click it for the speed and
+  what happens at the end. While you look at the past, *Now* beside it goes back.
+- The button at the bar's lower left says what's on show, such as *Reflectivity*. Click it for the others, each with a line on what it's
+  for. The radar's tilt, dealiasing and smoothing are in the same card, and while one isn't as usual the button says so, as in *1.8° tilt*. Rainfall has its three periods and smoothing in the bar itself.
+- *Satellite* shows clouds by themselves, with no radar, and the bar plays their past hour. *Satellite clouds* in *Layers* is another
+  thing: it puts clouds under the radar, and stays as you left it there.
+- To see the streets through the clouds, drag the slider from *Solid* towards *Clear*. It's with the kinds of picture, in the card of the satellite's
+  view and in *Layers*. It's one setting, for every kind of cloud in both places, and *Clear* still leaves some cloud.
 - *7 days* is the ordinary weather forecast for one place, from the National Weather Service: each day's high and low, its weather and
   the chance of rain or snow. Click a day for its hours, the day and the night in words, and the wind. It opens on where you are, and
-  the buttons above the days have your places and *Pick on the map*. *Go to* has *7 days* beside each place too, and in a small
-  window that's the way to it. The times are the place's own. It covers the United States and its territories, and isn't the *Forecast*
-  view, which draws weather models on the map.
+  the buttons above the days have your places and *Pick on the map*. The times are the place's own. It covers the United States and its
+  territories, and isn't the *Forecast* view, which draws weather models on the map.
 - The button at the top right counts the warnings and opens their list. Tornado, severe thunderstorm and flash flood warnings and
   the two kinds of watch each have a colour of their own there, and the grey dot counts all the others. In the list your places come first, then
   the urgent ones, then the others on land and at sea. Where there are more than three of a kind, click the line that counts them to see them.
-- The bar at the bottom goes with what the map shows. Over a forecast, the button at its lower left chooses what to show, and the one
-  at its upper right chooses the model and says which run it's from.
-- The card that button opens also changes the run. Click the run's name for a list of those before it, or the arrows beside it to
+- Over a forecast, the button at the bar's upper left names the model and its run. Click it to choose another model, or to change the run:
+  click the run's name for a list of those before it, or the arrows beside it to
   step to the run before or after. The time on show stays put. *Play the runs* goes through them from the oldest to the newest, to
   show how the forecast for that time changed. While an older one is on show the bar and the map say *Older run*, the timeline has
   only that run's hours, and *Back to newest* in the bar ends it. Older runs are for a single map, not two side by side.
@@ -86,8 +89,8 @@ On an Android phone everything is a tap:
 
 - *Radar*, *Satellite*, *Rainfall* and *Forecast* are along the bottom, with play and the times above them. The button beside the
   colours chooses what to show. Held sideways, the four are down the left side.
-- *7 days*, *Layers*, *Go to* and *More* are at the right. *7 days* is the week's weather where you are, at a place of yours or at a spot you
-  pick, as on a computer. Tap a day to open it. *More* has the tools, the three maps and the settings. What they open slides up from the
+- *7 days*, *Layers*, *Go to* and *More* are at the right. They have what they have on a
+  computer. Tap a day of the *7 days* to open it. What they open slides up from the
   bottom, and its X, a tap on the map or Android's Back puts it away, one thing at a time.
 - *Clouds*, from *Clear* to *Solid*, sets how much of the map the clouds hide. It's above the kinds of picture in *Satellite*, and under
   *Satellite clouds* in *Layers*. While your finger is on it, the rest of the sheet steps aside so the map shows.
@@ -128,11 +131,11 @@ On a computer keys do the same things, and on a Mac the menu bar lists them. On 
 | 7, 8, 9 | Total rainfall over the past 24, 48 or 72 hours. Point at the map for an amount. Same key or Esc for the radar or the satellite, whichever you came from |
 | F | Forecasts ahead of now, from weather models. Violet words and a violet dot in the bar mean it's a forecast, not radar. Same key or Esc for the radar or the satellite, whichever you came from |
 | K, Q | Next model, next field: simulated radar 1 km up or rain and snow, totals, temperature, dew point, wind, gusts, pressure, storm energy, storm rotation, and wildfire smoke near the ground or overhead. Under *Upper air*, the jet stream, spin, temperature and moisture higher up |
-| Click the model's name at the right of the bar, then GEFS, Euro ensemble or REFS | See many forecasts together: their average, how far they disagree, or the chance of something like an inch of rain. The three buttons under them choose which, and are dim where there's no such thing |
+| Click the model's name in the bar, then GEFS, Euro ensemble or REFS | See many forecasts together: their average, how far they disagree, or the chance of something like an inch of rain. Three buttons over the fields choose which |
 | Z | Write a forecast's values across the map. Off until you ask for it |
 | V | See two products side by side, or over a forecast, two models. Click a half to choose which one the bar and keys change |
 | Press play under the map, or Space | Play or pause the past hour, or a forecast |
-| Press the button beside it, such as 1× | Choose how fast that plays, from half speed to four times, and what happens at the end: stop, start over, or rock back and forth |
+| Click the time in the bar | Choose how fast that plays, from half speed to four times, and what happens at the end: stop, start over, or rock back and forth. *Now*, beside it while you look at the past, goes back |
 | Press the arrows beside play, or ←, → | Pause, and step back or forward one scan, or a forecast's next step: 15 minutes, an hour or more |
 | ↑, ↓ | Go to a higher or lower tilt |
 | D | Dealias velocity, or show it as measured |
@@ -143,29 +146,29 @@ On a computer keys do the same things, and on a Mac the menu bar lists them. On 
 | M | Measure: click two points, or drag from one to the other. Drag an end to move it, Esc to clear |
 | R | Measure rotation: click where inbound meets outbound. Click elsewhere to move it, Esc to end |
 | X | Cross-section: click two points to see a slice through the storm between them, by height. Striped areas weren't scanned |
-| Choose Sounding in *Tools*, over a forecast | See the air above a spot, from the ground up: click the map, and a panel draws its temperature, moisture and winds by height, and says what they mean for freezing and storms. Click elsewhere to move it, point at the diagram for values, and press its X to close it |
+| Choose *Sounding* in *More* | See the air above a spot, from the ground up: click the map, and a panel draws its temperature, moisture and winds by height, and says what they mean for freezing and storms. Click elsewhere to move it, point at the diagram for values, and press its X to close it |
 | C | Storm cells: the radar's own tracking, with recent paths and forecasts, and rings where its algorithms flag rotation, joined to their cell. Click one for more |
 | I | Satellite clouds under the radar: infrared, water vapor, storm tops, true color or visible |
 | E | Next kind of cloud picture, under the radar or by itself. With the clouds off, it brings back the last one |
 | O | Weather stations: temperature, dew point and wind. Hover over one for more |
 | A | Wildfires burning now in the US, and the ground they've burned. Click one for its size, containment and latest report. Smaller ones appear as you zoom in |
 | J | Hurricane tracks: the National Hurricane Center's forecast for each tropical storm, with where it has been, how strong it may be, the cone its centre may stay in, and coasts under a watch or warning. Click one for more, or choose it in the list to go there |
-| U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. The layers menu can add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
+| U | Sunrise and sunset: day, twilight and night on the map, and the line where the sun is rising or setting. *Layers* can then add a card with the sun's direction, height and times at a place, and a ring that shows the directions on the map |
 | H | Road and county names, which appear as you zoom in |
-| Y | Open the layers menu |
+| Y | Open *Layers* |
 | N, or zoom out | Show the whole country. Zoom in anywhere to return to live radar |
 | S | Smooth, or show raw bins |
 | W | Show the warnings list |
 | T | Switch between the white and dark maps |
 | 0, +, − | Recentre, zoom in, zoom out |
-| ⌘, | Settings: the map, which can also follow the system between dark and white, and the units for distance, rainfall, height, wind and temperature |
+| ⌘, | Open *More*, which has the settings: the map, which can also follow the system between dark and white, and the units for distance, rainfall, height, wind and temperature |
 
 The smaller dots are 45 airports' Terminal Doppler radars, which you'll see once you zoom in from the whole
 country. They show finer detail within 89 km, and the lowest tilt's reflectivity on to 417 km. They measure
 only reflectivity and velocity, so the other products are dimmed, and come back with a radar that has them.
 Doppler goes to one only when you choose it.
 
-On a Mac every command is in the menu bar too. Windows has none, so there *Map* also has the links and *Quit Doppler*.
+On a Mac every command is in the menu bar too. Windows has none, so there *More* also has the links and *Quit Doppler*.
 
 Doppler reopens with the radar, product, tilt, layers and part of
 the map you left, showing the radar or the satellite, whichever was on last.
@@ -204,7 +207,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Over spin, lines of equal
   height do the same at 6, 3 and 1 decametres. Smoothing rounds off the cells and never goes past the values around it.
-  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/forecast/choose.rs` has the cards that choose
+  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/menus.rs` has the cards that choose
   the field, the model and the run. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
 - Higher up there are four fields. The jet stream is the wind at 250 mb, about 6 miles up. Spin aloft shades relative
   vorticity at 500 mb, about 18,000 feet up, with lines of how high that level is: they dip south in a trough and bulge north in
@@ -364,7 +367,7 @@ the map you left, showing the radar or the satellite, whichever was on last.
   a flat, clear horizon at sea level, as almanacs give them, so hills and unusual air can shift the real thing by
   minutes. Dawn and dusk are the start and end of civil twilight. The card is about whichever of your places in view
   is nearest the middle, or else the middle of the view. On the ring around it the rim is the horizon and the middle
-  is straight up. Both are off until you turn them on in the layers menu. While a past scan is on show, the sun is
+  is straight up. Both are off until you turn them on in *Layers*. While a past scan is on show, the sun is
   where it was then. `ui/sun.rs` draws the card and the ring.
 - `alerts.rs` polls `api.weather.gov` every 20 seconds for tornado, severe thunderstorm and flash
   flood warnings, and tornado and severe thunderstorm watches. A second request, each minute, gets every other
@@ -424,8 +427,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `names.rs` holds county names and interstate shields.
 - `menus.rs` keeps track of which menu, card or panel is open: one at a time, and a click on the map closes most of them.
 - `ui.rs` puts the window together, with the map's names and what its parts share. `ui/` has the parts: `ui/top_bar.rs`,
-  `ui/menus.rs` for the menus that come down from it, `ui/layers.rs` for the longest of those, `ui/dock.rs` along the bottom,
-  `ui/satellite.rs` for the clouds' key, their view's own bar and the slider for how solid they are, the panels and the cards. `ui/card.rs` is the small card that the measuring tools, storm
+  `ui/side.rs` for the four buttons at the right with the panels and cards that open, `ui/menus.rs` for what's in those, on a computer and
+  a phone alike, `ui/rows.rs` for the lines, switches and buttons they're made of, `ui/icons.rs`, `ui/dock.rs` along the bottom,
+  `ui/satellite.rs` for the clouds' key and their view's own bar, and the other panels. `ui/card.rs` is the small card that the measuring tools, storm
   cells, stations, wildfires and hurricanes share, and `ui/scenes.rs` has the made-up states that pictures start from.
 - `ui/phone.rs` puts the screen together on a phone instead, over the same map, and nothing in it is only for Android. `ui/phone/tabs.rs`
   has the bar and the buttons that stay, `ui/phone/sheets.rs` what slides up, `ui/phone/panels.rs` the tools with panels of their own,

@@ -1,10 +1,16 @@
-//! The bar of controls along the bottom: the past hour and the tilt, the products, their scale, and what the radar sees
-//! under the pointer.
+//! The bar of controls along the bottom: the past hour, what's on show, its scale, and what the radar sees under the pointer.
+//! What else there is to choose comes in cards that rise from its buttons.
 
 use super::*;
 
+const GAP: f32 = 10.0;
+const TIME_W: f32 = 200.0;
+/// How wide the buttons are that every bar starts with, so that what's beside them lines up.
+const START_W: f32 = playing::W + GAP + TIME_W;
+/// The room beside them.
+pub const REST_W: f32 = DOCK_W - 2.0 * DOCK_PAD - START_W - GAP;
+
 pub fn view(s: &State) -> El {
-    let t = s.theme;
     if s.forecast.on {
         return docked(s, forecast::dock(s));
     }
@@ -14,9 +20,22 @@ pub fn view(s: &State) -> El {
     if s.is_satellite_view() {
         return docked(s, satellite::dock(s));
     }
-    let smooth = switch(t, "smooth", "Smooth", "Smooth radar bins", s.smooth, |s| s.smooth = !s.smooth);
-    let controls = row().w_full().h(34.0).items_center().children(dock_middle(s)).child(smooth);
-    docked(s, col().key("dock").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(timeline(s)).child(controls))
+    // A split map keeps each half's scale in its header.
+    if s.is_split() {
+        return docked(s, bar(s, "Radar", shown_time(s), row().w(START_W).child(compare::focus_button(s)).child(menus::shows(s)), compare::readout(s)));
+    }
+    let value = match s.national {
+        true => national_probe(s).and_then(|p| p.0),
+        false => probe(s, s.product).and_then(|p| p.value),
+    };
+    docked(s, bar(s, "Radar", shown_time(s), menus::shows(s), row().gap(26.0).items_center().child(legend(s, s.shown_product(), value)).child(readout(s))))
+}
+
+/// The past hour, and under it what's on show and what that means.
+pub fn bar(s: &State, name: &'static str, time: Option<El>, shows: El, meaning: El) -> El {
+    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(row().w(TIME_W).gap(4.0).items_center().children(time).children(to_now(s))).child(scrubber(s, REST_W));
+    let below = row().w_full().h(34.0).gap(GAP).items_center().child(row().w(START_W).child(shows)).child(meaning.w(REST_W));
+    col().key("dock").role("group").label(name).w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(hour).child(below)
 }
 
 fn docked(s: &State, bar: El) -> El {
@@ -27,18 +46,6 @@ fn docked(s: &State, bar: El) -> El {
         .w_full()
         .justify_center()
         .child(solid(glass(s.theme, bar).radius(14.0)).key("dock-surface").on_wheel(|_: &mut State, _, _| true))
-}
-
-/// The products, and what they show. A split map keeps each half's scale in its header.
-fn dock_middle(s: &State) -> Vec<El> {
-    if s.is_split() {
-        return vec![compare::focus_button(s), products(s), spacer(), compare::readout(s)];
-    }
-    let value = match s.national {
-        true => national_probe(s).and_then(|p| p.0),
-        false => probe(s, s.product).and_then(|p| p.value),
-    };
-    vec![products(s), spacer(), legend(s, s.shown_product(), value), spacer(), readout(s)]
 }
 
 /// A control that's on or off, and says which.
@@ -58,32 +65,6 @@ pub fn switch(t: Theme, key: &'static str, name: &'static str, label: &'static s
         .on_press(move |s: &mut State| flip(s))
         .child(text(name).font(CONTROL).color(t.ink()))
         .child(knob(t, on))
-}
-
-/// What plays the past hour, the hour itself, the time on show, and one radar's tilt.
-fn timeline(s: &State) -> El {
-    let t = s.theme;
-    // A narrow window has the scan's age here.
-    let time_w = if is_narrow(s) { 164.0 } else { 144.0 };
-    const TILT_W: f32 = 92.0;
-    const UNFOLD_W: f32 = 88.0;
-    const GAP: f32 = 10.0;
-    let folds = s.can(Command::Dealias) && Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
-    let extras = [(folds, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
-    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - time_w - 2.0 * GAP - extras;
-    let mut bar = row()
-        .key("timeline")
-        .w_full()
-        .h(28.0)
-        .gap(GAP)
-        .items_center()
-        .child(playing::buttons(s))
-        .child(scrubber(s, track))
-        .child(shown_time(s).w(time_w));
-    if folds {
-        bar = bar.child(switch(t, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
-    }
-    if s.national { bar } else { bar.child(tilt_stepper(s).w(TILT_W)) }
 }
 
 /// The past hour, with a mark for each frame. It fills in from the right as they load.
@@ -132,99 +113,32 @@ pub fn scrubber(s: &State, width: f32) -> El {
     track
 }
 
-/// When the frame on show began. Press it to return to the newest.
-fn shown_time(s: &State) -> El {
+/// When the frame on show began, and how long ago.
+fn shown_time(s: &State) -> Option<El> {
     let t = s.theme;
-    let Some(ms) = s.shown_ms() else { return el() };
+    let ms = s.shown_ms()?;
     let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
     let (color, note) = match (s.at_newest(), s.is_live()) {
-        (true, true) => (t.live(), s.age().filter(|_| is_narrow(s)).map_or_else(|| "Live".to_owned(), |age| format!("Live \u{b7} {}", ago(age)))),
+        (true, true) => (t.live(), s.age().map_or_else(|| "Live".to_owned(), |age| format!("Live \u{b7} {}", ago(age)))),
         (true, false) => (t.amber(), s.age().map_or_else(|| "Latest".to_owned(), ago)),
         (false, _) => (t.amber(), ago((jiff::Timestamp::now().as_second() - time.as_second()).max(0))),
     };
-    time_button(s, ms, note, color, "scan")
+    Some(time_button(s, ms, note, color))
 }
 
-/// The time on show and a word on it, which goes back to the newest of `what` is on show.
-pub fn time_button(s: &State, ms: i64, note: String, color: Color, what: &str) -> El {
+/// The way back from the past, in sight while that's on show.
+fn to_now(s: &State) -> Option<El> {
     let t = s.theme;
+    let button = rows::button(t, "to-now", "Back to now").h(28.0).px(8.0).radius(8.0).fill(t.tint(0.08)).on_press(State::show_newest);
+    (!s.at_newest()).then(|| button.help("Back to now").child(text("Now").font(CONTROL).color(t.ink())))
+}
+
+/// The time on show and a word on it, which opens how time goes by.
+pub fn time_button(s: &State, ms: i64, note: String, color: Color) -> El {
     let clock = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
-    row()
-        .key("time")
-        .role("button")
-        .label(format!("Showing {clock}, {note}. Return to the newest {what}"))
-        .h(28.0)
-        .px(8.0)
-        .gap(8.0)
-        .items_center()
-        .radius(8.0)
-        .hover(t.tint(if s.at_newest() { 0.0 } else { 0.05 }))
-        .focusable(true)
-        .on_press(State::show_newest)
-        .child(text(clock).font(CLOCK).color(t.ink()))
-        .child(text(note).font(SMALL).color(color))
-}
-
-fn tilt_stepper(s: &State) -> El {
-    let t = s.theme;
-    let index = s.tilt_index();
-    let (up, down) = (index.is_some_and(|i| i + 1 < s.radar.tilts.len()), index.is_some_and(|i| i > 0));
-    let arrow = |key: &'static str, label: &'static str, on: bool, points: Vec<[f32; 2]>, by: i32| {
-        let color = if on { t.ink() } else { t.soft().alpha(0.35) };
-        row()
-            .key(key)
-            .role("button")
-            .label(label)
-            .disabled(!on)
-            .size(24.0, 20.0)
-            .items_center()
-            .justify_center()
-            .radius(6.5)
-            .hover(t.tint(if on { 0.07 } else { 0.0 }))
-            .focusable(true)
-            .on_press(move |s: &mut State| s.step_tilt(by))
-            .child(canvas(Shape::new().stroke(points, 1.6, color)).size(10.0, 10.0))
-    };
-    row()
-        .key("tilt")
-        .role("group")
-        .label(format!("Tilt {:.1} degrees", s.radar.tilt))
-        .h(24.0)
-        .px(2.0)
-        .items_center()
-        .radius(7.0)
-        .fill(t.tint(0.05))
-        .child(arrow("tilt-down", "Lower tilt", down, vec![[1.5, 3.5], [5.0, 7.0], [8.5, 3.5]], -1))
-        .child(row().grow(1.0).justify_center().child(text(format!("{:.1}\u{b0}", s.radar.tilt)).font(CLOCK).color(t.ink())))
-        .child(arrow("tilt-up", "Higher tilt", up, vec![[1.5, 6.5], [5.0, 3.0], [8.5, 6.5]], 1))
-}
-
-fn products(s: &State) -> El {
-    let t = s.theme;
-    let mut group = segments(t, "products", if s.is_split() { format!("Product in the {} half", s.focus().word()) } else { "Product".to_owned() });
-    for product in Product::ALL {
-        let on = s.is_on(Command::Show(product)) == Some(true);
-        let measured = s.can(Command::Show(product));
-        group = group.child(
-            row()
-                .key(product.name())
-                .role("radio")
-                .label(product.name())
-                .help(if measured { product.name().to_owned() } else { format!("{} isn\u{2019}t measured by airport radars", product.name()) })
-                .checked(on)
-                .disabled(!measured)
-                .h(23.0)
-                .px(8.0)
-                .items_center()
-                .radius(6.0)
-                .fill(if on { t.chosen() } else { t.tint(0.0) })
-                .hover(t.tint(if on || !measured { 0.0 } else { 0.04 }))
-                .focusable(true)
-                .on_press(move |s: &mut State| s.choose(product))
-                .child(text(product.short_name()).font(CONTROL).color(if on { t.ink() } else if measured { t.soft() } else { t.soft().alpha(0.35) })),
-        );
-    }
-    group
+    let spoken = format!("Showing {clock}, {note}. How fast time goes by");
+    let words = row().gap(8.0).items_center().child(text(clock).font(CLOCK).color(s.theme.ink())).child(text(note).font(SMALL).color(color));
+    menus::opener(s, "time", spoken, Open::Pace, words)
 }
 
 /// A product's scale, with a mark at the value under the pointer.
@@ -312,7 +226,9 @@ fn readout(s: &State) -> El {
     };
     col()
         .key("readout")
-        .w(128.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .gap(1.0)
         .child(text(value).font(VALUE).color(t.ink()))
         .child(text(detail).font(SMALL).color(if unsure { t.amber() } else { t.soft() }).w_full().truncate())
@@ -331,8 +247,8 @@ pub fn whereabouts(s: &State, p: &Probe) -> String {
 /// What to know about a product on show while the pointer is elsewhere.
 pub fn about(s: &State, product: Product) -> String {
     match product {
-        Product::Reflectivity => "Echo strength".to_owned(),
-        Product::Velocity => if s.unfold || s.site.is_airport() { "Toward / away" } else { "As measured" }.to_owned(),
+        Product::Reflectivity => "How heavy rain or snow is".to_owned(),
+        Product::Velocity => if s.unfold || s.site.is_airport() { "Wind toward / away" } else { "As measured" }.to_owned(),
         Product::StormRelative => {
             let (name, [east, north]) = match s.storm_motion() {
                 Some(Motion::Cell(v)) => (format!("Cell {}", s.cells.selected.as_deref().unwrap_or_default()), v),

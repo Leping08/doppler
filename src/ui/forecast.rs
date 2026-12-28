@@ -4,13 +4,11 @@
 //! With two models side by side, each half has a header that says whose it is, from which run, and in how much detail. The
 //! bar has what they share.
 
-mod choose;
 pub mod marks;
 mod runs;
 mod together;
 
-pub use choose::{card as choices, height as choices_h};
-pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_older_of, scene_playing, scene_total};
+pub use runs::{ONE_LINE_H, header as run_header, header_h as run_header_h, is_listing as is_listing_runs, is_shaded, part as runs_part, scene_list, scene_live_run, scene_missing, scene_older, scene_older_of, scene_playing, scene_total};
 
 use jiff::{Timestamp, ToSpan, Zoned};
 
@@ -35,11 +33,10 @@ pub fn dock(s: &State) -> El {
         .h(34.0)
         .gap(12.0)
         .items_center()
-        .child(choose::field_button(s))
+        .child(menus::shows(s))
         .child(legend(s))
         .child(notes(s, &now))
-        .child(readout(s))
-        .child(dock::switch(s.theme, "smooth", "Smooth", "Smooth the forecast", s.smooth, |s| s.smooth = !s.smooth));
+        .child(readout(s));
     col().key("dock").role("group").label("Forecast").w(DOCK_W).h(H).px(DOCK_PAD).pt(6.0).gap(4.0).child(strip(s, &now)).child(timeline(s, &now)).child(bottom)
 }
 
@@ -198,8 +195,8 @@ pub fn cells_of(model: &dyn Model) -> String {
     if coarsest > model.cell_km() { format!("{} to {}", model.cell_km(), km(coarsest)) } else { km(coarsest) }
 }
 
-/// What a model is, for its button.
-fn about_model(model: &dyn Model) -> String {
+/// What a model is, in full.
+pub fn about_model(model: &dyn Model) -> String {
     let (far, cells) = (reach_of(model), cells_of(model));
     let quarters = if model.quarters() > 0 { format!(", every 15 minutes for the first {} hours", model.quarters()) } else { String::new() };
     let many = together::about(model).map(|many| format!("{many}. ")).unwrap_or_default();
@@ -208,7 +205,7 @@ fn about_model(model: &dyn Model) -> String {
 
 // ---- the strip
 
-/// Whose forecast it is in violet, which the radar's bar never has, then the time, and the model at the end.
+/// Whose forecast it is in violet, which the radar's bar never has, and from which run. Then the time. Each opens its own choices.
 fn strip(s: &State, now: &Zoned) -> El {
     let t = s.theme;
     let (words, bad) = time_or_trouble(s, now);
@@ -216,29 +213,32 @@ fn strip(s: &State, now: &Zoned) -> El {
     let words = if let Some(why) = instead(s).filter(|_| s.forecast.is_split()) { format!("{words} \u{b7} {why}") } else { words };
     let color = |bad: bool| if bad { t.amber() } else { t.ink() };
     let run = runs::in_strip(s, now.timestamp().as_millisecond()).map(|(words, bad)| text(words).key("strip-run").role("status").font(HEAD).color(color(bad)));
-    let whose = whose(s);
-    let head = row()
-        .key("headline")
-        .role("status")
-        .label(format!("{whose} \u{b7} {words}"))
-        .shrink()
-        .min_w(0.0)
-        .gap(8.0)
-        .child(text(whose).key("whose").font(HEAD).color(t.forecast_ink()))
-        .child(text(words).font(HEAD).color(color(bad)).truncate());
-    row()
-        .key("strip")
-        .w_full()
-        .h(30.0)
-        // In line with the words on the button at the bar's lower left.
-        .pl(10.0)
-        .gap(10.0)
-        .items_center()
-        .child(head)
-        .children(run)
-        .children(runs::back_button(s))
-        .child(spacer())
-        .child(choose::model_button(s, now))
+    let time = menus::opener(s, "time", format!("{words}. How fast the forecast plays"), Open::Pace, text(words).font(HEAD).color(color(bad)).truncate()).shrink().min_w(0.0);
+    row().key("strip").w_full().h(30.0).gap(8.0).items_center().child(model_button(s, now)).child(time).children(run).children(runs::back_button(s))
+}
+
+/// The model and the run on show, which side by side each half has for itself.
+fn model_button(s: &State, now: &Zoned) -> El {
+    let (t, side, whose) = (s.theme, s.forecast.focus(), whose(s));
+    let run = if s.forecast.is_split() { None } else { source(s, side, now) };
+    let help = if run.as_ref().is_some_and(|(_, late)| *late) { OLD_RUN.to_owned() } else { about_run(s, side, now) };
+    let spoken = format!("{whose}{}. Choose the model and the run", run.as_ref().map_or_else(String::new, |(run, _)| format!(", {run}")));
+    let is_older = s.forecast.older_run(now.timestamp().as_millisecond()).is_some();
+    let run = run.map(|(run, late)| text(run).key("run-of").font(SMALL).color(if late || is_older { t.amber() } else { t.soft() }));
+    let words = row().gap(8.0).items_center().child(text(whose).key("whose").font(HEAD).color(t.forecast_ink())).children(run);
+    menus::opener(s, "model", spoken, Open::Models, words).help(help)
+}
+
+/// Where a model covers and how far ahead it goes, for the list of them. In a split map, one that has nothing in common with the
+/// other half's can't be chosen.
+pub fn model_in_short(s: &State, i: usize) -> String {
+    let model = MODELS[i];
+    if !s.forecast.can_choose(i) {
+        return format!("Nothing in common with {}", model_in(s, s.forecast.focus().across()).name());
+    }
+    let short = format!("{}, {}", model.covers(), reach_of(model));
+    // A finger can't point at it to ask for the rest.
+    if phone::is_on() { format!("{}. {short} ahead, {}", model.full_name(), cells_of(model)) } else { short }
 }
 
 // ---- the timeline
@@ -535,7 +535,7 @@ fn readout(s: &State) -> El {
             let whose = if model_in(s, side).members().is_some() && field.view() == View::Average { together::title(s, side) } else { model_in(s, side).name().to_owned() };
             format!("{whose} {value}")
         };
-        if readings.iter().all(Option::is_none) { (field.name().to_owned(), field.about().to_owned()) } else { (Side::BOTH.map(value).join(" \u{b7} "), place()) }
+        if readings.iter().all(Option::is_none) { (field.short_name().to_owned(), field.about().to_owned()) } else { (Side::BOTH.map(value).join(" \u{b7} "), place()) }
     } else {
         match pointed(s, Side::Left) {
             Some(Some(reading)) => {
@@ -554,7 +554,7 @@ fn readout(s: &State) -> El {
             }
             Some(None) if is_underground(s, Side::Left) => ("Underground here".to_owned(), "The land is higher".to_owned()),
             Some(None) => ("No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
-            None => (field.name().to_owned(), field.about().to_owned()),
+            None => (field.short_name().to_owned(), field.about().to_owned()),
         }
     };
     col()
