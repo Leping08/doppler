@@ -30,7 +30,7 @@ fn list_shaders() {
     let files = std::fs::read_dir(folder).expect("the shaders are there").flatten().map(|file| file.path());
     let mut files: Vec<_> = files.filter(|path| path.extension().is_some_and(|kind| kind == "dxbc")).collect();
     files.sort();
-    let lines: String = files.iter().map(|path| format!("    ({:?}, include_bytes!({path:?})),\n", path.file_name().expect("it's a file"))).collect();
+    let lines: String = files.iter().map(|path| format!("    ({:?}, &Aligned(*include_bytes!({path:?})).0),\n", path.file_name().expect("it's a file"))).collect();
     let list = format!("static COMPILED: &[(&str, &[u8])] = &[\n{lines}];\n");
     std::fs::write(format!("{}/shaders.rs", var("OUT_DIR").expect("Cargo sets it")), list).expect("Cargo's folder can be written to");
 }

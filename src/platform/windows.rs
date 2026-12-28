@@ -192,6 +192,10 @@ pub fn note(line: &str) {
     trouble::write(line);
 }
 
+/// Starts a compiled shader at a multiple of 16, as those from Windows' own compiler do. Bytes in an exe can start anywhere.
+#[repr(align(16))]
+struct Aligned<T>(T);
+
 // `COMPILED`: every file in `assets/windows/shaders` that was compiled, by name. `build.rs` lists them.
 include!(concat!(env!("OUT_DIR"), "/shaders.rs"));
 
