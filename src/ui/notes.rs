@@ -42,8 +42,10 @@ pub fn notes_h(s: &State) -> f32 {
     notes(s).iter().map(|note| note.1).sum()
 }
 
-pub fn layer_notes(s: &State) -> El {
+/// The notes in their corner, or beside a card that's open there. `None` if that leaves no room for them.
+pub fn layer_notes(s: &State) -> Option<El> {
+    let left = side::corner(s, NOTES_W)?;
     let (notes, heights): (Vec<El>, Vec<f32>) = notes(s).into_iter().unzip();
     let top = above_dock(s, heights.iter().sum::<f32>() - 6.0);
-    col().key("layer-notes").absolute(MARGIN, top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes)
+    Some(col().key("layer-notes").absolute(left, top).frame_motion(Anim::INSTANT).gap(6.0).items_start().children(notes))
 }

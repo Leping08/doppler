@@ -2,16 +2,16 @@
 //! the choices, the places, the warnings. Only one is open at a time, part of the map always stays in sight above it, and Back
 //! puts it away.
 
-mod choices;
+mod hour;
 mod saved;
-mod switches;
 
-use super::parts::{CLOSE, icon, touch};
+use super::super::icons::{CLOSE, icon};
+use super::super::rows::{group, line};
+use super::parts::touch;
 use super::*;
 use crate::picker::Picker;
 
 pub const SIDE_W: f32 = 372.0;
-const ROW: f32 = 54.0;
 
 /// The most of the screen that a sheet takes.
 pub fn tallest(s: &State) -> f32 {
@@ -42,16 +42,15 @@ pub fn open(s: &State, cx: &mut Cx<State>) -> Option<El> {
         return Some(find(s, picker, cx));
     }
     let content = match s.open {
-        Some(Open::Layers) => sheet(s, "Layers", None, switches::layers(s)),
-        Some(Open::GoTo) => sheet(s, "Go to", None, saved::go_to(s)),
-        // The Mac has a menu for each of these.
-        Some(Open::Map | Open::Tools) => sheet(s, "More", None, switches::tools_and_settings(s)),
+        Some(Open::Layers) => sheet(s, "Layers", None, menus::layers(s)),
+        Some(Open::GoTo) => sheet(s, "Go to", None, menus::go_to(s)),
+        Some(Open::More) => sheet(s, "More", None, menus::more(s)),
         Some(Open::Places) => sheet(s, "Your places", None, saved::places(s)),
-        Some(Open::Pace) => sheet(s, "Time", None, choices::pace(s)),
+        Some(Open::Pace) => sheet(s, "Time", None, menus::pace(s)),
         Some(Open::Week) => headed(s, week::title(s), Some("Next 7 days"), None, week::body(s, panels::inner(s) + 4.0), close),
-        Some(Open::Hour) => sheet(s, "The past hour of clouds", None, choices::hour(s)),
-        Some(Open::Fields) => sheet(s, "What to show", None, choices::what_to_show(s)),
-        Some(Open::Models) => sheet(s, "Forecast model", None, choices::models(s)),
+        Some(Open::Hour) => sheet(s, "The past hour of clouds", None, hour::hour(s)),
+        Some(Open::Fields) => sheet(s, "What to show", None, menus::choices(s)),
+        Some(Open::Models) => sheet(s, "Forecast model", None, menus::models(s)),
         None if s.list_open => match s.selected_warning() {
             Some(w) => sheet(s, "Warning", Some(warned::back(s.theme)), warned::opened(s, w)),
             None => sheet(s, warned::how_many(s), None, warned::list(s)),
@@ -84,7 +83,7 @@ fn headed(s: &State, name: impl Into<String>, more: Option<&'static str>, before
     let more = more.map(|more| text(more).font(bar_font(13.0, 480.0)).color(t.soft()));
     let names =
         col().grow(1.0).shrink().min_w(0.0).child(text(name).role("heading").font(bar_font(19.0, 680.0)).color(t.ink()).w_full().truncate()).children(more);
-    let head = gives_way(s, row()).w_full().pl(indent).pr(10.0).pt(8.0).pb(4.0).gap(2.0).items_center().children(before).child(names).child(shut);
+    let head = menus::gives_way(s, row()).w_full().pl(indent).pr(10.0).pt(8.0).pb(4.0).gap(2.0).items_center().children(before).child(names).child(shut);
     // Nothing to read goes under the gesture bar, which the keyboard has under it.
     let foot = if glass_now().keys > 0.0 { 0.0 } else { pads[2] };
     let list = col().key("sheet-list").w_full().shrink().min_h(0.0).px(12.0).pb(12.0).scroll(ScrollSpec::default()).child(content);
@@ -107,67 +106,6 @@ pub fn put(s: &State, content: El) -> El {
     const PAST: f32 = 22.0;
     let place = col().key("sheet-place").absolute(0.0, h - glass_now().keys - tallest(s)).w(w).h(tallest(s) + PAST).justify_end().frame_motion(Anim::INSTANT);
     place.child(surface(content.pb(PAST)).w(w).max_h(tallest(s) + PAST))
-}
-
-/// Out of sight while the clouds' slider is held, so that the map behind shows what it does.
-fn gives_way(s: &State, el: El) -> El {
-    el.opacity(if s.clouds_held { 0.0 } else { 1.0 })
-}
-
-/// Over a group of rows.
-pub fn title(t: Theme, name: &'static str) -> El {
-    text(name).key(name).role("heading").font(font(13.5, 620.0)).color(t.soft()).px(6.0).pt(10.0).pb(3.0)
-}
-
-/// Rows that go together, on one surface.
-pub fn group(t: Theme) -> El {
-    col().w_full().radius(14.0).fill(t.tint(0.045)).clip_rounded(14.0)
-}
-
-/// A row, with small print under its name and something at its end.
-fn line(t: Theme, key: impl Into<String>, name: impl Into<String>, more: Option<String>, can: bool) -> El {
-    let name = name.into();
-    let ink = if can { t.ink() } else { t.soft().alpha(0.6) };
-    let mut words = col().grow(1.0).shrink().min_w(0.0).py(6.0).child(text(name.clone()).font(font(16.0, 540.0)).color(ink).wrap().w_full());
-    if let Some(more) = more {
-        words = words.child(text(more).font(font(13.5, 450.0)).color(t.soft()).wrap().w_full());
-    }
-    touch(key, name).disabled(!can).w_full().min_h(ROW).justify_start().px(14.0).gap(12.0).press(t.tint(if can { 0.09 } else { 0.0 })).child(words)
-}
-
-/// A switch, as part of a row that says what it's for.
-fn flip(t: Theme, on: bool, can: bool) -> El {
-    let knob = el().absolute(if on { 21.0 } else { 3.0 }, 3.0).size(20.0, 20.0).radius(10.0).fill(Color::srgb(0xffffff));
-    el().size(44.0, 26.0).radius(13.0).fill(if on { t.accent() } else { t.tint(0.2) }).opacity(if can { 1.0 } else { 0.4 }).child(knob)
-}
-
-fn switch(s: &State, command: Command, more: Option<String>) -> El {
-    let (t, on, can) = (s.theme, s.is_on(command) == Some(true), s.can(command));
-    line(t, command.name(), command.name(), more, can)
-        .role("switch")
-        .checked(on)
-        .child(flip(t, on, can))
-        .on_press(move |s: &mut State, tx: &mut Tx| s.run(command, tx))
-}
-
-/// One to choose, with what it means under it, since a finger can't point at it to ask.
-pub fn choice(t: Theme, name: impl Into<String>, more: Option<String>, on: bool, can: bool) -> El {
-    let name = name.into();
-    let mark = on.then(|| canvas(Shape::new().stroke(vec![[4.0, 12.5], [9.5, 18.0], [20.0, 6.0]], 2.4, t.accent())).size(24.0, 24.0));
-    line(t, name.clone(), name, more, can).role("radio").checked(on).fill(t.tint(if on { 0.08 } else { 0.0 })).children(mark)
-}
-
-/// A few to choose one from, as [`chip`](super::parts::chip)s.
-fn chips(t: Theme, label: &'static str) -> El {
-    row().key(label).role("radiogroup").label(label).w_full().padding(3.0).gap(2.0).radius(13.0).fill(t.tint(0.05)).flex_wrap()
-}
-
-/// Puts the sheet away and does what was chosen in it.
-fn close_and_run(command: Command) -> impl Fn(&mut State, &mut Tx) + 'static {
-    move |s, tx| {
-        close(s);
-        s.run(command, tx);
-    }
 }
 
 /// The search for a radar, at the top, since the keyboard has the bottom.

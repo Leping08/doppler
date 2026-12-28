@@ -149,7 +149,7 @@ impl Command {
             Command::HigherTilt => "Higher tilt",
             Command::LowerTilt => "Lower tilt",
             Command::Dealias => "Dealias velocities",
-            Command::Smooth => "Smooth radar bins",
+            Command::Smooth => "Smooth the picture",
             Command::Compare => "Two maps side by side",
             Command::Layer(layer) => layer.name(),
             // The clouds under the radar are a layer.
@@ -266,9 +266,22 @@ impl State {
             Command::Rotation => self.toggle_rotation(),
             Command::Section => {
                 self.show_radar_for_tool();
+                // The national picture has no heights, and one drawn before it comes back with the radar.
+                if self.national {
+                    self.leave_national();
+                    if self.section.is_some() {
+                        return;
+                    }
+                }
                 self.toggle_section();
             }
-            Command::Sounding => self.toggle_sounding(),
+            Command::Sounding => {
+                // Only a forecast has the air at every height.
+                if !self.forecast.on {
+                    self.show_forecast();
+                }
+                self.toggle_sounding();
+            }
             Command::FindRadar => self.open_picker(tx),
             Command::NextRadar | Command::PreviousRadar => {
                 self.turn_radar_on();
@@ -284,7 +297,9 @@ impl State {
             Command::Layers => self.toggle(Open::Layers),
             Command::NextMap => self.next_map(),
             Command::Theme => self.toggle_theme(),
-            Command::Settings => self.open_settings(tx),
+            // They're with the tools, and stay if they're open already.
+            Command::Settings if self.is_open(Open::More) => {}
+            Command::Settings => self.toggle(Open::More),
         }
     }
 
@@ -296,9 +311,9 @@ impl State {
         }
         match command {
             Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells) => {
-                self.say("That needs the radar. Choose Radar at the top left")
+                self.say("That needs the radar. Choose Radar first")
             }
-            Command::Layer(Layer::Satellite) => self.say("This view is the clouds. Choose Radar at the top left to leave it"),
+            Command::Layer(Layer::Satellite) => self.say("This view is the clouds. Choose Radar to leave it"),
             _ => self.run(command, tx),
         }
     }
@@ -354,10 +369,6 @@ impl State {
             Command::Play | Command::StepBack | Command::StepForward => self.times().len() > if self.layers.radar { 1 } else { 0 },
             Command::NextRadar | Command::PreviousRadar => !self.national,
             Command::Layer(layer) => self.can_toggle_layer(layer),
-            // The national picture has no heights.
-            Command::Section => !self.national,
-            // Only a forecast has the air at every height.
-            Command::Sounding => self.forecast.on,
             // From the national picture this goes to a radar that has it.
             Command::Show(product) => self.national || self.site.measures(product.moment()),
             // An airport's velocities come unfolded.

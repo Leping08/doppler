@@ -1,6 +1,7 @@
 //! The timeline on a phone: play, the past hour or the days ahead to drag along, and the time on show. Rainfall has its periods there.
 
-use super::parts::{chip, touch};
+use super::super::rows::chip;
+use super::parts::touch;
 use super::*;
 use crate::recovery::now_ms;
 use crate::satellite::Status;

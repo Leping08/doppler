@@ -4,11 +4,6 @@
 use super::*;
 use crate::forecast::ensemble::{Chance, View};
 
-const CELL_H: f32 = 32.0;
-const VIEWS_H: f32 = 34.0;
-/// What the group takes in the card, with its heading.
-pub const GROUP_H: f32 = super::choose::HEAD_H + CELL_H + 2.0 * super::choose::CELL_GAP + VIEWS_H;
-
 /// How many forecasts a half's picture is from. That's in its file, since some stop sooner than others. `None` for a single forecast.
 fn members(s: &State, side: Side) -> Option<u8> {
     model_in(s, side).members()?;
@@ -113,45 +108,4 @@ pub fn about(model: &dyn Model) -> Option<String> {
 
 fn views_of(model: &dyn Model) -> Vec<View> {
     View::ALL.into_iter().filter(|view| model.fields().iter().any(|field| field.view() == *view)).collect()
-}
-
-// ---- in the card that chooses the model
-
-/// Those that put many forecasts together, and under them the ways to look at what they have.
-pub fn group(s: &State) -> El {
-    let cells = MODELS.iter().enumerate().filter(|(_, model)| model.members().is_some()).map(|(i, model)| cell(s, i, *model)).collect::<Vec<_>>();
-    let row = row().w_full().pb(super::choose::CELL_GAP).gap(super::choose::CELL_GAP).children(cells);
-    col().w_full().child(super::choose::head(s.theme, "Many forecasts together")).child(row).child(views(s))
-}
-
-fn cell(s: &State, i: usize, model: &'static dyn Model) -> El {
-    let label = format!("{}, average of up to {} forecasts, {}, {} ahead", model.name(), model.members().unwrap_or_default(), cells_of(model), reach_of(model));
-    // It stays open, since the views under it have only now come to life.
-    super::choose::pick(s, i, model, label, false).h(CELL_H).justify_center().items_center()
-}
-
-/// Average, disagreement or chance. Those there's nothing for are dim, and say why.
-fn views(s: &State) -> El {
-    let (t, now, there) = (s.theme, s.forecast.field().view(), s.forecast.views());
-    let many = s.forecast.model().members().is_some();
-    let choices = View::ALL.into_iter().fold(segments(t, "views", "How to look at many forecasts"), |group, view| {
-        let can = many && there.contains(&view);
-        let help = if can { view.about().to_owned() } else { why_not(s, view) };
-        let choice = segment(t, view.name(), view.name(), can && view == now).grow(1.0).h(24.0).justify_center().help(help);
-        group.child(if can { choice.on_press(move |s: &mut State| s.choose_view(view)) } else { choice.disabled(true).opacity(0.4) })
-    });
-    // As wide as the three above it.
-    choices.w(366.0)
-}
-
-fn why_not(s: &State, view: View) -> String {
-    let single = s.forecast.models().map(|id| MODELS[id]).find(|model| model.members().is_none());
-    match single {
-        Some(model) if s.forecast.is_split() => format!("{} is one forecast, so only an average can go beside it", model.name()),
-        Some(model) => format!("{} is one forecast. Choose one of these three first", model.name()),
-        None => {
-            let lacks = s.forecast.models().map(|id| MODELS[id]).find(|model| !views_of(*model).contains(&view));
-            format!("{} doesn\u{2019}t come with this", lacks.map_or("This", |model| model.name()))
-        }
-    }
 }

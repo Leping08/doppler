@@ -1,13 +1,13 @@
-//! What's open of the menus, cards and panels that come out of a button. Only one is at a time, so that none lies over another.
+//! What's open of the panels, cards and sheets that come out of a button. Only one is at a time, so that none lies over another.
 
 use crate::State;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Open {
     Layers,
-    Tools,
     GoTo,
-    Map,
+    /// The tools and the settings.
+    More,
     /// The saved places' panel, which *Go to* leads on to.
     Places,
     /// The next seven days somewhere.
@@ -16,7 +16,7 @@ pub enum Open {
     Pace,
     /// How much the clouds' past hour takes of someone's mobile data, before it plays.
     Hour,
-    /// What a forecast shows.
+    /// What a view shows.
     Fields,
     /// Which model a forecast comes from.
     Models,
@@ -59,15 +59,15 @@ mod tests {
     fn one_menu_takes_the_place_of_another() {
         let mut s = State::new();
         s.toggle(Open::Layers);
-        s.toggle(Open::Tools);
-        assert!(s.is_open(Open::Tools) && !s.is_open(Open::Layers));
-        s.toggle(Open::Tools);
+        s.toggle(Open::More);
+        assert!(s.is_open(Open::More) && !s.is_open(Open::Layers));
+        s.toggle(Open::More);
         assert_eq!(s.open, None);
     }
 
     #[test]
     fn a_click_on_the_map_closes_a_menu_and_does_nothing_else() {
-        for menu in [Open::Layers, Open::Tools, Open::GoTo, Open::Map, Open::Pace, Open::Fields, Open::Models] {
+        for menu in [Open::Layers, Open::GoTo, Open::More, Open::Pace, Open::Fields, Open::Models] {
             let mut s = State::new();
             s.on_resize([0.0, 0.0, 1280.0, 820.0]);
             (s.open, s.selected) = (Some(menu), Some("a warning".into()));

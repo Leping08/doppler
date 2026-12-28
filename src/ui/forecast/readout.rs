@@ -24,7 +24,7 @@ fn one_reading(s: &State) -> (f32, String, String) {
         Some(Some(reading)) => reading,
         Some(None) if is_underground(s, Side::Left) => return (WIDTH, "Underground here".to_owned(), "The land is higher".to_owned()),
         Some(None) => return (WIDTH, "No forecast here".to_owned(), format!("Outside {}\u{2019}s area", s.forecast.model().name())),
-        None => return (WIDTH, field.name().to_owned(), field.about().to_owned()),
+        None => return (WIDTH, field.short_name().to_owned(), field.about().to_owned()),
     };
     let value = value_words(field, &reading, s.units);
     match together::short(s, Side::Left) {
@@ -45,7 +45,7 @@ fn both_readings(s: &State) -> (f32, String, String) {
     let width = if field.has_kinds() { 240.0 } else { 262.0 };
     let readings = Side::BOTH.map(|side| pointed(s, side));
     if readings.iter().all(Option::is_none) {
-        return (width, field.name().to_owned(), field.about().to_owned());
+        return (width, field.short_name().to_owned(), field.about().to_owned());
     }
     let value = |side: Side| {
         let value = match &readings[side as usize] {

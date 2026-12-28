@@ -1,6 +1,5 @@
-//! The sheets of places: where to go, and the saved places with what to know about their alerts.
+//! The sheet of saved places, with what to know about their alerts.
 
-use super::super::parts::{HERE, ONWARD};
 use super::*;
 use crate::places::{Editing, Status, tidy};
 
@@ -10,63 +9,9 @@ pub const ONLY_WHILE_OPEN: &str =
 pub const KEEP_THE_PHONES_OWN: &str =
     "Keep your phone\u{2019}s own emergency alerts turned on. They\u{2019}re in your phone\u{2019}s Settings, usually under Safety and emergency.";
 
-/// Where the user is, the whole country, their places and the radars.
-pub fn go_to(s: &State) -> El {
-    let t = s.theme;
-    let go = |command: Command, name: &'static str| line(t, command.name(), name, None, s.can(command)).on_press(close_and_run(command));
-    let country = match (s.national, s.forecast.on || !s.layers.radar) {
-        (true, true) => "Zoom back in",
-        (true, false) => "Back to one radar",
-        (false, _) => "The whole country",
-    };
-    let here = go(Command::Locate, if s.location.asking { "Finding your location" } else { "My location" }).child(icon(HERE, t.accent()));
-    let here = row().w_full().items_center().child(beside(here)).child(week_button(t, |s, _| s.show_week_here()));
-    let spot = line(t, "week-spot", "Next 7 days at another spot\u{2026}", None, true).child(icon(ONWARD, t.soft())).on_press(|s: &mut State| s.pick_week());
-    let edit = if s.places.is_empty() { "Save a place\u{2026}" } else { "Edit places and alerts\u{2026}" };
-    let edit = line(t, "edit-places", edit, None, true).child(icon(ONWARD, t.soft())).on_press(|s: &mut State| s.open = Some(Open::Places));
-    let find = line(t, "find-radar", "Find a radar\u{2026}", Some("By city or its letters".into()), true);
-    let find = find.on_press(|s: &mut State, tx: &mut Tx| s.open_picker(tx));
-    let saved = s.places.iter().enumerate().map(|(i, place)| go_to_place(s, i, place));
-    col()
-        .w_full()
-        .gap(6.0)
-        .child(group(t).child(here).child(go(Command::National, country)))
-        .child(title(t, "Your places"))
-        .child(group(t).children(saved).child(spot).child(edit))
-        .child(title(t, "Radars"))
-        .child(group(t).child(find).child(go(Command::NextRadar, "See this spot from another radar")))
-}
-
-fn go_to_place(s: &State, index: usize, place: &Place) -> El {
-    let t = s.theme;
-    let status = dot(10.0, places::color(t, &s.status(place)));
-    let go = line(t, format!("go-{index}"), place.name.clone(), None, true).child(status).on_press(move |s: &mut State| {
-        close(s);
-        s.visit(index);
-    });
-    let week = week_button(t, move |s, tx| week::show_place(s, tx, index));
-    row().key(format!("go-row-{index}")).w_full().items_center().child(beside(go)).child(week)
-}
-
 /// Leaves room in its row for what's beside a line.
 fn beside(line: El) -> El {
     line.grow(1.0).shrink().min_w(0.0)
-}
-
-/// Opens the next seven days at the place it's beside.
-fn week_button(t: Theme, press: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let words = text("7 days").font(bar_font(13.5, 600.0)).color(t.ink());
-    el().px(6.0).child(
-        touch("week", "Next 7 days")
-            .px(12.0)
-            .gap(6.0)
-            .radius(12.0)
-            .fill(t.tint(0.08))
-            .press(t.tint(0.1))
-            .on_press(move |s: &mut State, tx: &mut Tx| press(s, tx))
-            .child(week::sign(t, 24.0))
-            .child(words),
-    )
 }
 
 /// That alerts stop when this closes. It comes before the places, where someone who is setting them up can't miss it.

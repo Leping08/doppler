@@ -82,6 +82,10 @@ pub fn covered(s: &State) -> Vec<[f32; 4]> {
         return phone::covered(s);
     }
     let mut hidden = top_bar_room(s);
+    // In a split map the side's buttons are in the right half.
+    let [from, top, to, bottom] = side::room(s);
+    let half = if s.is_split() { s.size[0] } else { 0.0 };
+    hidden.push([from - half, top, to - half, bottom]);
     hidden.extend(streets::credits_room(s));
     hidden
 }
@@ -92,12 +96,12 @@ fn top_bar_room(s: &State) -> Vec<[f32; 4]> {
         return vec![strip, compare::HEADER];
     }
     // About how far across the buttons at the left reach.
-    let left = if top_bar::names_radar(s) { 680.0 } else { 400.0 };
-    // Until it's laid out, the menus could be anywhere.
-    if s.menus_at <= left {
+    let left = if top_bar::names_radar(s) { 760.0 } else { 500.0 };
+    // Until it's laid out, the warnings' button could be anywhere.
+    if s.warnings_at <= left {
         return vec![strip];
     }
-    vec![[0.0, 0.0, left, TOP_H], [s.menus_at, 0.0, s.size[0], TOP_H]]
+    vec![[0.0, 0.0, left, TOP_H], [s.warnings_at, 0.0, s.size[0], TOP_H]]
 }
 
 /// The highest a card on the map may go.

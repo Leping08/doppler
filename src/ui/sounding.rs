@@ -52,7 +52,10 @@ fn place(s: &State) -> Option<[f32; 4]> {
     let hides_spot = s.is_split() && s.sounding_side() == Side::Left;
     let squeezed = above_notes < LEAST_H.min(lowest - top);
     if (hides_spot || squeezed) && !s.list_open && !s.has_side_panel() {
-        return Some([s.window[0] - MARGIN - w, top, w, lowest - top]);
+        // It gives up some of its width to stay out of the middle.
+        let right = side::left(s) - BESIDE;
+        let w = w.min((right - s.window[0] * 0.58).floor() - 1.0);
+        return Some([right - w, top, w, lowest - top]);
     }
     Some([MARGIN, top, w, above_notes.max(LEAST_H.min(lowest - top))])
 }

@@ -1,6 +1,6 @@
 //! What's under a finger that's held on the map: the amount there, and where it is.
 
-use super::parts::Showing;
+use super::super::top_bar::Showing;
 use super::*;
 use crate::rainfall::Reading;
 

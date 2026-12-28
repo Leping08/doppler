@@ -1,24 +1,17 @@
 //! Changing a forecast's run: the part of the model's card that chooses, steps to and plays the runs, and what says over the map
 //! and in the bar that an older one is on show.
 
+use super::super::icons::{BACK, DOWN, ONWARD, UP};
+use super::super::rows::{by, group, note, stepper};
 use super::*;
 use crate::forecast::feed::Listed;
 use crate::forecast::runs::{MOST, Stand, Why};
 
-pub const W: f32 = 238.0;
-const BOX_H: f32 = 42.0;
-const STEP_W: f32 = 24.0;
-const GAP: f32 = 6.0;
-const PLAY_H: f32 = 28.0;
-/// Two lines of small print.
-const WORDS_H: f32 = 32.0;
-const ROW_H: f32 = 24.0;
 /// What a run's name over the map takes, with what's under it.
-const ONE_LINE_H: f32 = 54.0;
-/// The warnings' list keeps at least this much of the window beside a long list of runs.
-const WARNINGS_H: f32 = 150.0;
+pub const ONE_LINE_H: f32 = 54.0;
 
-fn is_listing(s: &State) -> bool {
+/// Whether the runs are listed, in place of the models.
+pub fn is_listing(s: &State) -> bool {
     s.forecast.older.listing && !s.forecast.is_split()
 }
 
@@ -29,62 +22,35 @@ fn moment(s: &State) -> Option<i64> {
 
 // ---- in the model's card
 
-/// How tall the part is, for the card around it.
-pub fn height(s: &State) -> f32 {
-    let chooser = choose::HEAD_H + BOX_H + GAP;
-    if s.forecast.is_split() {
-        choose::HEAD_H + 17.0 + 3.0 * WORDS_H
-    } else if is_listing(s) {
-        chooser + list_h(s, chooser)
-    } else {
-        chooser + PLAY_H + 2.0 * (4.0 + WORDS_H)
-    }
-}
-
-/// The list scrolls where it would leave no room for the warnings.
-fn list_h(s: &State, above: f32) -> f32 {
-    let rows = moment(s).map_or(0, |at| s.forecast.stands(at, now_ms()).len()).max(1);
-    // What says over the map that a run is an older one stays in sight. There's room for it before one is chosen too, or the list
-    // would move under the mouse.
-    let top = clear_top(s) + ONE_LINE_H;
-    let room = s.window[1] - top - dock_h(s) - 2.0 * MARGIN - BESIDE - 2.0 * choose::PAD - above;
-    let room = if s.list_open { room - WARNINGS_H } else { room };
-    (rows as f32 * ROW_H).min(room.max(2.0 * ROW_H))
-}
-
+/// The run on show between the steps to others, and once it's pressed, all of them.
 pub fn part(s: &State, now: &Zoned) -> El {
     let t = s.theme;
-    let part = col().key("run").w(W).child(row().h(choose::HEAD_H).items_center().child(text("Run").role("heading").font(CONTROL).color(t.soft())));
+    let part = col().key("run").w_full().gap(4.0);
     if s.forecast.is_split() {
         return part.children(beside(s, now));
     }
-    let chooser = row()
-        .w_full()
-        .h(BOX_H)
-        .gap(3.0)
-        .items_center()
-        .child(step_button(s, Command::OlderRun))
-        .child(on_show(s, now))
-        .child(step_button(s, Command::NewerRun));
-    let part = part.child(chooser.mb(GAP));
-    if is_listing(s) {
-        return part.child(list(s, now));
+    let part =
+        part.child(row().w_full().gap(4.0).items_center().child(stepper(s, "run-older", Command::OlderRun, BACK)).child(on_show(s, now)).child(stepper(
+            s,
+            "run-newer",
+            Command::NewerRun,
+            ONWARD,
+        )));
+    if !is_listing(s) {
+        return part;
     }
-    let line = |(words, bad): (String, bool)| {
-        let words = text(words).font(SMALL).color(if bad { t.amber() } else { t.soft() }).wrap().w_full();
-        el().w_full().mt(4.0).child(words)
-    };
-    part.child(play_button(s)).child(line(progress(s, now)).role("status")).child(line(small_print(s, now)))
+    let line = |(words, bad): (String, bool)| note(t, words).color(if bad { t.amber() } else { t.soft() });
+    part.child(list(s, now)).child(play_button(s)).child(line(progress(s, now)).role("status")).child(line(small_print(s, now)))
 }
 
 /// In a split map, what each half shows is all there is to know. It keeps to the newest.
 fn beside(s: &State, now: &Zoned) -> Vec<El> {
-    let (t, side) = (s.theme, s.forecast.focus());
-    let small = |words: String, color: Color| text(words).font(SMALL).color(color).wrap().w_full().pb(3.0);
-    let only = small("Show one map to look at older runs".to_owned(), t.soft());
-    let Some((run, old)) = source(s, side, now) else { return vec![small("None has been found yet".to_owned(), t.soft()), only] };
+    let t = s.theme;
+    let only = note(t, "Show one map to look at older runs");
+    let Some((run, old)) = source(s, s.forecast.focus(), now) else { return vec![note(t, "None has been found yet"), only] };
     let (print, bad) = small_print(s, now);
-    vec![text(run).font(CLOCK).color(if old { t.amber() } else { t.ink() }).pb(3.0), small(print, if bad { t.amber() } else { t.soft() }), only]
+    let color = |bad: bool, usual: Color| if bad { t.amber() } else { usual };
+    vec![note(t, run).color(color(old, t.ink())), note(t, print).color(color(bad, t.soft())), only]
 }
 
 /// How far apart the run's points are, and whether finer ones or a newer run are still to come.
@@ -112,26 +78,25 @@ fn on_show(s: &State, now: &Zoned) -> El {
         }
         None => ("No run yet".to_owned(), if s.forecast.link_in(Side::Left) == Link::Offline { trouble(s) } else { "Finding the newest" }.to_owned(), false),
     };
-    let arrow = if open { chevron_up(t) } else { chevron(t) };
-    row()
-        .key("run-on-show")
-        .role("button")
-        .label(format!("{run}. {detail}. {} the runs", if open { "Close the list of" } else { "List" }))
+    let words = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .child(text(run.clone()).font(rows::font(16.0, 13.0, 560.0)).color(t.ink()))
+        .child(text(detail.clone()).font(rows::font(13.5, 11.5, 450.0)).color(if old { t.amber() } else { t.soft() }));
+    let spoken = format!("{run}. {detail}. {} the runs", if open { "Close the list of" } else { "List" });
+    let button = rows::button(t, "run-on-show", spoken)
         .help("Choose an older run of this model")
         .grow(1.0)
-        .h(BOX_H)
-        .px(9.0)
-        .items_center()
-        .radius(8.0)
-        .fill(t.tint(if open { 0.1 } else { 0.05 }))
-        .hover(t.tint(0.05))
-        .focusable(true)
-        .on_press(|s: &mut State| {
-            s.forecast.older.listing = !s.forecast.older.listing;
-            s.steer_forecast();
-        })
-        .child(col().grow(1.0).child(text(run).font(STRONG).color(t.ink())).child(text(detail).font(SMALL).color(if old { t.amber() } else { t.soft() })))
-        .child(arrow)
+        .shrink()
+        .min_w(0.0)
+        .min_h(by(58.0, 42.0))
+        .px(by(14.0, 11.0))
+        .radius(by(14.0, 9.0));
+    button.fill(t.tint(if open { 0.1 } else { 0.05 })).child(words).child(rows::icon(if open { UP } else { DOWN }, t.soft())).on_press(|s: &mut State| {
+        s.forecast.older.listing = !s.forecast.older.listing;
+        s.steer_forecast();
+    })
 }
 
 enum Standing {
@@ -153,31 +118,6 @@ fn standing(s: &State, now: &Zoned) -> Standing {
     }
 }
 
-fn step_button(s: &State, step: Command) -> El {
-    let (t, ready) = (s.theme, s.can(step));
-    let (key, line) = if step == Command::OlderRun {
-        ("run-older", vec![[6.5, 1.5], [2.5, 6.0], [6.5, 10.5]])
-    } else {
-        ("run-newer", vec![[2.5, 1.5], [6.5, 6.0], [2.5, 10.5]])
-    };
-    let icon = Shape::new().stroke(line, 1.6, if ready { t.ink() } else { t.soft().alpha(0.45) });
-    row()
-        .key(key)
-        .role("button")
-        .label(step.name())
-        .help(step.name())
-        .disabled(!ready)
-        .size(STEP_W, BOX_H)
-        .items_center()
-        .justify_center()
-        .radius(8.0)
-        .hover(t.tint(if ready { 0.06 } else { 0.0 }))
-        .press(t.tint(if ready { 0.1 } else { 0.0 }))
-        .focusable(true)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.run(step, tx))
-        .child(canvas(icon).size(9.0, 12.0))
-}
-
 fn play_button(s: &State) -> El {
     let (t, ready, playing) = (s.theme, s.can(Command::PlayRuns), s.forecast.plays_runs());
     let color = if ready { t.ink() } else { t.soft().alpha(0.5) };
@@ -187,24 +127,17 @@ fn play_button(s: &State) -> El {
         Shape::new().fill(vec![[2.0, 0.8], [10.0, 5.5], [2.0, 10.2]], color)
     };
     let name = if playing { "Pause the runs" } else { "Play the runs" };
-    row()
-        .key("run-play")
-        .role("button")
-        .label(name)
+    let button = rows::button(t, "run-play", name)
         .help("How the forecast for this time changed from run to run")
         .disabled(!ready)
         .w_full()
-        .h(PLAY_H)
         .gap(7.0)
-        .items_center()
-        .justify_center()
-        .radius(8.0)
+        .radius(by(14.0, 8.0));
+    button
         .fill(t.tint(if ready { 0.09 } else { 0.04 }))
-        .hover(t.tint(if ready { 0.05 } else { 0.0 }))
-        .focusable(true)
         .on_press(|s: &mut State, tx: &mut Tx| s.run(Command::PlayRuns, tx))
         .child(canvas(icon).size(11.0, 11.0))
-        .child(text(name).font(CLOCK).color(color))
+        .child(text(name).font(rows::font(16.0, 12.5, 560.0)).color(color))
 }
 
 /// What playing the runs does, how far it has come, or what it's waiting for.
@@ -241,8 +174,7 @@ fn position(s: &State) -> Option<String> {
 /// The runs that should have the time on show, newest first, with why one can't be shown.
 fn list(s: &State, now: &Zoned) -> El {
     let t = s.theme;
-    let mut rows =
-        col().key("run-list").role("radiogroup").label("Which run to show").w_full().h(list_h(s, choose::HEAD_H + BOX_H + GAP)).scroll(ScrollSpec::default());
+    let mut rows = group(t).key("run-list").role("radiogroup").label("Which run to show");
     let Some(at) = moment(s) else { return rows.child(text("There\u{2019}s no time to show yet").font(SMALL).color(t.soft())) };
     let stands = s.forecast.stands(at, now_ms());
     let newest = s.forecast.newest_at(at).map(|newest| newest.run.ms);
@@ -270,25 +202,18 @@ fn run_row(s: &State, stand: &Stand, is_newest: bool, on: bool, at: i64, now: &Z
     } else {
         (t.soft().alpha(0.7), t.soft().alpha(0.7))
     };
-    row()
-        .key(format!("run-{ms}"))
+    rows::button(t, format!("run-{ms}"), format!("{name}, {detail}"))
         .role("radio")
-        .label(format!("{name}, {detail}"))
         .help(help)
         .checked(on)
         .disabled(!ready)
         .w_full()
-        .h(ROW_H)
-        .px(8.0)
-        .items_center()
-        .radius(6.5)
+        .px(by(14.0, 11.0))
         .fill(if on { t.forecast_wash() } else { t.tint(0.0) })
-        .hover(t.tint(if on || !ready { 0.0 } else { 0.06 }))
-        .focusable(true)
         .on_press(move |s: &mut State| if is_newest { s.show_newest_run() } else { s.choose_run(ms) })
-        .child(text(name).font(CLOCK).color(ink))
+        .child(text(name).font(rows::font(16.0, 12.5, 550.0)).color(ink))
         .child(spacer())
-        .child(text(detail).font(SMALL).color(soft))
+        .child(text(detail).font(rows::font(13.5, 11.5, 450.0)).color(soft))
 }
 
 fn short_reason(why: Why) -> &'static str {

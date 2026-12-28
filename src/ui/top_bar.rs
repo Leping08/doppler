@@ -1,12 +1,88 @@
-//! The bar along the top: what the map shows, the radar it's from, the menus, and the warnings.
+//! The bar along the top: what the map shows, the radar it's from, and the warnings. The views' names and pictures are the phone's
+//! tabs too.
 
+use super::icons::{AHEAD, CLOUD, DROP, RADAR, small};
 use super::*;
 
-const GAP: f32 = 8.0;
-
 /// The room the views' names take.
-fn showing_w(s: &State) -> f32 {
-    if is_narrow(s) { 264.0 } else { 288.0 }
+const VIEWS_W: f32 = 396.0;
+const GAP: f32 = 8.0;
+/// How wide the window has to be for the last scan's time beside what's wrong.
+const ROOMY_W: f32 = 1040.0;
+
+/// The four things the map can show, one at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Showing {
+    Radar,
+    Satellite,
+    Rainfall,
+    Forecast,
+}
+
+impl Showing {
+    pub const ALL: [Self; 4] = [Self::Radar, Self::Satellite, Self::Rainfall, Self::Forecast];
+
+    pub fn now(s: &State) -> Self {
+        if s.forecast.on {
+            Self::Forecast
+        } else if s.rainfall.shown.is_some() {
+            Self::Rainfall
+        } else if s.is_satellite_view() {
+            Self::Satellite
+        } else {
+            Self::Radar
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Radar => "Radar",
+            Self::Satellite => "Satellite",
+            Self::Rainfall => "Rainfall",
+            Self::Forecast => "Forecast",
+        }
+    }
+
+    pub fn picture(self) -> &'static str {
+        match self {
+            Self::Radar => RADAR,
+            Self::Satellite => CLOUD,
+            Self::Rainfall => DROP,
+            Self::Forecast => AHEAD,
+        }
+    }
+
+    pub fn show(self, s: &mut State) {
+        s.close_menu();
+        if Self::now(s) == self {
+            return;
+        }
+        match self {
+            Self::Radar => s.show_radar(),
+            Self::Satellite => s.show_satellite(),
+            Self::Rainfall => s.show_last_rainfall(),
+            Self::Forecast => s.show_forecast(),
+        }
+    }
+
+    /// Its own colour and that of what's on it. Forecasts are violet wherever they're named.
+    pub fn colors(self, t: Theme, on: bool) -> (Color, Color) {
+        match self {
+            _ if !on => (t.tint(0.0), t.soft()),
+            Self::Forecast => (t.forecast(), Color::srgb(0xffffff)),
+            _ => (t.tint(0.14), t.ink()),
+        }
+    }
+}
+
+/// What of the view is on show, for the button that opens the choice of others.
+pub fn shown_name(s: &State) -> String {
+    match Showing::now(s) {
+        Showing::Forecast => s.forecast.field().short_name().to_owned(),
+        Showing::Rainfall => format!("{} hours", s.rainfall.shown.map_or(24, Period::hours)),
+        Showing::Satellite => s.layers.clouds.name().to_owned(),
+        Showing::Radar => s.shown_product().name().to_owned(),
+    }
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -22,16 +98,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .items_center()
         .window_drag()
         .gap(GAP)
-        .child(showing(s))
+        .child(views(s))
         .children(names_radar(s).then(|| site_button(s)))
         .child(spacer())
-        .child(menus::buttons(s))
-        .children(warnings::button(s))
+        .child(row().on_layout(|s: &mut State, [x, ..]| s.warnings_at = x).children(warnings::button(s)))
 }
 
 /// Where the radar's button is, for the search that opens under it.
-pub fn site_at(s: &State, cx: &Cx<State>) -> f32 {
-    lead(cx) + showing_w(s) + GAP
+pub fn site_at(cx: &Cx<State>) -> f32 {
+    lead(cx) + VIEWS_W + GAP
 }
 
 /// The radar's name is of use in its own view, and over rainfall seen from there. A forecast and the clouds aren't any radar's.
@@ -39,87 +114,68 @@ pub fn names_radar(s: &State) -> bool {
     s.layers.radar && !s.forecast.on
 }
 
-/// The four things the map can show, one at a time.
-fn showing(s: &State) -> El {
+fn views(s: &State) -> El {
     let t = s.theme;
-    let raining = s.rainfall.shown.is_some();
-    let choice = |name: &'static str, on: bool, chosen: Color, words: Color, show: fn(&mut State)| {
+    let choices = Showing::ALL.map(|view| {
+        let (name, on) = (view.name(), Showing::now(s) == view);
+        let (fill, ink) = view.colors(t, on);
         row()
             .key(name)
             .role("radio")
             .label(name)
             .checked(on)
             .h(28.0)
-            .px(if is_narrow(s) { 8.0 } else { 11.0 })
+            .px(9.0)
+            .gap(6.0)
             .grow(1.0)
             .items_center()
             .justify_center()
             .radius(14.0)
-            .fill(if on { chosen } else { t.tint(0.0) })
+            .fill(fill)
             .hover(t.tint(if on { 0.0 } else { 0.05 }))
             .focusable(true)
-            .on_press(move |s: &mut State| {
-                s.close_menu();
-                if !on {
-                    show(s);
-                }
-            })
-            .child(text(name).font(STRONG).color(if on { words } else { t.soft() }))
-    };
-    let words = row()
-        .key("showing")
-        .role("radiogroup")
-        .label("What the map shows")
-        .w(showing_w(s))
-        .h(34.0)
-        .px(3.0)
-        .items_center()
-        .child(choice("Radar", !s.is_radar_hidden(), t.tint(0.13), t.ink(), State::show_radar))
-        .child(choice("Satellite", s.is_satellite_view(), t.tint(0.13), t.ink(), State::show_satellite))
-        .child(choice("Rainfall", raining, t.tint(0.13), t.ink(), State::show_last_rainfall))
-        .child(choice("Forecast", s.forecast.on, t.forecast(), Color::srgb(0xffffff), State::show_forecast));
-    glass(t, words).radius(17.0)
+            .on_press(move |s: &mut State| view.show(s))
+            .child(small(view.picture(), 17.0, ink))
+            .child(text(name).font(STRONG).color(ink))
+    });
+    glass(t, row().key("showing").role("radiogroup").label("What the map shows").w(VIEWS_W).h(34.0).px(3.0).items_center().children(choices)).radius(17.0)
 }
 
-/// How the radar is doing. Trouble comes with `last`, when the last scan was.
-fn site_status(s: &State, last: &str) -> (Color, String) {
-    let (t, narrow) = (s.theme, is_narrow(s));
+/// How the radar is doing, and in short what's wrong if something is.
+fn site_status(s: &State) -> (Color, Option<&'static str>) {
+    let t = s.theme;
     match (s.shown_link(), s.age()) {
-        (Link::Connecting, None) => (Color::srgb(0x7c8698), "Connecting".to_owned()),
-        (Link::Connecting, _) => (t.amber(), format!("{}{last}", if narrow { "Retrying" } else { "Reconnecting" })),
-        (Link::Offline, _) => (t.amber(), format!("{}{last}", if s.is_online() { "No signal" } else { "Offline" })),
-        (Link::Live, Some(age)) if s.is_live() => (t.live(), ago(age)),
-        (Link::Live, age) => (t.amber(), age.map_or_else(|| if narrow { "No echoes" } else { "No echoes yet" }.to_owned(), ago)),
+        (Link::Connecting, None) => (Color::srgb(0x7c8698), Some("Connecting")),
+        (Link::Connecting, _) => (t.amber(), Some("Reconnecting")),
+        (Link::Offline, _) => (t.amber(), Some(if s.is_online() { "No signal" } else { "Offline" })),
+        (Link::Live, Some(_)) if s.is_live() => (t.live(), None),
+        (Link::Live, Some(_)) => (t.amber(), Some("Late")),
+        (Link::Live, None) => (t.amber(), Some("No echoes yet")),
     }
 }
 
-/// The radar's name and how it's doing. A press opens the search for another.
+/// The radar's name, and if something's wrong, what that is and when the last scan was. Otherwise the bar at the bottom says how old
+/// the scan is, beside the time. A press opens the search for another.
 fn site_button(s: &State) -> El {
     let t = s.theme;
-    // A narrow window has the scan's age by the timeline instead, and only room here for short words when there's trouble.
-    let narrow = is_narrow(s);
-    let last = s.newest_ms().filter(|_| !narrow).map(|ms| format!(" \u{b7} last scan {}", clock(ms))).unwrap_or_default();
-    let (color, status) = site_status(s, &last);
-    let (name, detail) = if s.national { ("United States", "All radars") } else { (s.site.name, s.site.id) };
-    let mut button = row()
+    let (color, trouble) = site_status(s);
+    let is_lost = matches!(s.shown_link(), Link::Connecting | Link::Offline);
+    // A narrow window has only the room to say what's wrong.
+    let last = s.newest_ms().filter(|_| is_lost && s.window[0] >= ROOMY_W).map(|ms| format!(" \u{b7} last scan {}", clock(ms)));
+    let trouble = trouble.map(|trouble| format!("{trouble}{}", last.unwrap_or_default()));
+    let name = if s.national { "All radars" } else { s.site.name };
+    let button = row()
         .key("site")
         .role("button")
-        .label(format!("{name}, {status}. Change radar"))
+        .label(format!("{name}, {}. Change radar", trouble.as_deref().unwrap_or("live")))
+        .help("Choose another radar")
         .h(34.0)
         .px(13.0)
         .gap(9.0)
         .items_center()
         .child(dot(7.0, color))
-        .child(text(name).font(TITLE).color(t.ink()).shrink().min_w(48.0).truncate());
-    if !narrow {
-        // When the last scan was matters more than the radar's code, and there may not be room for both.
-        let code = (s.shown_link() == Link::Live || last.is_empty()).then(|| text(detail).font(SMALL).color(t.soft()));
-        button = button.children(code).child(el().w(1.0).h(13.0).fill(t.tint(0.12)));
-    }
-    if !narrow || s.shown_link() != Link::Live || !s.is_live() {
-        button = button.child(text(status).font(SMALL).color(t.soft()).shrink().min_w(56.0).truncate());
-    }
-    let button = button
+        .child(text(name).font(TITLE).color(t.ink()).shrink().min_w(48.0).truncate())
+        .children(trouble.map(|trouble| text(trouble).font(SMALL).color(t.soft()).shrink().min_w(48.0).truncate()))
         .child(chevron(t))
         .hover(t.tint(0.05))
         .press(t.tint(0.09))

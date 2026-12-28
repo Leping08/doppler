@@ -1,6 +1,6 @@
 //! What the colours on a phone's map mean, in one row above the tabs.
 
-use super::parts::Showing;
+use super::super::top_bar::Showing;
 use super::*;
 use crate::forecast::field::Kind as Falls;
 use crate::rainfall::{BANDS, MM_PER_INCH, Reading};

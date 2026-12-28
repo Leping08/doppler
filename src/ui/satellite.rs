@@ -67,45 +67,20 @@ fn remarks(kind: Kind, partial: bool, dark: Dark, origin: Origin) -> impl Iterat
 /// The bar of the satellite's view: the clouds' hour, then which picture they are, what its colours mean and what to know
 /// about it.
 pub fn dock(s: &State) -> El {
-    const GAP: f32 = 10.0;
-    const TIME_W: f32 = 148.0;
-    const SOLIDITY_W: f32 = 206.0;
-    let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - SOLIDITY_W - 3.0 * GAP;
-    let time = row().w(TIME_W).justify_end().children(taken(s));
-    let hour = row()
-        .key("timeline")
-        .w_full()
-        .h(28.0)
-        .gap(GAP)
-        .items_center()
-        .child(playing::buttons(s))
-        .child(dock::scrubber(s, track))
-        .child(time)
-        .child(solidity(s, true).w(SOLIDITY_W).pr(8.0));
-    let kinds = Kind::ALL.into_iter().fold(segments(s.theme, "cloud-pictures", "Cloud picture"), |group, kind| group.child(choice(s, kind).px(8.0)));
     let (words, trouble) = about(s);
-    let words = text(words)
-        .key("about-clouds")
-        .font(sized(SMALL))
-        .color(if trouble { s.theme.amber() } else { s.theme.soft() })
-        .wrap()
-        .shrink()
-        .min_w(0.0)
-        .role("status");
-    // It ends where the time above it does.
-    let words = row().grow(1.0).shrink().min_w(0.0).pr(8.0).justify_end().child(words);
-    let about = row().w_full().h(34.0).gap(14.0).items_center().child(kinds).children(scale(s)).child(words);
-    col().key("dock").role("group").label("Satellite clouds").w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(hour).child(about)
+    let words =
+        text(words).key("about-clouds").font(SMALL).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
+    dock::bar(s, "Satellite clouds", taken(s), menus::shows(s), row().gap(20.0).items_center().children(scale(s)).child(words))
 }
 
-/// When the picture on show was taken, and how long ago. Press it to return to the newest.
+/// When the picture on show was taken, and how long ago.
 fn taken(s: &State) -> Option<El> {
     /// The satellites' slowest pictures can be a little past 20 minutes old when the next comes.
     const OLD_SECONDS: i64 = 30 * 60;
     let Some(Status::Shown { ms, .. }) = s.satellite_status() else { return None };
     let age = (crate::recovery::now_ms() - ms).max(0) / 1000;
     let color = if s.is_at_newest() && age < OLD_SECONDS { s.theme.soft() } else { s.theme.amber() };
-    Some(dock::time_button(s, ms, ago(age), color, "picture"))
+    Some(dock::time_button(s, ms, ago(age), color))
 }
 
 /// The words for a bar that already has the picture's name and time, and whether they tell of trouble.
@@ -126,9 +101,11 @@ pub fn about(s: &State) -> (String, bool) {
 
 pub fn meaning(kind: Kind) -> &'static str {
     match kind {
-        Kind::Infrared | Kind::StormTops => "Temperature of cloud tops, not rain",
+        Kind::Infrared => "Temperature of cloud tops, not rain",
         Kind::WaterVapor => "Moisture a few miles up",
-        Kind::TrueColor | Kind::Visible => "Clouds in sunlight, as seen from space",
+        Kind::StormTops => "The coldest cloud tops in color, not rain",
+        Kind::TrueColor => "Clouds in sunlight, as seen from space",
+        Kind::Visible => "Clouds in sunlight, in black and white",
     }
 }
 
@@ -176,24 +153,6 @@ pub fn scale(s: &State) -> Option<El> {
     Some(scale)
 }
 
-/// The kinds of picture, to choose one from: those that work day and night, then those that need the sun.
-pub fn kinds(s: &State) -> El {
-    let t = s.theme;
-    let mut group = col().key("cloud-kinds").role("radiogroup").label("Cloud picture").w_full().padding(2.5).gap(1.0).radius(8.0).fill(t.tint(0.05));
-    for by_day in [false, true] {
-        let some = Kind::ALL.into_iter().filter(|k| k.needs_sun() == by_day);
-        group = group.child(some.fold(row().w_full(), |line, kind| line.child(choice(s, kind).grow(1.0).justify_center())));
-    }
-    col().w_full().px(9.0).pb(6.0).gap(4.0).child(group).child(solidity(s, false).w_full().px(4.0))
-}
-
-/// How solid the clouds are, and what the ends of that mean. `named` says of what, where nothing beside it does.
-fn solidity(s: &State, named: bool) -> El {
-    let word = |word: &'static str| text(word).font(CONTROL).color(s.theme.soft());
-    let name = named.then(|| text("Clouds").font(CONTROL).color(s.theme.ink()));
-    row().key("solidity").gap(8.0).items_center().children(name).child(word("Clear")).child(slider(s, 24.0, 3.0, 11.0).grow(1.0)).child(word("Solid"))
-}
-
 /// What sets how solid the clouds are, for every kind of them: this tall, with a line and a knob on it.
 pub fn slider(s: &State, tall: f32, line: f32, knob: f32) -> El {
     const STEP: f32 = 0.05;
@@ -234,10 +193,6 @@ fn drag(s: &mut State, d: &mut Drag, knob: f32) {
     } else if !undecided && !d.cancelled() {
         s.layers.set_cloud_share((d.x - knob / 2.0) / (d.w - knob));
     }
-}
-
-pub fn choice(s: &State, kind: Kind) -> El {
-    segment(s.theme, kind.name(), kind.name(), s.layers.clouds == kind).h(23.0).on_press(move |s: &mut State| s.show_clouds(kind))
 }
 
 #[cfg(test)]

@@ -31,7 +31,11 @@ const ON_A_MAC: &[Scene] = &[
     ("width", |s| s.product = Product::SpectrumWidth),
     ("zdr", |s| s.product = Product::DifferentialReflectivity),
     ("layers", |s| s.open = Some(Open::Layers)),
-    ("tools", |s| s.open = Some(Open::Tools)),
+    ("more", |s| s.open = Some(Open::More)),
+    ("at-home", |s| {
+        places::scene(s);
+        (s.editing, s.open) = (None, None);
+    }),
     ("go-to", |s| {
         places::scene(s);
         (s.editing, s.open) = (None, Some(Open::GoTo));
@@ -46,7 +50,6 @@ const ON_A_MAC: &[Scene] = &[
     ("week-abroad", week::scenes::abroad),
     ("week-at-sea", week::scenes::at_sea),
     ("week-lost", week::scenes::lost),
-    ("maps", |s| s.open = Some(Open::Map)),
     ("stations", stations::scene),
     ("stations-past", |s| {
         stations::scene(s);
@@ -75,12 +78,9 @@ const ON_A_MAC: &[Scene] = &[
     ("here", |s| s.location.at = Some(geo::Point::from_lat_lon(36.53, -87.36))),
     ("national", |s| (s.national, s.camera) = (true, geo::country(s.size))),
     ("light", |s| s.theme = Theme::Light),
-    // Look at these two with `--window settings`.
-    ("settings", |_| rune::scene_window(settings::window())),
-    ("settings-light", |s| {
+    ("more-light", |s| {
         s.set_appearance(crate::theme::Appearance::Light);
-        s.units = METRIC;
-        rune::scene_window(settings::window());
+        (s.units, s.open) = (METRIC, Some(Open::More));
     }),
     // The phone's widgets. Look at these with `--window widgets`.
     ("widgets", |_| widgets::scene(widgets::usual)),
@@ -111,7 +111,7 @@ const ON_A_MAC: &[Scene] = &[
     ("clouds-color", |s| crate::satellite::example_of(s, Clouds::TrueColor, true)),
     ("clouds-vapor", |s| {
         crate::satellite::example_of(s, Clouds::WaterVapor, false);
-        (s.open, s.options_of) = (Some(Open::Layers), Some(crate::layers::Layer::Satellite));
+        s.open = Some(Open::Layers);
     }),
     ("satellite-view", |s| satellite_view(s, Clouds::Infrared)),
     ("satellite-view-many", |s| {

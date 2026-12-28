@@ -13,7 +13,8 @@ pub fn spot(s: &State) -> El {
     layer.absolute((x - SIZE / 2.0).round(), (y - SIZE / 2.0).round()).frame_motion(Anim::INSTANT).child(ring)
 }
 
-pub fn card(s: &State, nearby: &Nearby) -> El {
+pub fn card(s: &State, nearby: &Nearby) -> Option<El> {
+    let left = side::corner(s, PANEL_W)?;
     const ROW_H: f32 = 30.0;
     const HEAD_H: f32 = 42.0;
     const PAD: f32 = 6.0;
@@ -36,7 +37,7 @@ pub fn card(s: &State, nearby: &Nearby) -> El {
         .w(PANEL_W)
         .clip_rounded(13.0);
     let top = above_dock(s, height + notes_h(s));
-    el().key("nearby-place").absolute(MARGIN, top).frame_motion(Anim::INSTANT).child(panel)
+    Some(el().key("nearby-place").absolute(left, top).frame_motion(Anim::INSTANT).child(panel))
 }
 
 fn radar_row(s: &State, radar: &Radar) -> El {

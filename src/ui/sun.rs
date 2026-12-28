@@ -194,9 +194,7 @@ fn panels(s: &State, card: Option<[f32; 4]>) -> Vec<[f32; 4]> {
     let dock = h - dock_h(s) - 2.0 * MARGIN;
     let mut over = vec![[0.0, 0.0, w, 56.0], [0.0, above_dock(s, notes_h(s)), if notes_h(s) > 0.0 { NOTES_W } else { 0.0 }, dock]];
     over.extend(card);
-    if beside_panels(s) < w - MARGIN {
-        over.push([beside_panels(s), 0.0, w, dock]);
-    }
+    over.extend(panels_from(s).map(|from| [from, 0.0, w, dock]));
     let shifts = if s.is_split() { vec![0.0, s.size[0]] } else { vec![0.0] };
     let mut over: Vec<[f32; 4]> = shifts.into_iter().flat_map(|by| over.iter().map(move |r| [r[0] - by, r[1], r[2] - by, r[3]])).collect();
     over.push([0.0, dock, s.size[0], h]);
@@ -213,7 +211,7 @@ fn card_h(told: &Told) -> f32 {
 /// The card's left and top, while it's wanted and there's room: it gives way to the radars' card, and to panels it
 /// would otherwise lie over.
 fn card_at(s: &State, height: f32) -> Option<[f32; 2]> {
-    let left = if phone::is_on() { phone::header_at(s, Side::Left)[0] } else { MARGIN };
+    let left = if phone::is_on() { phone::header_at(s, Side::Left)[0] } else { side::corner(s, W)? };
     let sliced = s.sectioning().is_some_and(|c| c.line.from.is_some() && c.line.to.is_some());
     let beside = if sliced { MARGIN + SECTION_W } else { 0.0 };
     let right = beside_panels(s);
@@ -291,7 +289,7 @@ pub fn scene_plain(s: &mut State) {
 /// With the ring, which is off until it's asked for.
 pub fn scene_ring(s: &mut State) {
     scene(s);
-    (s.layers.sun_ring, s.open, s.options_of) = (true, Some(Open::Layers), Some(crate::layers::Layer::Sun));
+    (s.layers.sun_ring, s.open) = (true, Some(Open::Layers));
 }
 
 /// Sunset across the whole country, told for the middle of it.
@@ -414,7 +412,7 @@ mod tests {
                 let bar = window[1] - dock_h(&s) - 2.0 * MARGIN;
                 assert!(top >= 52.0 && card[3] <= bar, "{card:?} in {window:?}, {open:b}");
                 let panels = on(0) as usize + on(1) as usize;
-                assert!(card[2] <= window[0] - MARGIN - panels as f32 * PANEL_W, "over a panel at the right: {open:b}");
+                assert!(card[2] <= side::left(&s) - panels as f32 * PANEL_W, "over a panel at the right: {open:b}");
             }
         }
     }

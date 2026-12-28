@@ -1,7 +1,9 @@
 //! The controls: the views as tabs along the bottom, which is where phones have them, with the timeline and the colours right
 //! above, and four buttons at the side that open the rest.
 
-use super::parts::{HERE, LAYERS, MORE, SIDE, Showing, badge, icon, side};
+use super::super::icons::icon;
+use super::super::side::BUTTON as SIDE;
+use super::super::top_bar::{Showing, shown_name};
 use super::*;
 
 const TAB_H: f32 = 56.0;
@@ -67,8 +69,8 @@ fn second(s: &State, width: f32) -> El {
     const LEAST_KEY: f32 = 100.0;
     let shows = s.rainfall.shown.is_none();
     // About how wide the button is, which leaves the rest for the colours. The longest names are cut short for them.
-    let named = if shows { (parts::shown_name(s).len() as f32 * 8.4 * bar_words() + 44.0).clamp(84.0, (width - LEAST_KEY - 28.0).max(84.0)) } else { 0.0 };
-    let shows = shows.then(|| parts::shows(s).max_w(named.max(width * 0.4)));
+    let named = if shows { (shown_name(s).len() as f32 * 8.4 * bar_words() + 44.0).clamp(84.0, (width - LEAST_KEY - 28.0).max(84.0)) } else { 0.0 };
+    let shows = shows.then(|| menus::shows(s).max_w(named.max(width * 0.4)));
     let key = Some(width - named - 28.0).filter(|room| *room >= LEAST_KEY).and_then(|room| colors::across(s, room));
     row()
         .w(width)
@@ -81,18 +83,8 @@ fn second(s: &State, width: f32) -> El {
 
 /// What opens the rest: the week, the layers, places to go, and the tools and settings.
 fn side_buttons(s: &State) -> El {
-    let t = s.theme;
-    let layers = el()
-        .child(side(t, "layers", "Layers", "Layers", icon(LAYERS, t.ink())).on_press(|s: &mut State| toggle(s, Open::Layers)))
-        .children(badge(layers::how_many_on(s)).map(|badge| badge.absolute(40.0, -5.0).inert()));
-    let here = side(t, "go-to", "Go to", "Go to a place or a radar", icon(HERE, t.ink())).on_press(|s: &mut State| toggle(s, Open::GoTo));
-    let more = side(t, "more", "More", "Tools and settings", icon(MORE, t.ink())).on_press(|s: &mut State| toggle(s, Open::Map));
     let buttons = if is_sideways(s) { row() } else { col() };
-    let week = side(t, "week", "7 days", "Next 7 days", week::sign(t, 25.0)).on_press(|s: &mut State| {
-        (s.list_open, s.selected) = (false, None);
-        s.toggle_week();
-    });
-    buttons.key("side").gap(EDGE).child(week).child(layers).child(here).child(more)
+    buttons.key("side").gap(EDGE).children(side::buttons(s))
 }
 
 /// Where the tabs along the side end, when the phone is on its side.

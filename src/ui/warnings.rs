@@ -45,11 +45,7 @@ pub fn panel(s: &State) -> El {
     let list = col()
         .key("list")
         .w_full()
-        .shrink()
-        .min_h(0.0)
-        .padding(6.0)
         .gap(1.0)
-        .scroll(ScrollSpec::default())
         .children(trust)
         .children(ahead)
         .children(personal.then(|| heading(t, "Your places")))
@@ -61,8 +57,8 @@ pub fn panel(s: &State) -> El {
         .children(other_warnings(s, "On land", &parts.land))
         .children(other_warnings(s, "At sea", &parts.sea))
         .children(left_out);
-    let panel = solid(glass(t, col().child(list))).key("warning-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("warning-place").absolute((s.window[0] - PANEL_W - MARGIN).max(0.0), 52.0).frame_motion(Anim::INSTANT).child(panel)
+    let panel = side::panel(s, "warning-panel", "Warnings", None, list, |s| s.list_open = false).max_h(side_h(s));
+    el().key("warning-place").absolute(side::left(s) - BESIDE - PANEL_W, side::TOP).frame_motion(Anim::INSTANT).child(panel)
 }
 
 fn note(words: String, color: Color) -> El {

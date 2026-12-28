@@ -1,116 +1,15 @@
-//! What the phone's controls are put together from: buttons a finger can hit, what the view
-//! shows and where it's from, and the small print on the map.
+//! What the phone's controls are put together from: buttons a finger can hit, where the picture is
+//! from, and the small print on the map.
 
+use super::super::icons::{DOWN, icon};
+use super::super::top_bar::Showing;
 use super::*;
 
-// ---- pictures on buttons
-
-pub const RADAR: &str = "M12 21A9 9 0 1 1 21 12M12 16.6A4.6 4.6 0 1 1 16.6 12M12 12L18.6 5.4";
-pub const CLOUD: &str = "M7 18.5H17A4 4 0 0 0 17.6 10.6A6 6 0 0 0 6.2 9.8A4.4 4.4 0 0 0 7 18.5Z";
-pub const DROP: &str = "M12 3.5C12 3.5 6 10.2 6 14.8A6 6 0 0 0 18 14.8C18 10.2 12 3.5 12 3.5Z";
-pub const AHEAD: &str = "M19.4 9.4A8 8 0 1 0 19.8 13.6M19.8 4.8V9.6H15M12 7.8V12.2L15 14.4";
-pub const LAYERS: &str = "M12 4L21 9L12 14L3 9ZM3.6 13.6L12 18.3L20.4 13.6";
-pub const HERE: &str =
-    "M12 5.5A6.5 6.5 0 1 1 12 18.5A6.5 6.5 0 1 1 12 5.5ZM12 2V5.5M12 18.5V22M2 12H5.5M18.5 12H22M12 11.4A0.6 0.6 0 1 1 12 12.6A0.6 0.6 0 1 1 12 11.4Z";
-pub const MORE: &str = "M5 7H19M5 12H19M5 17H19";
-pub const CLOSE: &str = "M7 7L17 17M17 7L7 17";
-pub const BACK: &str = "M14.5 5.5L8 12L14.5 18.5";
-pub const ONWARD: &str = "M9.5 5.5L16 12L9.5 18.5";
-pub const UP: &str = "M6 14.5L12 8.5L18 14.5";
-pub const DOWN: &str = "M6 9.5L12 15.5L18 9.5";
-
-pub fn icon(path: &'static str, color: Color) -> El {
-    canvas(Shape::new().stroke_svg(path, 1.8, LineCap::Round, color)).size(24.0, 24.0)
-}
-
-/// The four things the map can show, one at a time.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Showing {
-    Radar,
-    Satellite,
-    Rainfall,
-    Forecast,
-}
-
-impl Showing {
-    pub const ALL: [Self; 4] = [Self::Radar, Self::Satellite, Self::Rainfall, Self::Forecast];
-
-    pub fn now(s: &State) -> Self {
-        if s.forecast.on {
-            Self::Forecast
-        } else if s.rainfall.shown.is_some() {
-            Self::Rainfall
-        } else if s.is_satellite_view() {
-            Self::Satellite
-        } else {
-            Self::Radar
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Radar => "Radar",
-            Self::Satellite => "Satellite",
-            Self::Rainfall => "Rainfall",
-            Self::Forecast => "Forecast",
-        }
-    }
-
-    pub fn picture(self) -> &'static str {
-        match self {
-            Self::Radar => RADAR,
-            Self::Satellite => CLOUD,
-            Self::Rainfall => DROP,
-            Self::Forecast => AHEAD,
-        }
-    }
-
-    pub fn show(self, s: &mut State) {
-        s.close_menu();
-        if Self::now(s) == self {
-            return;
-        }
-        match self {
-            Self::Radar => s.show_radar(),
-            Self::Satellite => s.show_satellite(),
-            Self::Rainfall => s.show_last_rainfall(),
-            Self::Forecast => s.show_forecast(),
-        }
-    }
-
-    /// Its tab's colour and that of what's on it. Forecasts are violet wherever they're named, as on the Mac.
-    pub fn colors(self, t: Theme, on: bool) -> (Color, Color) {
-        match self {
-            _ if !on => (t.tint(0.0), t.soft()),
-            Self::Forecast => (t.forecast(), Color::srgb(0xffffff)),
-            _ => (t.tint(0.14), t.ink()),
-        }
-    }
-}
-
 // ---- buttons
-
-pub const SIDE: f32 = 54.0;
 
 /// Something to press, at least as large as a fingertip. The caller says how wide it is and what's in it.
 pub fn touch(key: impl Into<String>, spoken: impl Into<String>) -> El {
     row().key(key.into()).role("button").label(spoken.into()).min_h(TOUCH).min_w(TOUCH).items_center().justify_center().focusable(true)
-}
-
-/// A button at the side of the map, with its name under its picture.
-pub fn side(t: Theme, key: &'static str, name: &'static str, spoken: &'static str, picture: El) -> El {
-    let named = text(name).font(bar_font(11.0, 600.0)).color(t.ink());
-    let inside = col().items_center().child(picture).child(named);
-    glass(t, touch(key, spoken).size(SIDE, SIDE).press(t.tint(0.1)).child(inside)).radius(16.0)
-}
-
-/// How many are on, for a corner of a button.
-pub fn badge(count: usize) -> Option<El> {
-    if count == 0 {
-        return None;
-    }
-    let number = text(count.to_string()).font(TextStyle::new(11.0, 650.0)).color(Color::srgb(0xffffff));
-    Some(row().h(18.0).min_w(18.0).px(5.0).items_center().justify_center().radius(9.0).fill(Color::srgb(menus::BADGE)).child(number))
 }
 
 /// Where the picture is from: the radar, or the model and its run. A press chooses another.
@@ -154,44 +53,6 @@ fn pill(t: Theme, key: &'static str, spoken: String, words: El) -> El {
 
 pub fn two_lines(first: El, second: String, color: Color) -> El {
     col().shrink().min_w(0.0).child(first.truncate()).child(text(second).font(bar_font(12.0, 480.0)).color(color).truncate())
-}
-
-/// What the view shows now, which opens the choice of others.
-pub fn shows(s: &State) -> El {
-    let (t, open) = (s.theme, s.is_open(Open::Fields));
-    let name = shown_name(s);
-    touch("shows", format!("Showing {name}. Choose something else"))
-        .pl(12.0)
-        .pr(4.0)
-        .gap(2.0)
-        .radius(12.0)
-        .fill(t.tint(if open { 0.16 } else { 0.08 }))
-        .press(t.tint(0.1))
-        .on_press(|s: &mut State| toggle(s, Open::Fields))
-        .child(text(name).font(bar_font(14.0, 600.0)).color(t.ink()).shrink().min_w(0.0).truncate())
-        .child(icon(UP, t.soft()))
-}
-
-pub fn shown_name(s: &State) -> String {
-    match Showing::now(s) {
-        Showing::Forecast => s.forecast.field().short_name().to_owned(),
-        Showing::Rainfall => format!("{} hours", s.rainfall.shown.map_or(24, Period::hours)),
-        Showing::Satellite => s.layers.clouds.name().to_owned(),
-        Showing::Radar => s.shown_product().name().to_owned(),
-    }
-}
-
-/// One of a few to choose from.
-pub fn chip(t: Theme, shown: impl Into<String>, spoken: &'static str, on: bool) -> El {
-    touch(spoken, spoken)
-        .role("radio")
-        .checked(on)
-        .min_h(44.0)
-        .px(12.0)
-        .radius(11.0)
-        .fill(if on { t.chosen() } else { t.tint(0.0) })
-        .press(t.tint(0.08))
-        .child(text(shown.into()).font(bar_font(14.0, if on { 620.0 } else { 520.0 })).color(if on { t.ink() } else { t.soft() }))
 }
 
 // ---- small print on the map

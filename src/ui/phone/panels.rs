@@ -35,9 +35,9 @@ pub fn open(s: &State) -> Option<El> {
         let (site, on) = (radar.site, std::ptr::eq(radar.site, s.site));
         let name = format!("{}{}", site.name, if site.is_airport() { ", airport radar" } else { "" });
         let about = format!("{} away, sees from about {} up", s.units.rough_distance(radar.metres), s.units.height(radar.beam_m));
-        sheets::choice(s.theme, name, Some(about), on, true).on_press(move |s: &mut State| s.show_from(site))
+        rows::choice(s.theme, name, Some(about), on, true).on_press(move |s: &mut State| s.show_from(site))
     });
-    Some(sheets::shut_by(s, "Radars that see this spot", None, sheets::group(s.theme).children(rows), State::close_nearby_card))
+    Some(sheets::shut_by(s, "Radars that see this spot", None, rows::group(s.theme).children(rows), State::close_nearby_card))
 }
 
 /// How wide what's in a sheet is.
@@ -63,7 +63,7 @@ fn section_sheet(s: &State) -> Option<El> {
         body = body.child(say(note, color));
     }
     // The bar that has this is under the sheet.
-    let shows = (!is_sideways(s)).then(|| el().pt(4.0).child(row().child(parts::shows(s))));
+    let shows = (!is_sideways(s)).then(|| el().pt(4.0).child(row().child(menus::shows(s))));
     let name = format!("{} from the side", s.product.name());
     Some(sheets::shut_by(s, name, None, body.children(shows), |s| s.section = None))
 }

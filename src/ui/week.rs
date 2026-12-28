@@ -291,30 +291,6 @@ fn bar(t: Theme, day: &Day, range: Option<[f64; 2]>, w: f32) -> El {
 
 // ---- where it goes
 
-/// The panel on a computer, where the saved places have theirs.
-pub fn panel(s: &State) -> El {
-    let t = s.theme;
-    let close = row()
-        .key("close-week")
-        .role("button")
-        .label("Close")
-        .size(26.0, 26.0)
-        .items_center()
-        .justify_center()
-        .radius(8.0)
-        .hover(t.tint(0.08))
-        .press(t.tint(0.12))
-        .focusable(true)
-        .on_press(|s: &mut State| s.close_week())
-        .child(canvas(Shape::new().stroke_svg("M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5", 1.3, LineCap::Round, t.soft())).size(12.0, 12.0));
-    let name = text(title(s)).key("week-of").role("heading").font(TextStyle::new(15.0, 640.0)).color(t.ink()).shrink().min_w(0.0).truncate();
-    let next = text("Next 7 days").font(BODY).color(t.soft());
-    let head = row().w_full().pl(14.0).pr(8.0).pt(9.0).pb(3.0).gap(8.0).items_center().child(name).child(next).child(spacer()).child(close);
-    let list = col().key("week-list").w_full().shrink().min_h(0.0).px(8.0).pb(10.0).scroll(ScrollSpec::default()).child(body(s, PANEL_W - 16.0));
-    let surface = solid(glass(t, col().child(head).child(list))).key("week-panel").w(PANEL_W).max_h(side_h(s)).clip_rounded(13.0);
-    el().key("week-place").absolute((beside_list(s) - PANEL_W).max(MARGIN), 52.0).frame_motion(Anim::INSTANT).child(surface)
-}
-
 /// The picture on whatever opens it.
 pub fn sign(t: Theme, size: f32) -> El {
     picture(t, Kind::PartlyCloudy, true, size)

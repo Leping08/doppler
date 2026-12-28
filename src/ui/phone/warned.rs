@@ -1,7 +1,8 @@
 //! Warnings on a phone: the button that counts them, the list, and one opened. Tornado, severe thunderstorm and flash flood
 //! warnings are solid blocks of their colour wherever they appear, and nothing else is.
 
-use super::parts::{BACK, icon, touch, two_lines};
+use super::super::icons::{BACK, DOWN, ONWARD, UP, icon};
+use super::parts::{touch, two_lines};
 use super::*;
 use crate::panel;
 
@@ -163,7 +164,7 @@ fn elsewhere(s: &State) -> Option<El> {
         .radius(12.0)
         .border(1.5, t.tint(0.16))
         .press(t.tint(0.09));
-    Some(row.on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view(ELSEWHERE)).child(words).child(icon(parts::DOWN, t.soft())))
+    Some(row.on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view(ELSEWHERE)).child(words).child(icon(DOWN, t.soft())))
 }
 
 // ---- the list
@@ -182,10 +183,10 @@ pub fn list(s: &State) -> El {
         .children(trust)
         .children(ahead)
         .children(elsewhere(s))
-        .children(personal.then(|| sheets::title(t, "At your places")))
+        .children(personal.then(|| rows::title(t, "At your places")))
         .children(parts.yours.iter().map(|yours| warning_row(s, yours.warning, Some(yours))))
         .children(listed.unchecked.clone().map(|words| note(words, t.amber())))
-        .children((personal && !parts.urgent.is_empty()).then(|| sheets::title(t, ELSEWHERE)))
+        .children((personal && !parts.urgent.is_empty()).then(|| rows::title(t, ELSEWHERE)))
         .children(parts.urgent.iter().map(|warning| warning_row(s, warning, None)))
         .children(watches(s, &parts.watches, &watched))
         .children(other_warnings(s, "Other warnings on land", &parts.land))
@@ -213,7 +214,7 @@ fn other_warnings(s: &State, name: &'static str, groups: &[panel::Group]) -> Vec
         return Vec::new();
     }
     let groups = groups.iter().flat_map(|group| group_rows(s, group));
-    std::iter::once(sheets::title(s.theme, name)).chain(groups).collect()
+    std::iter::once(rows::title(s.theme, name)).chain(groups).collect()
 }
 
 /// The warnings of one name, which a long group keeps under a line that shows or hides them.
@@ -240,7 +241,7 @@ fn fold(t: Theme, key: &str, color: Color, name: String, open: bool) -> El {
         .child(el().w(5.0).h(24.0).radius(2.5).fill(color))
         .child(text(name).font(font(15.0, 540.0)).color(t.ink()))
         .child(spacer())
-        .child(icon(if open { parts::UP } else { parts::DOWN }, t.soft()))
+        .child(icon(if open { UP } else { DOWN }, t.soft()))
 }
 
 /// A warning in the list: a block of colour if it stands out, and otherwise a plain row with a stripe.
@@ -357,6 +358,6 @@ pub fn at_a_place(s: &State, width: f32) -> Option<El> {
         .py(4.0)
         .gap(6.0)
         .on_press(move |s: &mut State| s.select(&key));
-    let bar = bar.child(words.grow(1.0)).child(icon(parts::ONWARD, dark));
+    let bar = bar.child(words.grow(1.0)).child(icon(ONWARD, dark));
     Some(glass(t, bar).fill(rgb(t.warning(yours.warning.kind))).radius(14.0))
 }
