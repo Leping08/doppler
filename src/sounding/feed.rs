@@ -4,13 +4,14 @@
 //! <https://nomads.ncep.noaa.gov/info.php?page=gribfilter>. A person who clicks around a map can ask as fast as a script.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use super::block::Block;
 use super::source::Ask;
 use crate::net::Result;
 use crate::recovery::{Connection, Woke};
+use crate::threads;
 
 /// From the start of one request to the next.
 const APART: Duration = Duration::from_secs(10);
@@ -46,9 +47,7 @@ pub enum Update {
 }
 
 pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Tell> {
-    let (tx, tells) = channel();
-    std::thread::Builder::new().name("soundings".into()).spawn(move || run(&tells, publish)).expect("spawn the soundings thread");
-    tx
+    threads::listen("soundings", move |tells| run(&tells, publish))
 }
 
 /// What a reply comes to.

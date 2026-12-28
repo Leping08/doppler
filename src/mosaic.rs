@@ -6,13 +6,15 @@
 use std::io::{BufReader, Read};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use crate::feed::{HISTORY_SECONDS, parallel, tags};
 use crate::geo::Point;
 use crate::net::{Client, Result};
+use crate::polling::Show;
 use crate::recovery::{Connection, Woke};
+use crate::threads;
 
 pub const BUCKET: &str = "https://noaa-mrms-pds.s3.amazonaws.com";
 const PRODUCT: &str = "MergedBaseReflectivityQC_00.50";
@@ -66,30 +68,6 @@ pub enum Update {
     /// Every picture held, oldest first, and whether the past hour is all there.
     Pictures(Vec<Mosaic>, bool),
     Offline,
-}
-
-/// What the national feed should do.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Show {
-    On,
-    /// The view has left. Its pictures are dropped after a while.
-    Off,
-    /// No one is looking. Keep the pictures, but fetch no more.
-    Paused,
-    /// Time or the network was lost: try now, if it's on.
-    Again,
-}
-
-impl Show {
-    pub fn of(on: bool) -> Self {
-        if on { Self::On } else { Self::Off }
-    }
-
-    pub fn hear(&mut self, ask: Self) {
-        if ask != Self::Again {
-            *self = ask;
-        }
-    }
 }
 
 /// The mosaic covers the lower 48 states and their surroundings.
@@ -189,9 +167,7 @@ fn halved(codes: &[u8], cols: usize) -> Vec<u8> {
 
 /// Starts the thread. Tell it when the national view is on show, and when it isn't.
 pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Show> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::Builder::new().name("mosaic".into()).spawn(move || run(&rx, publish)).expect("spawn the mosaic thread");
-    tx
+    threads::listen("mosaic", move |asks| run(&asks, publish))
 }
 
 fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {

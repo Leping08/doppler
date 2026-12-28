@@ -11,7 +11,7 @@ use rune::{NetworkKind, NetworkStatus, PowerEvent, Tx};
 
 use crate::feed::Want;
 use crate::layers::Layer;
-use crate::mosaic::Show;
+use crate::polling::Show;
 use crate::net::Client;
 use crate::palette::Moment;
 use crate::sweep::{Format, Scan, Sweep};

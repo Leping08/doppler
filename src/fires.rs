@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use rune::AppHandle;
@@ -14,9 +14,9 @@ use serde_json::Value;
 
 use crate::State;
 use crate::geo::{Camera, ORIGIN, Point, on_map};
-use crate::mosaic::Show;
 use crate::net::{Client, Result};
-use crate::recovery::{Connection, Woke, now_ms};
+use crate::polling::{self, Poll, Show};
+use crate::recovery::{Connection, now_ms};
 
 const SERVICE: &str = "https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services";
 /// Wildfires and groups of them that no one has called out, contained or controlled, largest first.
@@ -249,93 +249,57 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, asks) = mpsc::channel();
     let heard = app.clone();
-    let publish = move |update| heard.update(move |s, _| s.fires.hear(update));
-    std::thread::Builder::new().name("fires".into()).spawn(move || run(&asks, publish)).expect("spawn the fires thread");
+    let feed = polling::start::<Known>(move |update| heard.update(move |s, _| s.fires.hear(update)));
     app.update(move |s, _| {
-        s.fires.feed = Some(tx);
+        s.fires.feed = Some(feed);
         s.tend_fires();
     });
-}
-
-fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let mut connection = Connection::unnamed();
-    let mut show = Show::Off;
-    let mut known = Known::default();
-    loop {
-        // Turning the layer off and on again doesn't ask any sooner.
-        let left = known.answered.map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
-        let pause = match show {
-            Show::On if left.is_zero() => match known.renew(&connection.client, &publish) {
-                Ok(()) => {
-                    connection.worked();
-                    POLL
-                }
-                Err(error) => {
-                    eprintln!("fires: {error}");
-                    // From twenty seconds to five minutes. Nothing here is as pressing as the warnings.
-                    connection.failed() * 10
-                }
-            },
-            Show::On => left,
-            _ => POLL,
-        };
-        match connection.wait(asks, pause) {
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask == Show::Again {
-                        connection.reconnect();
-                        known.answered = None;
-                    }
-                    show.hear(ask);
-                }
-            }
-            Woke::Slept => known.answered = None,
-            Woke::Due => {}
-            Woke::Quit => return,
-        }
-    }
 }
 
 /// What the feed has from the service so far.
 #[derive(Default)]
 struct Known {
-    /// When it last had an answer to everything it asked.
-    answered: Option<Instant>,
     outlined: Option<Instant>,
     tag: Option<String>,
     fires: Vec<Fire>,
 }
 
-impl Known {
-    fn renew(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<()> {
+impl Poll for Known {
+    type Update = Update;
+
+    const NAME: &'static str = "fires";
+    const EVERY: Duration = POLL;
+    /// From twenty seconds to five minutes.
+    const PATIENCE: u32 = 10;
+
+    fn connect() -> Connection {
+        Connection::unnamed()
+    }
+
+    fn poll(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<bool> {
         let before = ids(&self.fires);
-        match fetch_fires(client, &mut self.tag) {
-            Ok(Some(all)) => self.fires = all,
-            Ok(None) => {}
-            Err(error) => {
-                publish(Update::Offline);
-                return Err(error);
-            }
-        }
+        self.renew_fires(client).inspect_err(|_| publish(Update::Offline))?;
         // Even one that's unchanged grows old.
         let count = self.fires.len();
         self.fires = current(std::mem::take(&mut self.fires), now_ms());
         let ids = ids(&self.fires);
-        publish(if ids == before && count == ids.len() && self.outlined.is_some() { Update::Same } else { Update::Fires(self.fires.clone()) });
+        let same = ids == before && count == ids.len() && self.outlined.is_some();
+        publish(if same { Update::Same } else { Update::Fires(self.fires.clone()) });
         if !ids.is_subset(&before) || self.outlined.is_none_or(|at| at.elapsed() >= OUTLINES_EVERY) {
             self.outlined = None;
-            match fetch_outlines(client, &ids) {
-                Ok(burned) => publish(Update::Burned(burned)),
-                Err(error) => {
-                    publish(Update::NoOutlines);
-                    return Err(error);
-                }
-            }
+            publish(Update::Burned(fetch_outlines(client, &ids).inspect_err(|_| publish(Update::NoOutlines))?));
             self.outlined = Some(Instant::now());
         }
-        self.answered = Some(Instant::now());
+        Ok(true)
+    }
+}
+
+impl Known {
+    fn renew_fires(&mut self, client: &Client) -> Result<()> {
+        if let Some(fires) = fetch_fires(client, &mut self.tag)? {
+            self.fires = fires;
+        }
         Ok(())
     }
 }

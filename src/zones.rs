@@ -5,13 +5,14 @@
 //! wind, heat and coasts, and a fire weather zone for red flag warnings. At sea it has only a forecast zone.
 
 use std::collections::HashMap;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
 use crate::geo::Point;
 use crate::net::{Client, Result};
+use crate::threads;
 
 const RETRY: Duration = Duration::from_secs(60);
 /// The service has said it doesn't cover a place. It's sometimes wrong, so it's asked again.
@@ -86,8 +87,7 @@ impl Finder {
     /// `publish` hears the coordinates asked about and their zones: none for a place the service
     /// doesn't cover, and `None` when it can't be asked. Then their time zone, such as `America/Chicago`.
     pub fn start(publish: impl Fn(String, Option<Vec<String>>, Option<String>) + Send + 'static) -> Self {
-        let (ask, asked) = channel::<String>();
-        let answer = move || {
+        let answer = move |asked: Receiver<String>| {
             let client = Client::new();
             for at in asked {
                 let answer = client.text(&about(&at));
@@ -100,8 +100,7 @@ impl Finder {
                 publish(at, found.ok(), time_zone);
             }
         };
-        std::thread::Builder::new().name("zone-finder".into()).spawn(answer).expect("spawn the zone thread");
-        Self { ask, asked: HashMap::new(), found: HashMap::new() }
+        Self { ask: threads::listen("zone-finder", answer), asked: HashMap::new(), found: HashMap::new() }
     }
 
     /// An answer is on its way.
@@ -174,6 +173,8 @@ fn time_zone(json: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     #[test]
@@ -241,7 +242,7 @@ mod tests {
     #[test]
     #[ignore = "asks the Weather Service"]
     fn the_service_gives_time_zones() {
-        let (tell, told) = channel();
+        let (tell, told) = mpsc::channel();
         let mut finder = Finder::start(move |at, zones, time_zone| tell.send((at, zones.is_some(), time_zone)).unwrap());
         // Anchorage, to two decimals as for the middle of the view, then the Gulf and Toronto.
         for (at, zones, time_zone) in [("61.20,-149.90", true, Some("America/Anchorage")), ("27.0000,-90.0000", true, Some("America/Chicago")), ("43.6500,-79.3800", true, None)] {
@@ -257,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_place_is_asked_about_once_until_that_fails() {
-        let (ask, asked) = channel();
+        let (ask, asked) = mpsc::channel();
         let mut finder = Finder { ask, asked: HashMap::new(), found: HashMap::new() };
         let (at, start) = ("35.4676,-97.5164", Instant::now());
         finder.find(at.into(), start);
@@ -277,7 +278,7 @@ mod tests {
 
     #[test]
     fn zones_are_looked_up_again_each_day_and_sooner_when_one_is_lacking() {
-        let (ask, asked) = channel();
+        let (ask, asked) = mpsc::channel();
         let mut finder = Finder { ask, asked: HashMap::new(), found: HashMap::new() };
         let (at, start) = ("35.4676,-97.5164", Instant::now());
         let zones = ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned);

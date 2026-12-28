@@ -13,6 +13,7 @@ use super::cache::{Cache, Label};
 use super::{Heard, Key, Source, Tile, mvt};
 use crate::net::{self, Client, Result};
 use crate::recovery::{now_ms, retry_after};
+use crate::threads;
 
 /// How many tiles of a source are fetched at once.
 const WORKERS: usize = 4;
@@ -109,7 +110,7 @@ pub(super) fn start(publish: impl Fn(Heard) + Clone + Send + 'static) -> Feed {
     for source in Source::ALL {
         for _ in 0..WORKERS {
             let (desk, publish) = (desk.clone(), publish.clone());
-            std::thread::Builder::new().name("map tiles".into()).spawn(move || desk.work(source, &publish)).expect("spawn a map tile thread");
+            threads::start("map tiles", move || desk.work(source, &publish));
         }
     }
     Feed(desk)

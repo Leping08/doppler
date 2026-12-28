@@ -279,6 +279,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `measuring.rs` measures between two points, and draws the line that `section.rs` slices along.
 - `motion.rs` works out how storms here are moving, which storm-relative velocity takes off.
 - `picker.rs` searches for a radar by name or code.
+- `polling.rs` asks a service the same thing every so often while its layer is on show. The stations, wildfires and hurricanes
+  each say what to ask and how often.
+- `threads.rs` starts the threads that work beside the window.
 - `playback.rs` plays, pauses and steps through the past hour. It goes by the clock: a frame stays for as long
   as the real gap to the next has earned, though a long gap holds it only so long, and the hour takes about as
   long as ever. It also holds the speed and what happens at the end, which a forecast shares. A forecast never

@@ -10,16 +10,16 @@ mod shapefile;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use rune::AppHandle;
 
 use crate::State;
 use crate::geo::{Camera, Point};
-use crate::mosaic::Show;
-use crate::net::Result;
-use crate::recovery::{Connection, Woke, now_ms};
+use crate::net::{Client, Result};
+use crate::polling::{self, Poll, Show};
+use crate::recovery::{Connection, now_ms};
 use crate::stations::KNOT;
 use advisory::Listed;
 
@@ -509,59 +509,30 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, asks) = mpsc::channel();
     let heard = app.clone();
-    let publish = move |update| heard.update(move |s, _| s.hurricanes.hear(update));
-    std::thread::Builder::new().name("hurricanes".into()).spawn(move || run(&asks, publish)).expect("spawn the hurricanes thread");
+    let feed = polling::start::<Held>(move |update| heard.update(move |s, _| s.hurricanes.hear(update)));
     app.update(move |s, _| {
-        s.hurricanes.feed = Some(tx);
+        s.hurricanes.feed = Some(feed);
         s.tend_hurricanes();
     });
 }
 
-fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let mut connection = Connection::patient();
-    let (mut show, mut held) = (Show::Off, Held::default());
-    let mut answered: Option<Instant> = None;
-    loop {
-        // Turning the layer off and on again doesn't ask any sooner.
-        let left = answered.map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
-        let pause = match show {
-            Show::On if left.is_zero() => match held.look(&|url, tag| connection.client.bytes_unless(url, tag)) {
-                Ok(whole) => {
-                    publish(Update::Storms(held.storms(), held.unread));
-                    if whole {
-                        answered = Some(Instant::now());
-                        connection.worked();
-                        POLL
-                    } else {
-                        connection.failed() * 4
-                    }
-                }
-                Err(error) => {
-                    eprintln!("hurricanes: {error}");
-                    publish(Update::Offline);
-                    // Advisories are hours apart.
-                    connection.failed() * 4
-                }
-            },
-            Show::On => left,
-            _ => POLL,
-        };
-        match connection.wait(asks, pause) {
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask == Show::Again {
-                        connection.reconnect();
-                        answered = None;
-                    }
-                    show.hear(ask);
-                }
-            }
-            Woke::Slept => answered = None,
-            Woke::Due => {}
-            Woke::Quit => return,
-        }
+impl Poll for Held {
+    type Update = Update;
+
+    const NAME: &'static str = "hurricanes";
+    const EVERY: Duration = POLL;
+    /// Advisories are hours apart.
+    const PATIENCE: u32 = 4;
+
+    fn connect() -> Connection {
+        Connection::patient()
+    }
+
+    fn poll(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<bool> {
+        let whole = self.look(&|url, tag| client.bytes_unless(url, tag)).inspect_err(|_| publish(Update::Offline))?;
+        publish(Update::Storms(self.storms(), self.unread));
+        Ok(whole)
     }
 }
 

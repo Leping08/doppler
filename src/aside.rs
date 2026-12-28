@@ -1,7 +1,7 @@
 //! Going between the radar, the satellite, rainfall and forecasts, and what each leaves to come back to.
 
 use crate::feed::Want;
-use crate::mosaic::Show;
+use crate::polling::Show;
 use crate::rotation::Meter;
 use crate::section::Section;
 use crate::{Link, State};

@@ -17,10 +17,10 @@ use super::ensemble::Counted;
 use super::picture::{Picture, assemble_since};
 use super::runs::Fault;
 use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
-use crate::State;
 use crate::feed::tags;
 use crate::net::{Client, Result, is_missing, is_passing};
 use crate::recovery::{Connection, Woke, now_ms, retry_after};
+use crate::{State, threads};
 
 const FETCHERS: usize = 5;
 /// Between looks for hours of a run that's still coming out, and for the next run once it's all out.
@@ -230,10 +230,10 @@ pub fn start(app: &AppHandle<State>) {
     let shared = Arc::new(Shared::default());
     let publish = |app: AppHandle<State>| move |update| app.update(move |s, _| s.hear_forecast(update));
     let (lister, renewed) = (publish(app.clone()), shared.clone());
-    std::thread::Builder::new().name("forecast runs".into()).spawn(move || keep_listing(&heard, &renewed, lister)).expect("spawn the forecast runs thread");
+    threads::start("forecast runs", move || keep_listing(&heard, &renewed, lister));
     for i in 0..FETCHERS {
         let (publish, shared) = (publish(app.clone()), shared.clone());
-        std::thread::Builder::new().name(format!("forecast {i}")).spawn(move || keep_fetching(&shared, publish)).expect("spawn a forecast thread");
+        threads::start(format!("forecast {i}"), move || keep_fetching(&shared, publish));
     }
     app.update(move |s, _| {
         s.forecast.feed = Some(Feed { asks, shared });

@@ -8,7 +8,7 @@
 mod product;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use rune::AppHandle;
@@ -18,7 +18,7 @@ use crate::geo::{Point, Site};
 use crate::level3::{BUCKET, stamp, starts};
 use crate::net::{Result, is_refusal};
 use crate::recovery::{Connection, Woke, now_ms};
-use crate::{Link, State};
+use crate::{Link, State, threads};
 
 const POLL: Duration = Duration::from_secs(20);
 const WORKERS: usize = 4;
@@ -274,11 +274,10 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, rx) = mpsc::channel();
     let heard = app.clone();
     let publish = move |site: &'static Site, update: Update| heard.update(move |s, _| s.hear_cells(site, update));
-    std::thread::Builder::new().name("cells".into()).spawn(move || run(&rx, publish)).expect("spawn the cells thread");
-    app.update(move |s, _| s.cells.feed = Some(tx));
+    let feed = threads::listen("cells", move |asks| run(&asks, publish));
+    app.update(move |s, _| s.cells.feed = Some(feed));
 }
 
 fn run(asks: &Receiver<Ask>, publish: impl Fn(&'static Site, Update)) {
@@ -428,6 +427,7 @@ mod tests {
     use crate::layers::Layer;
     use crate::geo::{self, Camera};
     use crate::motion::Motion;
+    use std::sync::mpsc;
     use std::sync::Mutex;
 
     const MINUTE: i64 = 60_000;

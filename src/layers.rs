@@ -3,7 +3,7 @@
 use rune::AppHandle;
 use serde::{Deserialize, Serialize};
 
-use crate::mosaic::Show;
+use crate::polling::Show;
 use crate::satellite::kind::Kind;
 use crate::{State, cells, fires, hurricanes, satellite, stations};
 

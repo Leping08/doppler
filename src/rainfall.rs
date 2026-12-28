@@ -4,7 +4,7 @@
 //! and the best of them, corrected by the most rain gauges, comes about an hour after that.
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use rune::AppHandle;
@@ -14,7 +14,7 @@ use crate::geo::{Camera, Point};
 use crate::mosaic::{BUCKET, Grid, NORTH, WEST, decode, time_of};
 use crate::net::{Client, Result};
 use crate::recovery::{Connection, Woke, now_ms};
-use crate::{Link, State};
+use crate::{Link, State, threads};
 
 const HOUR_MS: i64 = 3600 * 1000;
 /// The best total is under two hours old while all is well. One this old is late.
@@ -331,12 +331,11 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, asks) = mpsc::channel();
     let heard = app.clone();
     let publish = move |update| heard.update(move |s, _| if !s.staged { s.rainfall.hear(update) });
-    std::thread::Builder::new().name("rainfall".into()).spawn(move || run(&asks, publish)).expect("spawn the rainfall thread");
+    let feed = threads::listen("rainfall", move |asks| run(&asks, publish));
     app.update(move |s, _| {
-        s.rainfall.feed = Some(tx);
+        s.rainfall.feed = Some(feed);
         // A snapshot's made-up total stands in for the feed's.
         if !s.staged && s.rainfall.shown.is_some() {
             s.ask_rainfall();
@@ -514,6 +513,8 @@ pub fn example(period: Period, source: Source, center: Point, end_ms: i64) -> To
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
     use crate::measuring::Measure;
     use crate::menus::Open;

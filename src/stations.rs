@@ -5,16 +5,16 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use rune::AppHandle;
 
 use crate::State;
 use crate::geo::{Camera, MAX_ZOOM, MIN_ZOOM, PLACES, Point, on_map};
-use crate::mosaic::Show;
 use crate::net::{Client, Result};
-use crate::recovery::{Connection, Woke, now_ms};
+use crate::polling::{self, Poll, Show};
+use crate::recovery::{Connection, now_ms};
 
 const FILE: &str = "https://aviationweather.gov/data/cache/metars.cache.csv.gz";
 const POLL: Duration = Duration::from_secs(5 * 60);
@@ -171,54 +171,34 @@ enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, asks) = mpsc::channel();
     let heard = app.clone();
-    let publish = move |update| heard.update(move |s, _| s.stations.hear(update));
-    std::thread::Builder::new().name("stations".into()).spawn(move || run(&asks, publish)).expect("spawn the stations thread");
+    let feed = polling::start::<File>(move |update| heard.update(move |s, _| s.stations.hear(update)));
     app.update(move |s, _| {
-        s.stations.feed = Some(tx);
+        s.stations.feed = Some(feed);
         s.tend_stations();
     });
 }
 
-fn run(asks: &Receiver<Show>, publish: impl Fn(Update)) {
-    let mut connection = Connection::new();
-    let (mut show, mut tag) = (Show::Off, None);
-    let mut answered: Option<Instant> = None;
-    loop {
-        // Turning the layer off and on again doesn't fetch the file any sooner.
-        let left = answered.map_or(Duration::ZERO, |at| POLL.saturating_sub(at.elapsed()));
-        let pause = match show {
-            Show::On if left.is_zero() => match fetch(&connection.client, FILE, &mut tag) {
-                Ok(update) => {
-                    answered = Some(Instant::now());
-                    connection.worked();
-                    publish(update);
-                    POLL
-                }
-                Err(error) => {
-                    eprintln!("stations: {error}");
-                    publish(Update::Offline);
-                    // Nothing here is as pressing as the warnings.
-                    connection.failed() * 4
-                }
-            },
-            Show::On => left,
-            _ => POLL,
-        };
-        match connection.wait(asks, pause) {
-            Woke::Asked(asked) => {
-                for ask in asked {
-                    if ask == Show::Again {
-                        connection.reconnect();
-                    }
-                    show.hear(ask);
-                }
-            }
-            Woke::Slept => answered = None,
-            Woke::Due => {}
-            Woke::Quit => return,
-        }
+/// The file of every station's newest reading.
+#[derive(Default)]
+struct File {
+    tag: Option<String>,
+}
+
+impl Poll for File {
+    type Update = Update;
+
+    const NAME: &'static str = "stations";
+    const EVERY: Duration = POLL;
+    const PATIENCE: u32 = 4;
+
+    fn connect() -> Connection {
+        Connection::new()
+    }
+
+    fn poll(&mut self, client: &Client, publish: &impl Fn(Update)) -> Result<bool> {
+        publish(fetch(client, FILE, &mut self.tag).inspect_err(|_| publish(Update::Offline))?);
+        Ok(true)
     }
 }
 
@@ -442,6 +422,7 @@ fn in_words(code: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::layers::Layer;
+    use std::sync::mpsc;
     use std::io::Write;
 
     /// Nine rows of the real file from 15:00 UTC on 26 December 2026.

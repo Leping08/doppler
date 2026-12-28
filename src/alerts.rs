@@ -20,7 +20,7 @@ use crate::net::{Client, Result};
 use crate::places::Place;
 use crate::recovery::{Connection, Woke, now_ms};
 use crate::track::Track;
-use crate::{Link, State, panel, ui, zones};
+use crate::{Link, State, panel, threads, ui, zones};
 
 pub use crate::kinds::{Kind, Source};
 
@@ -222,7 +222,7 @@ pub fn start(source: Source, publish: impl Fn(i64, Option<List>) + Send + 'stati
         Source::Storms => "warning-feed",
         Source::Others => "other-warning-feed",
     };
-    std::thread::Builder::new().name(name.into()).spawn(poll).expect("spawn the warning thread");
+    threads::start(name, poll);
     tx
 }
 

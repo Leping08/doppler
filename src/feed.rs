@@ -4,7 +4,7 @@ mod airport;
 mod bucket;
 
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use bucket::{Bucket, TRIES, Volume, WORKERS, number_of};
@@ -14,6 +14,7 @@ use crate::geo::{Kind, Site};
 use crate::net::Result;
 use crate::recovery::{Connection, Woke, now_ms};
 use crate::sweep::{Builder, Scan, same_tilt};
+use crate::threads;
 
 const POLL: Duration = Duration::from_secs(2);
 /// A volume takes at most about 10 minutes; past this, look for the newest one again.
@@ -83,10 +84,8 @@ impl Feed {
 pub fn start(publish: impl Fn(&'static Site, Update) + Send + Sync + 'static) -> Feed {
     let publish: Arc<Publish> = Arc::new(publish);
     let spawn = |name: &str, begin: fn(Ask) -> Box<dyn Follow>| {
-        let (tx, rx) = mpsc::channel();
         let publish = publish.clone();
-        std::thread::Builder::new().name(name.into()).spawn(move || drive(&rx, &*publish, begin)).expect("spawn a feed thread");
-        tx
+        threads::listen(name, move |asks| drive(&asks, &*publish, begin))
     };
     Feed { live: spawn("radar-live", live), history: spawn("radar-history", history) }
 }

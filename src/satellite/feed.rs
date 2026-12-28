@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use rune::AppHandle;
@@ -11,10 +11,10 @@ use rune::AppHandle;
 use super::goes::{self, Bird, Entry, Squares, StormBox, Window};
 use super::nowcoast::{self, Feed};
 use super::{Drift, EARLIER_MS, LATER_MS, MOST, Origin, Picture, Plan, drift, fits};
-use crate::State;
 use crate::feed::parallel;
 use crate::net::Result;
 use crate::recovery::{Connection, Woke, now_ms};
+use crate::{State, threads};
 
 const POLL: Duration = Duration::from_secs(60);
 const WORKERS: usize = 3;
@@ -60,16 +60,15 @@ pub enum Update {
 }
 
 pub fn start(app: &AppHandle<State>) {
-    let (tx, rx) = mpsc::channel();
     let told = Arc::new(AtomicU64::new(0));
     let heard = app.clone();
     let publish = move |update| heard.update(move |s, _| s.hear_satellite(update));
     let showing = Arc::new(AtomicI64::new(i64::MAX));
     let shared = (told.clone(), showing.clone());
-    std::thread::Builder::new().name("satellite".into()).spawn(move || run(&rx, shared, publish)).expect("spawn the satellite thread");
+    let feed = threads::listen("satellite", move |asks| run(&asks, shared, publish));
     app.update(move |s, _| {
-        tx.send(s.satellite.asked.clone()).ok();
-        (s.satellite.feed, s.satellite.told, s.satellite.showing) = (Some(tx), told, showing);
+        feed.send(s.satellite.asked.clone()).ok();
+        (s.satellite.feed, s.satellite.told, s.satellite.showing) = (Some(feed), told, showing);
     });
 }
 

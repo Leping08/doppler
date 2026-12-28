@@ -3,7 +3,7 @@
 //! What it fetched is kept for as long as the Weather Service says, so going back to a place asks for nothing.
 
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::read::{self, Forecast, Links, Nowhere, Period, Spot};
 use crate::net::{self, Client, Result};
 use crate::recovery::{Connection, Woke, now_ms};
-use crate::{limits, zones};
+use crate::{limits, threads, zones};
 
 /// The hours take about 100 kB, and the rest less.
 const MOST_BYTES: u64 = 4 << 20;
@@ -50,9 +50,7 @@ pub enum Update {
 }
 
 pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Tell> {
-    let (tx, tells) = channel();
-    std::thread::Builder::new().name("week".into()).spawn(move || run(&tells, publish)).expect("spawn the week's thread");
-    tx
+    threads::listen("week", move |tells| run(&tells, publish))
 }
 
 /// Something fetched, and the time it was asked for and is good until.
@@ -250,6 +248,8 @@ fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
 
     const HOUR_MS: i64 = 3600 * 1000;
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     #[ignore = "asks the Weather Service"]
     fn the_service_gives_a_week_for_a_city_and_says_where_it_has_none() {
-        let (tx, updates) = channel();
+        let (tx, updates) = mpsc::channel();
         let feed = start(move |update| tx.send(update).unwrap());
         let heard = |at: &str| {
             let ask = Ask { at: at.into(), celsius: true };

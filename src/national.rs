@@ -3,7 +3,8 @@
 use std::sync::mpsc::Sender;
 
 use crate::geo::{self, Camera};
-use crate::mosaic::{self, Mosaic, Show, Update};
+use crate::mosaic::{self, Mosaic, Update};
+use crate::polling::Show;
 use crate::{FADE_SECONDS, History, Link, State};
 
 /// The national pictures held, and what their feed is doing.

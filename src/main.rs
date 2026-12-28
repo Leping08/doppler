@@ -49,6 +49,7 @@ mod picker;
 mod places;
 mod platform;
 mod playback;
+mod polling;
 mod prefs;
 mod radar;
 mod rainfall;
@@ -61,6 +62,7 @@ mod stations;
 mod sun;
 mod sweep;
 mod theme;
+mod threads;
 mod tiles;
 mod track;
 mod ui;
@@ -617,7 +619,7 @@ fn start_feeds(app: AppHandle<State>) {
         s.radar.feed = Some(feed);
         (s.warnings.storms.feed, s.warnings.others.feed) = (Some(storms_feed), Some(others_feed));
         s.mosaics.feed = Some(national_feed);
-        s.tell_national(mosaic::Show::of(s.mosaics.wanted));
+        s.tell_national(polling::Show::of(s.mosaics.wanted));
         s.ask();
     });
 }
