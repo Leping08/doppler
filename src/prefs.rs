@@ -171,8 +171,17 @@ pub struct Kept {
 
 impl Kept {
     pub fn load() -> Self {
-        let (saved, unreadable) = files::folder().map(|f| load(&f)).unwrap_or_default();
-        Self { saved, changing: None, unreadable, failed: false }
+        let (saved, unreadable) = files::folder().map(|folder| load(&folder)).unwrap_or_default();
+        Self { unreadable, ..Self::of(saved) }
+    }
+
+    fn of(saved: Prefs) -> Self {
+        Self { saved, changing: None, unreadable: false, failed: false }
+    }
+
+    fn store(&self, file: &Path, prefs: &Prefs) -> io::Result<()> {
+        let there = std::fs::read_to_string(file).ok();
+        files::replace(file, &to_json(prefs, there), self.unreadable)
     }
 
     /// Whether to save, asked about once a second: only for a change that has held since last time.
@@ -200,10 +209,7 @@ impl State {
             product: self.put_away.map_or(self.product, |[left, right]| self.focus().pick(left, right)),
             tilt: self.radar.tilt,
             // Until the map is laid out, it's still where it was left.
-            view: match self.size[0] == 0.0 {
-                true => self.kept.saved.view,
-                false => Some(View::of(self.bound_for(), self.size, self.national)),
-            },
+            view: if self.size[0] == 0.0 { self.kept.saved.view } else { Some(View::of(self.bound_for(), self.size, self.national)) },
             forecast: self.forecast.to_keep(),
             pace: self.playback.pace,
         }
@@ -233,10 +239,10 @@ impl State {
         if now == self.kept.saved && !self.kept.failed {
             return;
         }
-        let stored = files::folder().map(|f| f.join(FILE)).map(|f| files::replace(&f, &to_json(&now, std::fs::read_to_string(&f).ok()), self.kept.unreadable));
+        let stored = files::folder().is_some_and(|folder| self.kept.store(&folder.join(FILE), &now).is_ok());
         // A failure waits for the next change, or for quitting, before trying again.
         self.kept.saved = now;
-        if let Some(Ok(())) = stored {
+        if stored {
             (self.kept.unreadable, self.kept.failed) = (false, false);
         } else if !std::mem::replace(&mut self.kept.failed, true) {
             self.say("Couldn\u{2019}t save your settings. Changes will be lost when Doppler quits");
@@ -456,7 +462,7 @@ mod tests {
 
     /// The app as it opens with these settings, in a window of this size.
     fn reopened(prefs: Prefs, size: [f32; 2]) -> State {
-        let mut s = State::opened(Kept { saved: prefs, changing: None, unreadable: false, failed: false });
+        let mut s = State::opened(Kept::of(prefs));
         s.on_resize([0.0, 0.0, size[0], size[1]]);
         s
     }
@@ -489,7 +495,7 @@ mod tests {
 
     #[test]
     fn a_clicked_alert_still_opens_its_warning() {
-        let mut s = State::opened(Kept { saved: changed(), changing: None, unreadable: false, failed: false });
+        let mut s = State::opened(Kept::of(changed()));
         s.warnings.list = std::sync::Arc::new(crate::alerts::examples());
         let key = s.warnings.list.iter().find(|w| w.center().is_some()).unwrap().key.clone();
         s.notifications.clicked = Some(key.clone());
@@ -499,7 +505,7 @@ mod tests {
 
     #[test]
     fn a_change_is_saved_once_it_settles() {
-        let mut kept = Kept { saved: Prefs::default(), changing: None, unreadable: false, failed: false };
+        let mut kept = Kept::of(Prefs::default());
         let moved = |tilt: f32| Prefs { tilt, ..Prefs::default() };
         assert!(!kept.is_settled(moved(1.0)));
         assert!(!kept.is_settled(moved(2.0)), "still going");

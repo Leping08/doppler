@@ -11,6 +11,7 @@ use crate::playback::{Ending, Speed};
 use crate::rainfall::Period;
 use crate::recovery::now_ms;
 use crate::satellite::kind::Kind;
+use crate::theme::Theme;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -290,10 +291,13 @@ impl State {
     /// Runs a command from its key. One that the satellite's view has no use for says so instead: a menu shows it's dim, but
     /// a key shows nothing.
     pub fn run_or_explain(&mut self, command: Command, tx: &mut Tx) {
-        let reads_radar = matches!(command, Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells));
+        if !self.is_satellite_view() {
+            return self.run(command, tx);
+        }
         match command {
-            _ if !self.is_satellite_view() => self.run(command, tx),
-            _ if reads_radar => self.say("That needs the radar. Choose Radar at the top left"),
+            Command::HigherTilt | Command::LowerTilt | Command::Dealias | Command::Smooth | Command::Layer(Layer::Cells) => {
+                self.say("That needs the radar. Choose Radar at the top left")
+            }
             Command::Layer(Layer::Satellite) => self.say("This view is the clouds. Choose Radar at the top left to leave it"),
             _ => self.run(command, tx),
         }
@@ -323,7 +327,7 @@ impl State {
             Command::Places => self.is_open(Open::Places),
             Command::Warnings => self.list_open,
             Command::Layers => self.is_open(Open::Layers),
-            Command::Theme => self.theme == crate::Theme::Light,
+            Command::Theme => self.theme == Theme::Light,
             _ => return None,
         })
     }

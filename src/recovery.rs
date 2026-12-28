@@ -4,6 +4,7 @@
 //! time has passed. Setting a clock that stands still against the wall clock shows the gap, even if no
 //! wake event arrives.
 
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -45,7 +46,7 @@ struct Watch {
 }
 
 impl Watch {
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self { wall_ms: now_ms(), awake: platform::awake() }
     }
 
@@ -259,59 +260,74 @@ impl State {
     fn reconnect(&mut self) {
         self.hold_frame();
         if !self.machine.resting {
-            self.tell_radar(Want::Newest);
-            self.tell_national(Show::Again);
-            Layer::ALL.into_iter().for_each(|layer| self.retry_layer(layer));
-            self.tiles.again();
-            self.rainfall.tell(rainfall::Ask::Again);
-            if let Some(feed) = &self.forecast.feed {
-                feed.again();
-            }
-            self.sounding_again();
-            self.week_again();
+            self.retry_feeds();
         }
         if !(self.machine.resting && limits::HERE.rests_warnings) {
             self.warnings.ask_again();
         }
     }
 
-    /// Rests the radar feeds while the window has been out of sight for a while, and on a phone the warnings too.
+    /// Every feed but the warnings'.
+    fn retry_feeds(&mut self) {
+        self.tell_radar(Want::Newest);
+        self.tell_national(Show::Again);
+        Layer::ALL.into_iter().for_each(|layer| self.retry_layer(layer));
+        self.tiles.again();
+        self.rainfall.tell(rainfall::Ask::Again);
+        if let Some(feed) = &self.forecast.feed {
+            feed.again();
+        }
+        self.sounding_again();
+        self.week_again();
+    }
+
+    /// Rests the feeds once the window has been out of sight for a while, and has them go on when it's back.
     fn rest(&mut self, visible: bool, now_ms: i64) {
         if visible {
             self.machine.hidden_ms = None;
-            if std::mem::take(&mut self.machine.resting) {
-                // A scan that landed as the feeds went to rest is not a sign they're back.
-                (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
-                self.tell_radar(Want::Newest);
-                self.tell_national(Show::of(self.mosaics.wanted));
-                self.tend_stations();
-                self.tend_fires();
-                self.tend_hurricanes();
-                self.ask_rainfall();
-                self.tend_week();
-                if limits::HERE.rests_warnings {
-                    self.warnings.ask_again();
-                }
+            if self.machine.resting {
+                self.end_rest();
             }
         } else if now_ms - *self.machine.hidden_ms.get_or_insert(now_ms) > REST_AFTER_MS && !self.machine.resting {
-            self.machine.resting = true;
-            self.hold_frame();
-            // So that the window doesn't come back claiming to be live.
-            (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
-            self.tell_radar(Want::Nothing);
-            if limits::HERE.rests_warnings {
-                self.warnings.rest();
-            }
-            self.rainfall.tell(rainfall::Ask::Rest);
-            if self.mosaics.wanted {
-                self.tell_national(Show::Paused);
-            }
-            self.tend_stations();
-            self.tend_fires();
-            self.tend_hurricanes();
-            self.tend_week();
+            self.start_rest();
         }
         self.follow_cells(self.machine.resting);
+    }
+
+    /// Rests the radar feeds, and on a phone the warnings too.
+    fn start_rest(&mut self) {
+        self.machine.resting = true;
+        self.hold_frame();
+        // So that the window doesn't come back claiming to be live.
+        (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
+        self.tell_radar(Want::Nothing);
+        if limits::HERE.rests_warnings {
+            self.warnings.rest();
+        }
+        self.rainfall.tell(rainfall::Ask::Rest);
+        if self.mosaics.wanted {
+            self.tell_national(Show::Paused);
+        }
+        self.tend_stations();
+        self.tend_fires();
+        self.tend_hurricanes();
+        self.tend_week();
+    }
+
+    fn end_rest(&mut self) {
+        self.machine.resting = false;
+        // A scan that landed as the feeds went to rest is not a sign they're back.
+        (self.radar.link, self.mosaics.link) = (Link::Connecting, Link::Connecting);
+        self.tell_radar(Want::Newest);
+        self.tell_national(Show::of(self.mosaics.wanted));
+        self.tend_stations();
+        self.tend_fires();
+        self.tend_hurricanes();
+        self.ask_rainfall();
+        self.tend_week();
+        if limits::HERE.rests_warnings {
+            self.warnings.ask_again();
+        }
     }
 
     /// Runs the stations' feed only while they're on the map and someone may be looking.
@@ -340,7 +356,7 @@ pub fn outage(s: &mut State) {
         *code = (190.0 - 110.0 * away).max(0.0) as u8;
     }
     sweep.newest_ms = last;
-    let sweep = std::sync::Arc::new(sweep);
+    let sweep = Arc::new(sweep);
     let scan = |back: i64| Scan {
         id: ((9 - back) as u64, 0),
         tilt: s.radar.tilt,
@@ -392,15 +408,15 @@ mod tests {
 
     #[test]
     fn a_wait_ends_at_once_when_the_mac_turns_out_to_have_slept() {
-        let (tx, rx) = mpsc::channel::<u8>();
+        let (feed, asks) = mpsc::channel::<u8>();
         let mut watch = Watch::new();
         watch.wall_ms -= 3_600_000;
-        assert_eq!(wait(&rx, &mut watch, Duration::from_secs(600)), Woke::Slept);
-        assert_eq!(wait(&rx, &mut watch, Duration::ZERO), Woke::Due, "one sleep is told of once");
-        tx.send(7).unwrap();
-        assert_eq!(wait(&rx, &mut watch, Duration::from_secs(600)), Woke::Asked(7));
-        drop(tx);
-        assert_eq!(wait(&rx, &mut watch, Duration::from_secs(600)), Woke::Quit);
+        assert_eq!(wait(&asks, &mut watch, Duration::from_secs(600)), Woke::Slept);
+        assert_eq!(wait(&asks, &mut watch, Duration::ZERO), Woke::Due, "one sleep is told of once");
+        feed.send(7).unwrap();
+        assert_eq!(wait(&asks, &mut watch, Duration::from_secs(600)), Woke::Asked(7));
+        drop(feed);
+        assert_eq!(wait(&asks, &mut watch, Duration::from_secs(600)), Woke::Quit);
     }
 
     #[test]
@@ -412,7 +428,7 @@ mod tests {
 
     #[test]
     fn a_sleep_or_an_ask_starts_the_count_of_failures_again() {
-        let (tx, asks) = mpsc::channel::<u8>();
+        let (feed, asks) = mpsc::channel::<u8>();
         let mut connection = Connection::new();
         let seconds = |connection: &mut Connection| connection.failed().as_secs();
         assert_eq!([seconds(&mut connection), seconds(&mut connection)], [2, 4]);
@@ -421,7 +437,7 @@ mod tests {
         connection.watch.wall_ms -= 3_600_000;
         assert_eq!(connection.wait(&asks, Duration::from_secs(600)), Woke::Slept);
         assert_eq!(seconds(&mut connection), 2);
-        (1..=3).for_each(|ask| tx.send(ask).unwrap());
+        (1..=3).for_each(|ask| feed.send(ask).unwrap());
         assert_eq!(connection.wait(&asks, Duration::from_secs(600)), Woke::Asked(vec![1, 2, 3]));
         assert_eq!(seconds(&mut connection), 2);
         connection.worked();
@@ -493,7 +509,7 @@ mod tests {
     fn warnings_that_rest_ask_for_nothing_and_never_seem_up_to_date() {
         let mut s = State::new();
         s.set_links(Link::Live);
-        let (feed, told) = std::sync::mpsc::channel();
+        let (feed, told) = mpsc::channel();
         s.warnings.storms.feed = Some(feed);
         s.warnings.rest();
         assert_eq!((told.try_recv(), s.warnings.link()), (Ok(alerts::Ask::Rest), Link::Connecting));
@@ -519,7 +535,7 @@ mod tests {
         let format = Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 };
         let mut sweep = Sweep::new(Moment::Reflectivity, format);
         sweep.newest_ms = ms;
-        Update::Scans(vec![Scan { id: (ms as u64, 0), tilt: 0.5, start_ms: ms, sweeps: [Some(std::sync::Arc::new(sweep)), None, None, None, None] }])
+        Update::Scans(vec![Scan { id: (ms as u64, 0), tilt: 0.5, start_ms: ms, sweeps: [Some(Arc::new(sweep)), None, None, None, None] }])
     }
 
     #[test]

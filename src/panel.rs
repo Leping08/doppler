@@ -145,13 +145,8 @@ pub fn button(listed: &Listed, ahead: bool) -> Option<(Vec<Count>, String)> {
         (Link::Live, false) if incomplete => "Incomplete",
         (Link::Live, true) => "No warnings",
         (Link::Live, false) if crowded => "",
-        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) => {
-            if total() == 1 {
-                "Watch"
-            } else {
-                "Watches"
-            }
-        }
+        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) && total() == 1 => "Watch",
+        (Link::Live, false) if list.iter().all(|w| w.kind.is_watch()) => "Watches",
         (Link::Live, false) if total() == 1 => "Warning",
         (Link::Live, false) => "Warnings",
     };
@@ -194,9 +189,12 @@ pub fn trust_note(listed: &Listed, now: &Zoned) -> Option<(String, bool)> {
     let clock = |ms: i64| units::clock(Timestamp::from_millisecond(ms).unwrap_or_default(), now);
     let (storms, others) = (warnings.storms.at_ms, warnings.others.at_ms);
     // Never let a lost connection read as an all-clear.
-    let since = storms.map(|ms| others.map_or(ms, |other| ms.min(other))).map_or_else(String::new, |ms| match listed.alerts.is_empty() {
-        true => format!(" Last checked at {}. There may be new alerts since.", clock(ms)),
-        false => format!(" These are from {} and may be out of date.", clock(ms)),
+    let since = storms.map(|ms| others.map_or(ms, |other| ms.min(other))).map_or_else(String::new, |ms| {
+        if listed.alerts.is_empty() {
+            format!(" Last checked at {}. There may be new alerts since.", clock(ms))
+        } else {
+            format!(" These are from {} and may be out of date.", clock(ms))
+        }
     });
     Some(match warnings.link() {
         Link::Connecting if warnings.is_loading() && warnings.storms.link == Link::Live => ("Loading the rest of the warnings".to_owned(), false),
@@ -455,6 +453,7 @@ mod tests {
         let long: Vec<String> = parts.sea.iter().chain(&parts.land).filter(|g| g.is_long()).map(group_heading).collect();
         assert_eq!(long, ["96 gale warnings"]);
     }
+
     /// Doppler with these in force and the other warnings turned off.
     fn turned_off(list: Vec<Warning>) -> State {
         let mut s = State::new();

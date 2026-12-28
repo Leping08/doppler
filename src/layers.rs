@@ -185,9 +185,7 @@ impl State {
                 self.cells.selected = None;
                 self.follow_cells(false);
             }
-            Layer::Satellite => {
-                self.steer_satellite();
-            }
+            Layer::Satellite => self.steer_satellite(),
             Layer::Stations => self.tend_stations(),
             Layer::Fires => {
                 self.fires.selected = None;

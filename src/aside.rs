@@ -156,7 +156,7 @@ mod tests {
         assert!(!s.is_radar_hidden() && s.metering().is_some());
         s.show_forecast();
         assert!(s.metering().is_none());
-        s.choose(crate::palette::Product::Velocity);
+        s.choose(Product::Velocity);
         assert!(!s.forecast.on);
     }
 
@@ -318,9 +318,9 @@ mod tests {
 
     #[test]
     fn the_national_feed_rests_in_the_satellites_view() {
-        let (tx, asks) = std::sync::mpsc::channel();
+        let (feed, asks) = std::sync::mpsc::channel();
         let mut s = State::new();
-        (s.mosaics.feed, s.mosaics.wanted) = (Some(tx), true);
+        (s.mosaics.feed, s.mosaics.wanted) = (Some(feed), true);
         s.show_satellite();
         s.tell_national(Show::Again);
         s.show_radar();

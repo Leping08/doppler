@@ -107,7 +107,7 @@ impl State {
     /// Brings the menus up to date. Cheap when nothing in them has changed, so anything that may
     /// have changed them calls it: every poll, and what goes on while the window is closed.
     pub fn refresh_menu(&mut self) {
-        let looks: Vec<Look> = Command::ALL.iter().map(|&c| (self.is_on(c), self.can(c))).collect();
+        let looks = looks(self);
         let Some(menu) = self.menu.as_mut().filter(|m| m.shown != looks) else { return };
         if let Err(error) = menu.app.set_menu(items(&looks)) {
             eprintln!("menu: {error}");
@@ -127,6 +127,11 @@ impl State {
         // Without a window nothing polls.
         self.refresh_menu();
     }
+}
+
+/// How each of [`Command::ALL`] looks now.
+fn looks(s: &State) -> Vec<Look> {
+    Command::ALL.iter().map(|&command| (s.is_on(command), s.can(command))).collect()
 }
 
 /// Every item, given the looks of [`Command::ALL`].
@@ -169,16 +174,16 @@ fn title(command: Command, on: Option<bool>) -> String {
 
 /// As Mac menus are written: every word but the small ones starts with a capital.
 fn title_case(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
+    let mut title = String::with_capacity(name.len());
     for word in name.split_inclusive([' ', '-']) {
         let small = matches!(word.trim_end(), "a" | "and" | "at" | "of" | "on" | "the" | "to");
         let mut letters = word.chars();
-        match letters.next().filter(|_| out.is_empty() || !small) {
-            Some(first) => out.extend(first.to_uppercase().chain(letters)),
-            None => out += word,
+        match letters.next().filter(|_| title.is_empty() || !small) {
+            Some(first) => title.extend(first.to_uppercase().chain(letters)),
+            None => title += word,
         }
     }
-    out
+    title
 }
 
 fn shortcut(command: Command) -> Option<Shortcut> {
@@ -209,10 +214,6 @@ mod tests {
 
     fn find(items: &[MenuItem<State>], command: Command) -> &MenuItem<State> {
         items.iter().find(|i| i.item_id() == format!("{command:?}")).expect("it has an item")
-    }
-
-    fn looks(s: &State) -> Vec<Look> {
-        Command::ALL.iter().map(|&c| (s.is_on(c), s.can(c))).collect()
     }
 
     #[test]
