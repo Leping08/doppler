@@ -25,7 +25,19 @@ pub enum Layer {
 }
 
 impl Layer {
-    pub const ALL: [Layer; 11] = [Layer::Warnings, Layer::Cells, Layer::Satellite, Layer::Stations, Layer::Fires, Layer::Hurricanes, Layer::Sun, Layer::SunCard, Layer::SunRing, Layer::Names, Layer::Values];
+    pub const ALL: [Layer; 11] = [
+        Layer::Warnings,
+        Layer::Cells,
+        Layer::Satellite,
+        Layer::Stations,
+        Layer::Fires,
+        Layer::Hurricanes,
+        Layer::Sun,
+        Layer::SunCard,
+        Layer::SunRing,
+        Layer::Names,
+        Layer::Values,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -108,7 +120,22 @@ pub struct Layers {
 
 impl Default for Layers {
     fn default() -> Self {
-        Self { radar: true, warnings: true, cells: false, satellite: false, clouds: Kind::Infrared, cloud_solidity: *CLOUD_SOLIDITY.end(), stations: false, fires: false, hurricanes: false, sun: false, sun_card: false, sun_ring: false, names: true, values: false }
+        Self {
+            radar: true,
+            warnings: true,
+            cells: false,
+            satellite: false,
+            clouds: Kind::Infrared,
+            cloud_solidity: *CLOUD_SOLIDITY.end(),
+            stations: false,
+            fires: false,
+            hurricanes: false,
+            sun: false,
+            sun_card: false,
+            sun_ring: false,
+            names: true,
+            values: false,
+        }
     }
 }
 
@@ -178,7 +205,9 @@ impl State {
         match layer {
             Layer::SunCard | Layer::SunRing => self.layers.sun && self.layers.has(layer),
             Layer::Satellite => self.is_satellite_view() || self.layers.satellite,
-            Layer::Warnings | Layer::Cells | Layer::Stations | Layer::Fires | Layer::Hurricanes | Layer::Sun | Layer::Names | Layer::Values => self.layers.has(layer),
+            Layer::Warnings | Layer::Cells | Layer::Stations | Layer::Fires | Layer::Hurricanes | Layer::Sun | Layer::Names | Layer::Values => {
+                self.layers.has(layer)
+            }
         }
     }
 

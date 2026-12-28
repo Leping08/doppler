@@ -39,9 +39,14 @@ pub const KNOT: f64 = 0.514_444;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wind {
     Calm,
-    From { bearing: f64, speed: f64 },
+    From {
+        bearing: f64,
+        speed: f64,
+    },
     /// It varies, or the station didn't say.
-    NoDirection { speed: f64 },
+    NoDirection {
+        speed: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -221,7 +226,8 @@ fn fetch(client: &Client, url: &str, tag: &mut Option<String>) -> Result<Update>
 /// The newest usable reading from each station on the map, spaced out for drawing.
 fn parse(csv: &str, now_ms: i64) -> Result<Vec<Reading>> {
     let mut lines = csv.lines();
-    let header = lines.by_ref().map(fields).find(|f| ["station_id", "latitude", "longitude", "observation_time"].iter().all(|name| f.iter().any(|f| f.trim() == *name)));
+    let header =
+        lines.by_ref().map(fields).find(|f| ["station_id", "latitude", "longitude", "observation_time"].iter().all(|name| f.iter().any(|f| f.trim() == *name)));
     let header = header.ok_or("the station file has no header this can read")?;
     let columns: HashMap<&str, usize> = header.iter().enumerate().rev().map(|(i, name)| (name.trim(), i)).collect();
 
@@ -422,8 +428,8 @@ fn in_words(code: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::layers::Layer;
-    use std::sync::mpsc;
     use std::io::Write;
+    use std::sync::mpsc;
 
     /// Nine rows of the real file from 15:00 UTC on 26 December 2026.
     const SAMPLE: &str = include_str!("../assets/example-metars.csv");
@@ -516,7 +522,10 @@ mod tests {
     fn readings_dim_then_go_and_never_show_before_they_were_taken() {
         let r = &made_up(&["KOKC,2026-12-26T14:52:00Z,35,-97,2,1,180,11,,"])[0];
         let after = |minutes: i64| r.age(r.ms + minutes * MINUTE_MS);
-        assert_eq!([-60, -11, -10, 0, 75, 76, 120, 121].map(after), [Age::Later, Age::Later, Age::Fresh, Age::Fresh, Age::Fresh, Age::Old, Age::Old, Age::Gone]);
+        assert_eq!(
+            [-60, -11, -10, 0, 75, 76, 120, 121].map(after),
+            [Age::Later, Age::Later, Age::Fresh, Age::Fresh, Age::Fresh, Age::Old, Age::Old, Age::Gone]
+        );
     }
 
     /// Stations scattered over the country, always the same way.

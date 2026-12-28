@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use rune::AppHandle;
 
 use super::downloads::{Contents, Downloads, Files, Read, Totals, starts_at};
-use super::field::Field;
 use super::ensemble::Counted;
+use super::field::Field;
 use super::picture::{Picture, assemble_since};
 use super::runs::Fault;
 use super::{HOUR_MS, Lead, MODELS, Model, Piece, Run};
@@ -299,7 +299,9 @@ pub fn started(model: &dyn Model, now_ms: i64) -> impl Iterator<Item = Run> {
     const DAY_MS: i64 = 24 * HOUR_MS;
     let today = now_ms.div_euclid(DAY_MS);
     let starts = model.runs();
-    (0..).flat_map(move |back| starts.iter().rev().map(move |hour| Run::new((today - back) * DAY_MS + *hour as i64 * HOUR_MS))).filter(move |run| run.ms <= now_ms)
+    (0..)
+        .flat_map(move |back| starts.iter().rev().map(move |hour| Run::new((today - back) * DAY_MS + *hour as i64 * HOUR_MS)))
+        .filter(move |run| run.ms <= now_ms)
 }
 
 /// The times that a listed file shows are ready to read.
@@ -343,7 +345,14 @@ fn known_of(model: &dyn Model, run: Run, mut leads: Vec<Lead>) -> Listed {
 /// Where a run has finer files, those come before its others, which fill in until they're all out.
 /// `known` holds those found before, and `also` starts of more that are wanted if they're there. Says how long until it's worth
 /// looking again.
-fn look(model: &dyn Model, known: &mut Vec<Listed>, also: &[Run], now_ms: i64, mut list: impl FnMut(Run) -> Result<Vec<Lead>>, mut tell: impl FnMut(&[Listed], Looked)) -> Result<Duration> {
+fn look(
+    model: &dyn Model,
+    known: &mut Vec<Listed>,
+    also: &[Run],
+    now_ms: i64,
+    mut list: impl FnMut(Run) -> Result<Vec<Lead>>,
+    mut tell: impl FnMut(&[Listed], Looked),
+) -> Result<Duration> {
     const FURTHEST: usize = 16;
     const MOST_ASKED: usize = 8;
     let first_time = known.is_empty();
@@ -416,13 +425,26 @@ fn keep_listing(asks: &Receiver<Ask>, shared: &Shared, publish: impl Fn(Update))
         let turns: Vec<usize> = following.iter().chain(following.get(1).and(following.first())).copied().collect();
         for id in turns {
             let model = MODELS[id];
-            let started: Vec<Run> = following.iter().filter(|other| **other != id).flat_map(|other| &known[*other]).map(|listed| Run::new(listed.run.ms)).filter(|run| model.runs().contains(&run.hour())).collect();
+            let started: Vec<Run> = following
+                .iter()
+                .filter(|other| **other != id)
+                .flat_map(|other| &known[*other])
+                .map(|listed| Run::new(listed.run.ms))
+                .filter(|run| model.runs().contains(&run.hour()))
+                .collect();
             let more = started.iter().any(|run| !sought[id].contains(run) && !known[id].iter().any(|listed| listed.run.ms == run.ms));
             // One that can't be reached is still left alone for a while.
             if due[id].is_some_and(|at| at > Instant::now()) && (!more || failures[id] > 0) {
                 continue;
             }
-            let pause = match look(model, &mut known[id], &started, now_ms(), |run| list(&connection.client, id, run), |found, looked| publish(Update::Runs(id, found.to_vec(), looked))) {
+            let pause = match look(
+                model,
+                &mut known[id],
+                &started,
+                now_ms(),
+                |run| list(&connection.client, id, run),
+                |found, looked| publish(Update::Runs(id, found.to_vec(), looked)),
+            ) {
                 Ok(pause) => {
                     (failures[id], sought[id]) = (0, started);
                     pause
@@ -659,7 +681,10 @@ mod tests {
         // files of both are out too, and their others are there in case one of those is damaged.
         let list = |r: Run| Ok(euro.leads(r).into_iter().take(if r == run(12) { 10 } else { 99 }).collect());
         let pause = look(euro, &mut Vec::new(), &[], now, list, |found, _| told = found.to_vec()).unwrap();
-        assert_eq!(told.iter().map(|l| (l.run, l.leads.last().unwrap().in_hours())).collect::<Vec<_>>(), [(run(12), 30), (run(6).finer(), 144), (run(6), 144), (run(0).finer(), 360), (run(0), 360)]);
+        assert_eq!(
+            told.iter().map(|l| (l.run, l.leads.last().unwrap().in_hours())).collect::<Vec<_>>(),
+            [(run(12), 30), (run(6).finer(), 144), (run(6), 144), (run(0).finer(), 360), (run(0), 360)]
+        );
         assert_eq!(pause, LOOK, "the rest is on its way");
         assert!(!is_late(euro, run(12), now));
     }
@@ -685,7 +710,17 @@ mod tests {
             let (mut told, mut asked, now) = (Vec::new(), Vec::new(), run(12).ms + minutes * 60_000);
             let list = |r: Run| {
                 asked.push(r);
-                Ok(euro.leads(r).into_iter().take(if r == run(12).finer() { fine } else if r > run(12) { 0 } else { 99 }).collect())
+                Ok(euro
+                    .leads(r)
+                    .into_iter()
+                    .take(if r == run(12).finer() {
+                        fine
+                    } else if r > run(12) {
+                        0
+                    } else {
+                        99
+                    })
+                    .collect())
             };
             let pause = look(euro, &mut Vec::new(), &[], now, list, |found, _| told = found.to_vec()).unwrap();
             (told.iter().map(|l| (l.run, l.leads.len())).collect::<Vec<_>>(), pause, asked)
@@ -707,7 +742,19 @@ mod tests {
         let gfs = MODELS[model("gfs")];
         let (mut told, now) = (Vec::new(), run(12).ms + 225 * 60_000);
         // The last finer hour that's out is one behind.
-        let list = |r: Run| Ok(gfs.leads(r).into_iter().take(if r == run(12).finer() { 19 } else if r == run(12) { 20 } else { 999 }).collect());
+        let list = |r: Run| {
+            Ok(gfs
+                .leads(r)
+                .into_iter()
+                .take(if r == run(12).finer() {
+                    19
+                } else if r == run(12) {
+                    20
+                } else {
+                    999
+                })
+                .collect())
+        };
         let tell = |found: &[Listed], _| {
             assert!(found.iter().filter(|l| l.run.fine).all(|fine| found.iter().any(|l| l.run == Run::new(fine.run.ms))), "radar is only in the others");
             told = found.to_vec();
@@ -734,7 +781,10 @@ mod tests {
         let (hrrr, now) = (MODELS[model("hrrr")], run(14).ms + 55 * 60_000);
         let mut told = Vec::new();
         let list = |r: Run| Ok(hrrr.leads(r).into_iter().take(if r == run(14) { 3 } else { 999 }).collect());
-        look(hrrr, &mut Vec::new(), &[], now, list, |found, looked| told.push((found.iter().any(|l| l.leads.iter().any(|lead| l.run.at(*lead) > now)), looked))).unwrap();
+        look(hrrr, &mut Vec::new(), &[], now, list, |found, looked| {
+            told.push((found.iter().any(|l| l.leads.iter().any(|lead| l.run.at(*lead) > now)), looked))
+        })
+        .unwrap();
         assert_eq!((told[0], told[told.len() - 1]), ((false, Looked::SoFar), (true, Looked::Through)));
     }
 
@@ -809,7 +859,8 @@ mod tests {
     fn feed_answers() {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set"));
         let (id, named) = (model(&var("MODEL")), var("FIELD"));
-        let fields: Vec<Field> = MODELS[id].fields().iter().copied().filter(|field| named == "all" || serde_json::to_value(field).unwrap() == named.as_str()).collect();
+        let fields: Vec<Field> =
+            MODELS[id].fields().iter().copied().filter(|field| named == "all" || serde_json::to_value(field).unwrap() == named.as_str()).collect();
         let wanted: Vec<Lead> = var("HOURS").split(',').map(|hours| Lead::minutes((hours.parse::<f64>().unwrap() * 60.0) as u16)).collect();
         let (client, shared, model) = (Client::patient_unnamed(), Shared::default(), MODELS[id]);
         let out = |run: &Run| {
@@ -819,7 +870,8 @@ mod tests {
         let fine = std::env::var("FINE").is_ok();
         let number = |name: &str| std::env::var(name).map_or(0, |number| number.parse::<u16>().unwrap());
         let since = Lead::hours(number("SINCE"));
-        let run = started(model, now_ms()).take(24).map(|run| Run { fine, ..run }).filter(out).nth(number("RUNS_BACK") as usize).expect("a run with these hours");
+        let run =
+            started(model, now_ms()).take(24).map(|run| Run { fine, ..run }).filter(out).nth(number("RUNS_BACK") as usize).expect("a run with these hours");
         for (field, lead) in fields.iter().flat_map(|field| wanted.iter().map(|lead| (*field, *lead))).filter(|(field, lead)| model.has(run, *lead, *field)) {
             let frame = Frame { model: id, field, run, lead, since };
             shared.plan().wanted = vec![frame];
@@ -829,7 +881,11 @@ mod tests {
             let value = |code: &u16| [field.read(*code).map_or(f32::NAN, |read| read.0), 0.0];
             let write = |what: &str, values: Vec<f32>| {
                 let bytes: Vec<u8> = values.into_iter().flat_map(f32::to_le_bytes).collect();
-                std::fs::write(format!("{}/{}-{}-{}-{field:?}{what}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), format!("{since}-{lead}").replace(':', "")), bytes).unwrap();
+                std::fs::write(
+                    format!("{}/{}-{}-{}-{field:?}{what}.f32", var("OUT"), model.id(), run.stamp("%Y%m%d%H"), format!("{since}-{lead}").replace(':', "")),
+                    bytes,
+                )
+                .unwrap();
             };
             write("", picture.codes.iter().flat_map(value).collect());
             if !picture.bearings.is_empty() {

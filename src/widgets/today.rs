@@ -45,12 +45,7 @@ fn whole(p: &mut Picture, look: &Look, told: &Told) {
     let (which, main) = day.high().map_or(("Low", day.low()), |high| ("High", Some(high)));
     let (label, figure, row) = (look.sized(14.0), look.large(44.0), look.sized(14.5));
     let low = day.high().and(day.low());
-    let rows = [
-        Row(height(label), 1),
-        Row(height(label) * 0.85 + figure, KEPT),
-        Row(if low.is_some() { height(row) } else { 0.0 }, 2),
-        Row(height(row), 3),
-    ];
+    let rows = [Row(height(label), 1), Row(height(label) * 0.85 + figure, KEPT), Row(if low.is_some() { height(row) } else { 0.0 }, 2), Row(height(row), 3)];
     let marks = p.next();
     let [date, big, lows, chance] = stack(rows, top + 2.0, foot_top - 4.0);
     if let Some(y) = date {
@@ -62,7 +57,8 @@ fn whole(p: &mut Picture, look: &Look, told: &Told) {
         let icon = Some(look.large(40.0).min(look.wide() - width(&words, figure) - 9.0)).filter(|size| *size >= 24.0);
         let (beside, foot) = (left + icon.map_or(0.0, |icon| icon + 9.0), y + height(label) * 0.85);
         // Without its date it still has to say which day it is.
-        let (label_words, from) = if date.is_some() { (which.to_owned(), beside) } else { (format!("{} {}", day.date.strftime("%a"), which.to_lowercase()), left) };
+        let (label_words, from) =
+            if date.is_some() { (which.to_owned(), beside) } else { (format!("{} {}", day.date.strftime("%a"), which.to_lowercase()), left) };
         line(p, label_words, [from, y, right, y + height(label)], Align::Left, label, 400, t.soft());
         line(p, words, [beside, foot, right + PAD / 2.0, foot + figure], Align::Left, figure, 700, t.ink());
         if let Some(icon) = icon {

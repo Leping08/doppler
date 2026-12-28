@@ -46,8 +46,20 @@ impl Model for Gefs {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         &[
-            Precipitation, Temperature, DewPoint, Wind, Gusts, Pressure, Cape, Moisture,
-            Spread(self::Spread::Temperature), Spread(self::Spread::DewPoint), Spread(self::Spread::Gusts), Spread(self::Spread::Pressure), Spread(self::Spread::Cape), Spread(self::Spread::Moisture),
+            Precipitation,
+            Temperature,
+            DewPoint,
+            Wind,
+            Gusts,
+            Pressure,
+            Cape,
+            Moisture,
+            Spread(self::Spread::Temperature),
+            Spread(self::Spread::DewPoint),
+            Spread(self::Spread::Gusts),
+            Spread(self::Spread::Pressure),
+            Spread(self::Spread::Cape),
+            Spread(self::Spread::Moisture),
         ]
     }
 

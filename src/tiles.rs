@@ -259,7 +259,9 @@ impl Tiles {
 
     fn ground(&self, now: f64) -> Ground {
         let mut ground = Ground::default();
-        let lay = |source, out: &mut Vec<Piece>| self.of(source).map(|id| self.resolve(source, id, now, out)).fold(None, |all: Option<bool>, one| Some(all.unwrap_or(true) && one)) == Some(true);
+        let lay = |source, out: &mut Vec<Piece>| {
+            self.of(source).map(|id| self.resolve(source, id, now, out)).fold(None, |all: Option<bool>, one| Some(all.unwrap_or(true) && one)) == Some(true)
+        };
         ground.streets_cover = lay(Source::Streets, &mut ground.streets);
         ground.photos_cover = lay(Source::Photos, &mut ground.photos);
         lay(Source::CloseUps, &mut ground.photos);
@@ -377,7 +379,8 @@ impl State {
 
     /// Every tile in view is here, or can't be had.
     pub fn is_tiles_settled(&self) -> bool {
-        self.tiles.feed.is_some() && !self.tiles.view.is_empty() && Source::ALL.into_iter().all(|s| self.tiles.failing.contains(&s) || !self.tiles.lacks(s)) || self.tiles.view.is_empty() && self.size[0] > 0.0
+        self.tiles.feed.is_some() && !self.tiles.view.is_empty() && Source::ALL.into_iter().all(|s| self.tiles.failing.contains(&s) || !self.tiles.lacks(s))
+            || self.tiles.view.is_empty() && self.size[0] > 0.0
     }
 
     /// Why the map is short of detail, if it is and more isn't on its way.
@@ -466,7 +469,10 @@ mod tests {
         assert_eq!(drawn(&holding(&[nw, se]), id), (vec![(nw, nw), (se, se)], false));
         let mixed = holding(&[nw, se.quarters()[0], id.up(1)]);
         let finer = se.quarters();
-        assert_eq!(drawn(&mixed, id), (vec![(nw, nw), (id.up(1), ne), (id.up(1), sw), (finer[0], finer[0]), (id.up(1), finer[1]), (id.up(1), finer[2]), (id.up(1), finer[3])], true));
+        assert_eq!(
+            drawn(&mixed, id),
+            (vec![(nw, nw), (id.up(1), ne), (id.up(1), sw), (finer[0], finer[0]), (id.up(1), finer[1]), (id.up(1), finer[2]), (id.up(1), finer[3])], true)
+        );
     }
 
     #[test]

@@ -602,7 +602,8 @@ mod tests {
     fn an_error_never_reads_as_no_fires() {
         let read = |text: &str| read_fires(&serde_json::from_str(text).unwrap());
         assert!(read(r#"{"type":"FeatureCollection","features":[]}"#).unwrap().is_empty());
-        for wrong in [r#"{"error":{"code":500,"message":"Service unavailable"}}"#, "{}", "[]", "null", r#"{"features":null}"#, r#"{"features":[{"name":"x"}]}"#] {
+        for wrong in [r#"{"error":{"code":500,"message":"Service unavailable"}}"#, "{}", "[]", "null", r#"{"features":null}"#, r#"{"features":[{"name":"x"}]}"#]
+        {
             assert!(read(wrong).is_err(), "{wrong}");
         }
         let mut fires = Fires::default();
@@ -618,14 +619,20 @@ mod tests {
 
     #[test]
     fn a_name_is_not_shouted_or_endless() {
-        assert_eq!(["BEE HAVEN", "Aspen Acres", "5-3", "LAC-441207", "MTZ", " a\n b "].map(tidy), ["Bee Haven", "Aspen Acres", "5-3", "LAC-441207", "Mtz", "a b"]);
+        assert_eq!(
+            ["BEE HAVEN", "Aspen Acres", "5-3", "LAC-441207", "MTZ", " a\n b "].map(tidy),
+            ["Bee Haven", "Aspen Acres", "5-3", "LAC-441207", "Mtz", "a b"]
+        );
         assert_eq!(tidy(&"x".repeat(10_000)).len(), 40);
     }
 
     #[test]
     fn the_smallest_fires_wait_for_the_map_to_come_close() {
         let sizes = [json!(null), json!(5), json!(40), json!(400), json!(40_000)];
-        let fires = Fires { list: Arc::new(listed(sizes.into_iter().zip(1..).map(|(size, n)| incident(n, json!({"IncidentSize": size}))).collect())), ..Default::default() };
+        let fires = Fires {
+            list: Arc::new(listed(sizes.into_iter().zip(1..).map(|(size, n)| incident(n, json!({"IncidentSize": size}))).collect())),
+            ..Default::default()
+        };
         let count = |zoom| fires.marked(Camera { center: *ORIGIN, zoom }).len();
         assert_eq!([13.0, 14.5, 15.5, 17.0].map(count), [1, 2, 3, 5]);
     }
@@ -633,7 +640,9 @@ mod tests {
     #[test]
     fn a_burned_area_leaves_out_its_islands() {
         let area = |west: f64| json!([square(west, 38.0, 0.1), square(west + 0.03, 37.97, 0.04)]);
-        let burned = outlines(json!([{"geometry": {"type": "MultiPolygon", "coordinates": [area(-105.0), area(-104.5)]}, "properties": {"attr_IrwinID": uuid(1), "poly_DateCurrent": NOW}}]));
+        let burned = outlines(
+            json!([{"geometry": {"type": "MultiPolygon", "coordinates": [area(-105.0), area(-104.5)]}, "properties": {"attr_IrwinID": uuid(1), "poly_DateCurrent": NOW}}]),
+        );
         let [burned] = &burned[..] else { panic!("one fire has one area") };
         let inside = |lat, lon| burned.contains(Point::from_lat_lon(lat, lon));
         assert!(inside(37.99, -104.99) && inside(37.99, -104.49), "both parts");
@@ -654,7 +663,14 @@ mod tests {
 
     #[test]
     fn a_malformed_answer_is_left_out_and_never_crashes() {
-        let broken = [json!(null), json!([]), json!([1]), json!([[1e300, 5], [f64::MAX, 2], ["a", "b"]]), json!([[[-105.0, 95.0], [-105.0, 95.0]]]), json!([[[-105.0, 38.0], [-105.0, 38.0], [-105.0, 38.0]]])];
+        let broken = [
+            json!(null),
+            json!([]),
+            json!([1]),
+            json!([[1e300, 5], [f64::MAX, 2], ["a", "b"]]),
+            json!([[[-105.0, 95.0], [-105.0, 95.0]]]),
+            json!([[[-105.0, 38.0], [-105.0, 38.0], [-105.0, 38.0]]]),
+        ];
         for coordinates in broken {
             for kind in ["Point", "Polygon", "MultiPolygon", "Sphere"] {
                 let geometry = json!({"type": kind, "coordinates": coordinates});
@@ -666,13 +682,15 @@ mod tests {
         }
         // Rings that cross themselves, and holes outside of what they're in.
         let bow = json!([[-105.0, 38.0], [-104.9, 37.9], [-104.9, 38.0], [-105.0, 37.9], [-105.0, 38.0]]);
-        let crossed = outlines(json!([{"geometry": {"type": "Polygon", "coordinates": [bow, square(-90.0, 30.0, 0.1), bow]}, "properties": {"attr_IrwinID": uuid(1)}}]));
+        let crossed =
+            outlines(json!([{"geometry": {"type": "Polygon", "coordinates": [bow, square(-90.0, 30.0, 0.1), bow]}, "properties": {"attr_IrwinID": uuid(1)}}]));
         assert!(!crossed[0].edges.is_empty());
     }
 
     #[test]
     fn a_huge_outline_is_drawn_without_its_fill() {
-        let ring: Vec<[f64; 2]> = (0..40_000).map(|i| (i as f64 / 40_000.0 * std::f64::consts::TAU).sin_cos()).map(|(sin, cos)| [-105.0 + sin, 38.0 + cos]).collect();
+        let ring: Vec<[f64; 2]> =
+            (0..40_000).map(|i| (i as f64 / 40_000.0 * std::f64::consts::TAU).sin_cos()).map(|(sin, cos)| [-105.0 + sin, 38.0 + cos]).collect();
         let area = json!({"geometry": {"type": "Polygon", "coordinates": [ring]}, "properties": {"attr_IrwinID": uuid(1)}});
         let burned = outlines(json!([area]));
         assert!(burned[0].fill.is_empty() && burned[0].edges.len() == 40_000);
@@ -701,9 +719,24 @@ mod tests {
             Err(_) => fetch_outlines(&client, &ids(&fires)).unwrap(),
         };
         let sizes = |burned: &Burned| (burned.edges.len(), burned.fill.len() / 3);
-        println!("{} of {count} are current. {} areas in {:?}, {} edges", fires.len(), burned.len(), start.elapsed(), burned.iter().map(|b| sizes(b).0).sum::<usize>());
+        println!(
+            "{} of {count} are current. {} areas in {:?}, {} edges",
+            fires.len(),
+            burned.len(),
+            start.elapsed(),
+            burned.iter().map(|b| sizes(b).0).sum::<usize>()
+        );
         for fire in &fires {
-            println!("{}: {:?}, {:?}, {}, found {:?}, report {:?}, area {:?}", fire.name, fire.size, fire.contained, fire.place, fire.found_ms, fire.report_ms, burned.iter().find(|b| b.id == fire.id).map(sizes));
+            println!(
+                "{}: {:?}, {:?}, {}, found {:?}, report {:?}, area {:?}",
+                fire.name,
+                fire.size,
+                fire.contained,
+                fire.place,
+                fire.found_ms,
+                fire.report_ms,
+                burned.iter().find(|b| b.id == fire.id).map(sizes)
+            );
         }
     }
 

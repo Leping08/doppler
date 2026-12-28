@@ -228,12 +228,32 @@ mod tests {
                 let Column { profile, .. } = block.column(at).unwrap();
                 for level in profile.levels() {
                     let [speed, from] = level.wind_from().unwrap();
-                    writeln!(out, "L\t{name}\t{cell}\t{}\t{}\t{}\t{}\t{speed}\t{from}", level.hpa, level.height_m, level.temp_c, level.dew_c.unwrap_or(f64::NAN)).unwrap();
+                    writeln!(
+                        out,
+                        "L\t{name}\t{cell}\t{}\t{}\t{}\t{}\t{speed}\t{from}",
+                        level.hpa,
+                        level.height_m,
+                        level.temp_c,
+                        level.dew_c.unwrap_or(f64::NAN)
+                    )
+                    .unwrap();
                 }
                 let lift = profile.most_unstable().unwrap();
                 let [free, stop] = lift.free.map_or([f64::NAN; 2], |ends| ends.map(|mark| mark.hpa));
                 let shear = profile.shear().unwrap();
-                writeln!(out, "D\t{name}\t{cell}\t{}\t{}\t{}\t{free}\t{stop}\t{}\t{}\t{}\t{}\t{:?}", lift.energy, lift.cap, lift.cloud.hpa, lift.from.hpa, shear[0].hypot(shear[1]), profile.water_mm(), at.lat(), profile.freezing()).unwrap();
+                writeln!(
+                    out,
+                    "D\t{name}\t{cell}\t{}\t{}\t{}\t{free}\t{stop}\t{}\t{}\t{}\t{}\t{:?}",
+                    lift.energy,
+                    lift.cap,
+                    lift.cloud.hpa,
+                    lift.from.hpa,
+                    shear[0].hypot(shear[1]),
+                    profile.water_mm(),
+                    at.lat(),
+                    profile.freezing()
+                )
+                .unwrap();
             }
         }
         std::fs::write(std::env::var("SOUNDINGS_OUT").expect("SOUNDINGS_OUT names a file"), out).unwrap();

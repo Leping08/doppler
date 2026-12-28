@@ -126,8 +126,14 @@ pub enum Status<'a> {
 pub enum Editing {
     /// The next click on the map is where a new place goes.
     Picking,
-    Naming { at: Point, name: TextEdit },
-    Renaming { index: usize, name: TextEdit },
+    Naming {
+        at: Point,
+        name: TextEdit,
+    },
+    Renaming {
+        index: usize,
+        name: TextEdit,
+    },
 }
 
 impl Editing {
@@ -369,7 +375,10 @@ mod tests {
     #[test]
     fn a_place_is_clear_only_while_warnings_are_coming_in() {
         let mut s = State::new();
-        let (inside, outside) = (Place::new("Home", Point::from_lat_lon(37.2, -87.2)), Place { zones: ["ILC001", "ILZ095", "fire/ILZ095"].map(str::to_owned).to_vec(), ..Place::new("Lake", Point::from_lat_lon(40.0, -90.0)) });
+        let (inside, outside) = (
+            Place::new("Home", Point::from_lat_lon(37.2, -87.2)),
+            Place { zones: ["ILC001", "ILZ095", "fire/ILZ095"].map(str::to_owned).to_vec(), ..Place::new("Lake", Point::from_lat_lon(40.0, -90.0)) },
+        );
         assert_eq!(s.status(&outside), Status::Unknown, "nothing has loaded");
 
         let mut list = crate::alerts::parse(

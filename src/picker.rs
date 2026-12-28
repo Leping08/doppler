@@ -55,8 +55,7 @@ impl State {
                 None
             }
         };
-        let mut found: Vec<(i32, f64, &Site)> =
-            SITES.iter().filter_map(|s| Some((rank(s)?, geo::distance_bearing(from, s.at).0, s))).collect();
+        let mut found: Vec<(i32, f64, &Site)> = SITES.iter().filter_map(|s| Some((rank(s)?, geo::distance_bearing(from, s.at).0, s))).collect();
         found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         found.into_iter().take(SHOWN).map(|f| f.2).collect()
     }

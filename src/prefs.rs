@@ -413,7 +413,9 @@ mod tests {
     fn a_radar_tilt_or_view_that_makes_no_sense_is_ignored() {
         let json = r#"{"site": "KXXX", "tilt": -4, "smooth": false}"#;
         assert_eq!(parse(json), Some(Prefs { smooth: false, ..Prefs::default() }));
-        for (lat, lon, radius) in [("91", "-97", "90000"), ("35", "97", "90000"), ("0", "-97", "90000"), ("35", "-97", "0"), ("35", "-97", "1e300"), ("35", "-97", "-5")] {
+        for (lat, lon, radius) in
+            [("91", "-97", "90000"), ("35", "97", "90000"), ("0", "-97", "90000"), ("35", "-97", "0"), ("35", "-97", "1e300"), ("35", "-97", "-5")]
+        {
             let json = format!(r#"{{"view": {{"lat": {lat}, "lon": {lon}, "radius_m": {radius}, "national": false}}}}"#);
             assert_eq!(parse(&json).unwrap().view, None, "{json}");
         }
@@ -523,7 +525,10 @@ mod tests {
         let mut prefs = parse(newer).unwrap();
         prefs.site = "KFWS".into();
         let saved: Value = serde_json::from_str(&to_json(&prefs, Some(newer.into()))).unwrap();
-        assert_eq!((&saved["lightning"], &saved["layers"]["lightning"], &saved["layers"]["cells"], &saved["site"]), (&true.into(), &true.into(), &true.into(), &"KFWS".into()));
+        assert_eq!(
+            (&saved["lightning"], &saved["layers"]["lightning"], &saved["layers"]["cells"], &saved["site"]),
+            (&true.into(), &true.into(), &true.into(), &"KFWS".into())
+        );
         assert_eq!(parse(&to_json(&prefs, Some("not json".into()))), Some(prefs));
     }
 

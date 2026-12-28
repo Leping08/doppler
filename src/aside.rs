@@ -50,7 +50,12 @@ impl State {
     /// Call this before hiding the radar. The rest of the map then shows what's true now, since the loop is out of sight.
     pub fn put_radar_aside(&mut self) {
         if !self.is_replaced() {
-            self.aside = Aside { at: self.playback.at.take(), playing: self.playback.next_frame.take().is_some(), rotation: self.rotation.take(), section: self.section.take() };
+            self.aside = Aside {
+                at: self.playback.at.take(),
+                playing: self.playback.next_frame.take().is_some(),
+                rotation: self.rotation.take(),
+                section: self.section.take(),
+            };
         }
     }
 
@@ -164,7 +169,8 @@ mod tests {
 
     /// Which of the views at the top is chosen. Only one ever is.
     fn chosen(s: &State) -> &'static str {
-        let views = [("Radar", !s.is_radar_hidden()), ("Satellite", s.is_satellite_view()), ("Rainfall", s.rainfall.shown.is_some()), ("Forecast", s.forecast.on)];
+        let views =
+            [("Radar", !s.is_radar_hidden()), ("Satellite", s.is_satellite_view()), ("Rainfall", s.rainfall.shown.is_some()), ("Forecast", s.forecast.on)];
         let on: Vec<_> = views.into_iter().filter(|view| view.1).map(|view| view.0).collect();
         assert_eq!(on.len(), 1, "{on:?}");
         on[0]
@@ -173,7 +179,8 @@ mod tests {
     #[test]
     fn each_view_is_one_click_from_every_other() {
         type Click = (&'static str, fn(&mut State));
-        let clicks: [Click; 4] = [("Radar", State::show_radar), ("Satellite", State::show_satellite), ("Rainfall", State::show_last_rainfall), ("Forecast", State::show_forecast)];
+        let clicks: [Click; 4] =
+            [("Radar", State::show_radar), ("Satellite", State::show_satellite), ("Rainfall", State::show_last_rainfall), ("Forecast", State::show_forecast)];
         for before in clicks {
             for from in clicks {
                 for to in clicks {
@@ -226,7 +233,9 @@ mod tests {
 
     #[test]
     fn whatever_needs_the_radar_goes_to_its_view_or_says_so() {
-        for command in [Command::Show(Product::Velocity), Command::Show(Product::Reflectivity), Command::Rotation, Command::Section, Command::Compare, Command::NextRadar] {
+        for command in
+            [Command::Show(Product::Velocity), Command::Show(Product::Reflectivity), Command::Rotation, Command::Section, Command::Compare, Command::NextRadar]
+        {
             let mut s = satellite();
             assert_ne!(s.is_on(command), Some(true), "{command:?}");
             s.run(command, &mut Tx::default());

@@ -322,7 +322,10 @@ mod tests {
         assert_eq!((Ecmwf::Ifs.listed(run.finer(), &fine), Ecmwf::Ifs.listed(run, &fine)), (Some(24), None));
         assert_eq!(Ecmwf::Ifs.listed(run.finer(), &fine.replace("-sfc", "-pl")), None, "what's above the ground");
         let level = |run| Ecmwf::Ifs.file(run, Lead::hours(24), Field::Spin);
-        assert_eq!([level(run), level(run.finer())], ["20261226/06z/ifs/0p25/oper/20261226060000-24h-oper-fc.grib2", "20261226/06z/ifs/0p1/oper/20261226060000-24h-oper-fc-pl.grib2"]);
+        assert_eq!(
+            [level(run), level(run.finer())],
+            ["20261226/06z/ifs/0p25/oper/20261226060000-24h-oper-fc.grib2", "20261226/06z/ifs/0p1/oper/20261226060000-24h-oper-fc-pl.grib2"]
+        );
         // The finer files with levels lack the pressure at the ground.
         let beside = |run| Ecmwf::Ifs.beside(run, Lead::hours(24), Field::TemperatureAloft);
         assert_eq!((beside(run), beside(run.finer()).map(|[_, contents]| contents)), (None, Some(fine)));
@@ -332,7 +335,8 @@ mod tests {
     /// Lines of an index, each 1000 bytes long. Those on a level have it after an @.
     fn index(date: &str, step: u16, params: &[&str]) -> String {
         let line = |(i, param): (usize, &&str)| {
-            let (param, level) = param.split_once('@').map_or((*param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
+            let (param, level) =
+                param.split_once('@').map_or((*param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
             format!(
                 "{{\"domain\": \"g\", \"date\": \"{date}\", \"time\": \"0000\", \"type\": \"fc\", \"step\": \"{step}\", \"levtype\": {level}, \"param\": \"{param}\", \"_offset\": {}, \"_length\": 1000}}\n",
                 i * 1000
@@ -439,7 +443,9 @@ mod tests {
                             let name = format!("{}{}-{}-{hour}-{field:?}", model.id(), if fine { "_fine" } else { "" }, run.stamp("%Y%m%d%H"));
                             println!("{name}: {miami:?} in Miami");
                             if let Ok(out) = std::env::var("OUT") {
-                                let read = |code: &u16| field.read(*code).map_or([f32::NAN, 0.0], |(value, kind)| [value, kind.map_or(0.0, |kind| kind as u8 as f32 + 1.0)]);
+                                let read = |code: &u16| {
+                                    field.read(*code).map_or([f32::NAN, 0.0], |(value, kind)| [value, kind.map_or(0.0, |kind| kind as u8 as f32 + 1.0)])
+                                };
                                 let bytes: Vec<u8> = picture.codes.iter().flat_map(read).flat_map(f32::to_le_bytes).collect();
                                 std::fs::write(format!("{out}/{name}.f32"), bytes).unwrap();
                             }

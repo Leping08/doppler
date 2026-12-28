@@ -349,7 +349,9 @@ mod tests {
                 Ok(Some(vec![from as u8; (to.unwrap() - from) as usize]))
             };
             let read = downloads.read(url, pieces, answer).unwrap().unwrap();
-            read.into_iter().map(|(_, data)| if let Data::Packed(bytes, _) = data { (bytes[0], bytes.len()) } else { panic!("nothing was worked out") }).collect::<Vec<_>>()
+            read.into_iter()
+                .map(|(_, data)| if let Data::Packed(bytes, _) = data { (bytes[0], bytes.len()) } else { panic!("nothing was worked out") })
+                .collect::<Vec<_>>()
         };
         let far = 20 << 20;
         // The hour after it needs the first of these again, and another.
@@ -373,13 +375,23 @@ mod tests {
 
     fn between(from: Lead, to: Lead, value: f32) -> Message {
         let grid = Grid::lat_lon(2, 2, [30.0, -100.0], [31.0, -99.0], false).unwrap();
-        Message { grid, reference_ms: run(12).ms, from_ms: run(12).at(from), to_ms: run(12).at(to), made: Made::Alone, winds_follow_grid: false, values: vec![value; 4] }
+        Message {
+            grid,
+            reference_ms: run(12).ms,
+            from_ms: run(12).at(from),
+            to_ms: run(12).at(to),
+            made: Made::Alone,
+            winds_follow_grid: false,
+            values: vec![value; 4],
+        }
     }
 
     /// Files each with what fell in the six hours before, an inch for every hour of the day it ends on.
     fn gathered(hour: u16, totals: &Mutex<Totals>, share: bool, read: &RefCell<Vec<u16>>) -> Vec<(Part, Message)> {
         let files = Files {
-            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) })),
+            find: &|lead| {
+                Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) }))
+            },
             read: &|lead, _| {
                 let hour = lead.in_hours();
                 read.borrow_mut().push(hour);
@@ -440,7 +452,9 @@ mod tests {
         let (totals, read) = (Mutex::default(), RefCell::new(Vec::new()));
         // Six hours in each part.
         let files = Files {
-            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) })),
+            find: &|lead| {
+                Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) }))
+            },
             read: &|lead, _| {
                 let hour = lead.in_hours();
                 read.borrow_mut().push(hour);

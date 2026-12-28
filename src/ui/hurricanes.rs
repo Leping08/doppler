@@ -84,10 +84,23 @@ pub fn marks(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     taken.extend(discs.iter().filter(|d| overlap(**d, [0.0, 0.0, s.size[0], s.size[1]])));
     for (h, at) in s.shown_hurricanes().iter().zip(now).filter(|(_, at)| on_map(*at)) {
         let mark = canvas(whirl(t, h)).size(4.0 * NOW, 4.0 * NOW);
-        let letter = row().absolute(0.0, 0.0).size(4.0 * NOW, 4.0 * NOW).items_center().justify_center().children(h.is_tropical().then(|| text(h.strength().letter()).font(TextStyle { size: 13.0, ..LETTER }).color(Color::srgb(DARK))));
-        layer = layer.child(still(el().size(4.0 * NOW, 4.0 * NOW).child(mark).child(letter).label(h.title()), format!("hurricane-{}", h.id), at.map(|v| v - 2.0 * NOW)));
+        let letter = row()
+            .absolute(0.0, 0.0)
+            .size(4.0 * NOW, 4.0 * NOW)
+            .items_center()
+            .justify_center()
+            .children(h.is_tropical().then(|| text(h.strength().letter()).font(TextStyle { size: 13.0, ..LETTER }).color(Color::srgb(DARK))));
+        layer = layer.child(still(
+            el().size(4.0 * NOW, 4.0 * NOW).child(mark).child(letter).label(h.title()),
+            format!("hurricane-{}", h.id),
+            at.map(|v| v - 2.0 * NOW),
+        ));
         if let Some(place) = beside(at, NOW + 5.0, h.name.chars().count() as f32 * 7.6, taken, &trouble) {
-            layer = layer.child(still(text(h.name.clone()).font(TextStyle::new(13.5, 700.0)).color(t.ink()).text_stroke(2.4, t.name_halo()), format!("hurricane-name-{}", h.id), [place[0], place[1]]));
+            layer = layer.child(still(
+                text(h.name.clone()).font(TextStyle::new(13.5, 700.0)).color(t.ink()).text_stroke(2.4, t.name_halo()),
+                format!("hurricane-name-{}", h.id),
+                [place[0], place[1]],
+            ));
         }
     }
     for (h, p, at) in later {
@@ -152,7 +165,19 @@ fn whirl(t: Theme, h: &Hurricane) -> Shape {
     let round = |r: f32| format!("M{c} {}A{r} {r} 0 1 1 {c} {}A{r} {r} 0 1 1 {c} {}Z", c - r, c + r, c - r);
     let (halo, fill) = (t.name_halo().alpha(1.0), color(h.strength()));
     let r = NOW - 3.0;
-    let arms = format!("M{} {c}Q{} {} {} {}M{} {c}Q{} {} {} {}", c + r, c + r, c - r * 1.35, c + r * 0.1, c - r * 1.75, c - r, c - r, c + r * 1.35, c - r * 0.1, c + r * 1.75);
+    let arms = format!(
+        "M{} {c}Q{} {} {} {}M{} {c}Q{} {} {} {}",
+        c + r,
+        c + r,
+        c - r * 1.35,
+        c + r * 0.1,
+        c - r * 1.75,
+        c - r,
+        c - r,
+        c + r * 1.35,
+        c - r * 0.1,
+        c + r * 1.75
+    );
     let shape = Shape::new().stroke_svg(&arms, 6.4, LineCap::Round, halo).fill_svg(&round(r + 1.8), halo);
     let shape = shape.stroke_svg(&arms, 3.4, LineCap::Round, fill).fill_svg(&round(r), fill);
     if h.is_tropical() { shape } else { shape.fill_svg(&round(r * 0.55), halo) }
@@ -186,7 +211,9 @@ pub fn list(s: &State) -> Option<(El, f32)> {
     coasts.sort();
     coasts.dedup();
     let across = if phone::is_on() { 1 } else { 2 };
-    keys.extend(coasts.chunks(across).map(|pair| pair.iter().fold(row().h(KEY_H).px(8.0).gap(10.0).items_center(), |keys, coast| keys.child(coast_key(t, *coast)))));
+    keys.extend(
+        coasts.chunks(across).map(|pair| pair.iter().fold(row().h(KEY_H).px(8.0).gap(10.0).items_center(), |keys, coast| keys.child(coast_key(t, *coast)))),
+    );
     let h = 2.0 * LIST_PAD + storms.len().min(most) as f32 * ROW_H + keys.len() as f32 * KEY_H;
     Some((solid(glass(t, list.h(h).children(keys))), h + 6.0))
 }
@@ -280,7 +307,11 @@ fn about(s: &State, h: &Hurricane, now_ms: i64) -> Vec<(String, bool)> {
     lines.extend([false, true].into_iter().filter_map(|watch| Some((on_coasts(&alerts, watch)?, !watch))));
     let ago = ago((now_ms - h.issued_ms).max(0) / 1000);
     lines.push((format!("Advisory {}, {}, {ago}", h.advisory, clock(h.issued_ms)), false));
-    lines.push(if h.is_late(now_ms) { (format!("Old: the next was due {}", clock(h.next_ms())), true) } else { (format!("Next due {}", clock(h.next_ms())), false) });
+    lines.push(if h.is_late(now_ms) {
+        (format!("Old: the next was due {}", clock(h.next_ms())), true)
+    } else {
+        (format!("Next due {}", clock(h.next_ms())), false)
+    });
     match &h.forecast {
         None => lines.push(("Its forecast track isn\u{2019}t available".to_owned(), true)),
         Some(f) if f.advisory != h.advisory => lines.push((format!("The track is from advisory {}, {}", f.advisory, clock(f.issued_ms)), true)),

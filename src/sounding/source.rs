@@ -200,7 +200,11 @@ pub fn choices(map: &str, run: Option<Run>, ms: i64, at: Point, now_ms: i64) -> 
             _ => Other::NoRap,
         };
         let out = reaching.into_iter().filter(|(run, hour)| run.ms + maker.ready_minutes(*hour) * 60_000 <= now_ms).take(TRIES);
-        choices.extend(out.map(|(run, hour)| Choice { ask: Want { maker, run, hour: hour as u16, corner }, other, older: if Some(run) == same { Older::No } else { older } }));
+        choices.extend(out.map(|(run, hour)| Choice {
+            ask: Want { maker, run, hour: hour as u16, corner },
+            other,
+            older: if Some(run) == same { Older::No } else { older },
+        }));
     }
     choices
 }

@@ -109,8 +109,20 @@ mod tests {
     #[test]
     fn counties_go_by_the_word_their_state_uses() {
         for name in [
-            "ACADIA PARISH", "KENAI PENINSULA BOROUGH", "NOME CENSUS AREA", "CITY OF NORFOLK", "JAMES CITY COUNTY", "BALTIMORE CITY", "BALTIMORE COUNTY",
-            "ST. LOUIS CITY", "MAYAG\u{dc}EZ MUNICIPIO", "DO\u{d1}A ANA COUNTY", "HARTFORD COUNTY", "PRINCE GEORGE\u{2019}S COUNTY", "DISTRICT OF COLUMBIA", "CARSON CITY",
+            "ACADIA PARISH",
+            "KENAI PENINSULA BOROUGH",
+            "NOME CENSUS AREA",
+            "CITY OF NORFOLK",
+            "JAMES CITY COUNTY",
+            "BALTIMORE CITY",
+            "BALTIMORE COUNTY",
+            "ST. LOUIS CITY",
+            "MAYAG\u{dc}EZ MUNICIPIO",
+            "DO\u{d1}A ANA COUNTY",
+            "HARTFORD COUNTY",
+            "PRINCE GEORGE\u{2019}S COUNTY",
+            "DISTRICT OF COLUMBIA",
+            "CARSON CITY",
         ] {
             county(name);
         }

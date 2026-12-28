@@ -5,8 +5,8 @@ use std::ops::RangeFrom;
 
 use rune::{Color, Path};
 
-use crate::ui::week::pictures;
 use crate::theme::Theme;
+use crate::ui::week::pictures;
 use crate::week::read::Kind;
 
 /// Left, top, right and bottom.
@@ -36,13 +36,28 @@ pub struct Words {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mark {
-    Shape { points: Vec<[f32; 2]>, color: Color },
+    Shape {
+        points: Vec<[f32; 2]>,
+        color: Color,
+    },
     /// Any number of runs, drawn as one so that none darkens another it crosses.
-    Line { runs: Vec<Vec<[f32; 2]>>, width: f32, color: Color },
-    Box { area: Area, radius: f32, color: Color },
+    Line {
+        runs: Vec<Vec<[f32; 2]>>,
+        width: f32,
+        color: Color,
+    },
+    Box {
+        area: Area,
+        radius: f32,
+        color: Color,
+    },
     Words(Words),
     /// Rows of 0xAARRGGBB from the top left.
-    Pixels { area: Area, across: usize, argb: Vec<u32> },
+    Pixels {
+        area: Area,
+        across: usize,
+        argb: Vec<u32>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -61,7 +61,14 @@ fn has_week(s: &State) -> bool {
 fn week_opener(s: &State) -> El {
     let (t, open) = (s.theme, s.is_open(Open::Week));
     let button = row().key("7 days").role("button").label("Next 7 days").size(WEEK_W, 34.0).gap(6.0).items_center().justify_center().radius(17.0);
-    button.fill(t.tint(if open { 0.12 } else { 0.0 })).hover(t.tint(0.05)).press(t.tint(0.09)).focusable(true).on_press(State::toggle_week).child(week::sign(t, 18.0)).child(text("7 days").font(STRONG).color(t.ink()))
+    button
+        .fill(t.tint(if open { 0.12 } else { 0.0 }))
+        .hover(t.tint(0.05))
+        .press(t.tint(0.09))
+        .focusable(true)
+        .on_press(State::toggle_week)
+        .child(week::sign(t, 18.0))
+        .child(text("7 days").font(STRONG).color(t.ink()))
 }
 
 /// Puts a menu under its button, and beside the warnings rather than over them.
@@ -175,7 +182,22 @@ fn go_to(s: &State) -> El {
 
 /// Opens the next seven days at the place it's beside.
 fn week_button(t: Theme, press: impl Fn(&mut State) + 'static) -> El {
-    row().key("week").role("button").label("Next 7 days").h(23.0).px(8.0).gap(5.0).items_center().radius(7.0).fill(t.tint(0.07)).hover(t.tint(0.08)).press(t.tint(0.1)).focusable(true).on_press(move |s: &mut State| press(s)).child(week::sign(t, 16.0)).child(text("7 days").font(CONTROL).color(t.ink()))
+    row()
+        .key("week")
+        .role("button")
+        .label("Next 7 days")
+        .h(23.0)
+        .px(8.0)
+        .gap(5.0)
+        .items_center()
+        .radius(7.0)
+        .fill(t.tint(0.07))
+        .hover(t.tint(0.08))
+        .press(t.tint(0.1))
+        .focusable(true)
+        .on_press(move |s: &mut State| press(s))
+        .child(week::sign(t, 16.0))
+        .child(text("7 days").font(CONTROL).color(t.ink()))
 }
 
 /// What a Mac has only in its menu bar.

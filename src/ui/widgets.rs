@@ -51,10 +51,14 @@ fn draw(picture: &Picture, [w, h]: [f32; 2]) -> El {
     let marks = picture.marks.iter().map(|mark| match mark {
         Mark::Shape { points, color } => layer(Shape::new().fill(points.clone(), *color)),
         Mark::Line { runs, width, color } => {
-            let path = runs.iter().fold(Path::new(), |path, run| run.iter().enumerate().fold(path, |path, (i, at)| if i == 0 { path.move_to(*at) } else { path.line_to(*at) }));
+            let path = runs
+                .iter()
+                .fold(Path::new(), |path, run| run.iter().enumerate().fold(path, |path, (i, at)| if i == 0 { path.move_to(*at) } else { path.line_to(*at) }));
             layer(Shape::new().stroke_path(&path, *width, LineCap::Round, *color))
         }
-        Mark::Box { area: [left, top, right, bottom], radius, color } => el().absolute(*left, *top).size(right - left, bottom - top).radius(*radius).fill(*color),
+        Mark::Box { area: [left, top, right, bottom], radius, color } => {
+            el().absolute(*left, *top).size(right - left, bottom - top).radius(*radius).fill(*color)
+        }
         Mark::Words(words) => written(words),
         Mark::Pixels { area: [left, top, right, bottom], across, argb } => {
             let rgba = argb.iter().flat_map(|pixel| pixel.rotate_left(8).to_be_bytes()).collect();

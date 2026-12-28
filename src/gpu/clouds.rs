@@ -120,7 +120,11 @@ impl Clouds {
             Some(sheet) => upload(device, queue, sheet),
             None => texture(device, queue, TextureFormat::R8Uint, [1, 1], &[&[0]]),
         });
-        let placed = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor { label: Some("clouds"), contents: bytemuck::bytes_of(&placed), usage: BufferUsages::UNIFORM });
+        let placed = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor {
+            label: Some("clouds"),
+            contents: bytemuck::bytes_of(&placed),
+            usage: BufferUsages::UNIFORM,
+        });
         let group = (theme, group(device, queue, &self.layout, &codes, &placed, kind, theme));
         self.uploaded.push(Uploaded { picture: picture.clone(), codes, placed, group });
     }
@@ -141,7 +145,13 @@ impl Clouds {
                 made
             });
             // Most computers are done at once, and a picture made without a window has to have it.
-            let patience = Duration::from_millis(if rune::is_headless() { 60_000 } else if self.waited { 0 } else { 100 });
+            let patience = Duration::from_millis(if rune::is_headless() {
+                60_000
+            } else if self.waited {
+                0
+            } else {
+                100
+            });
             self.waited = true;
             if let Ok(made) = coming.recv_timeout(patience) {
                 self.pipelines.insert((format, true), made);
@@ -252,7 +262,11 @@ fn movement(device: &Device, queue: &Queue, layout: &BindGroupLayout, drift: &Dr
         Some(flow) => texture(device, queue, TextureFormat::Rg32Float, [flow.cols, flow.rows], &[cast_slice(&flow.moves)]),
         None => texture(device, queue, TextureFormat::Rg32Float, [1, 1], &[&[0; 8]]),
     });
-    let flowing = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor { label: Some("cloud movement"), contents: bytemuck::bytes_of(&flowing), usage: BufferUsages::UNIFORM });
+    let flowing = device.create_buffer_init(&rune_gpu::util::BufferInitDescriptor {
+        label: Some("cloud movement"),
+        contents: bytemuck::bytes_of(&flowing),
+        usage: BufferUsages::UNIFORM,
+    });
     let entries = [BindingResource::TextureView(&moves[0]), BindingResource::TextureView(&moves[1]), flowing.as_entire_binding()];
     let entries: Vec<_> = entries.into_iter().enumerate().map(|(i, resource)| BindGroupEntry { binding: i as u32, resource }).collect();
     device.create_bind_group(&BindGroupDescriptor { label: Some("cloud movement"), layout, entries: &entries })

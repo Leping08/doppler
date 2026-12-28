@@ -111,7 +111,11 @@ pub fn draw(p: &mut Picture, look: &Look, told: &Told) {
         let (x, half) = (clock.x(i), look.sized(24.0));
         let there = told.forecast.there(hours[i].starts);
         // Midnight is told by the day it begins, so that no one takes tomorrow for today.
-        let (words, weight, color) = if starts_a_day(told, &hours[i]) { (there.strftime("%a").to_string(), 700, t.ink()) } else { (there.strftime("%-I %p").to_string(), 400, t.soft()) };
+        let (words, weight, color) = if starts_a_day(told, &hours[i]) {
+            (there.strftime("%a").to_string(), 700, t.ink())
+        } else {
+            (there.strftime("%-I %p").to_string(), 400, t.soft())
+        };
         line(p, words, [x - half, axis, x + half, axis + height(small)], Align::Middle, look.sized(11.5), weight, color);
     }
     if told.is_old {

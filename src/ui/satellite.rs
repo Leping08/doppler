@@ -72,10 +72,26 @@ pub fn dock(s: &State) -> El {
     const SOLIDITY_W: f32 = 206.0;
     let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - TIME_W - SOLIDITY_W - 3.0 * GAP;
     let time = row().w(TIME_W).justify_end().children(taken(s));
-    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(dock::scrubber(s, track)).child(time).child(solidity(s, true).w(SOLIDITY_W).pr(8.0));
+    let hour = row()
+        .key("timeline")
+        .w_full()
+        .h(28.0)
+        .gap(GAP)
+        .items_center()
+        .child(playing::buttons(s))
+        .child(dock::scrubber(s, track))
+        .child(time)
+        .child(solidity(s, true).w(SOLIDITY_W).pr(8.0));
     let kinds = Kind::ALL.into_iter().fold(segments(s.theme, "cloud-pictures", "Cloud picture"), |group, kind| group.child(choice(s, kind).px(8.0)));
     let (words, trouble) = about(s);
-    let words = text(words).key("about-clouds").font(sized(SMALL)).color(if trouble { s.theme.amber() } else { s.theme.soft() }).wrap().shrink().min_w(0.0).role("status");
+    let words = text(words)
+        .key("about-clouds")
+        .font(sized(SMALL))
+        .color(if trouble { s.theme.amber() } else { s.theme.soft() })
+        .wrap()
+        .shrink()
+        .min_w(0.0)
+        .role("status");
     // It ends where the time above it does.
     let words = row().grow(1.0).shrink().min_w(0.0).pr(8.0).justify_end().child(words);
     let about = row().w_full().h(34.0).gap(14.0).items_center().child(kinds).children(scale(s)).child(words);
@@ -100,7 +116,8 @@ pub fn about(s: &State) -> (String, bool) {
         Some(Status::Shown { .. }) if s.are_clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
         Some(Status::Shown { dark: Dark::All, .. }) if !kind.has_night() => ("Too dark for visible clouds. Infrared shows them at night.".to_owned(), true),
         Some(Status::Shown { partial, dark, origin, between, .. }) => {
-            let remarks = between.then_some("Estimated between pictures").into_iter().chain(remarks(kind, partial, dark, origin)).collect::<Vec<_>>().join(" \u{b7} ");
+            let remarks =
+                between.then_some("Estimated between pictures").into_iter().chain(remarks(kind, partial, dark, origin)).collect::<Vec<_>>().join(" \u{b7} ");
             (if remarks.is_empty() { meaning(kind).to_owned() } else { remarks }, dark == Dark::All)
         }
         _ => note(s).unwrap_or_default(),
@@ -143,7 +160,14 @@ pub fn scale(s: &State) -> Option<El> {
     let mut scale = el().w(KEY_W).h(KEY_H - 8.0).child(bar);
     for (at, mark) in kind.marks(s.units) {
         let x = (at - from) / (to - from) * KEY_W;
-        scale = scale.child(row().key(mark.clone()).absolute(x - 30.0, 16.0).w(60.0).justify_center().child(text(mark).font(TextStyle { size: sized(TICK).size.min(12.0), ..TICK }).color(t.soft())));
+        scale = scale.child(
+            row()
+                .key(mark.clone())
+                .absolute(x - 30.0, 16.0)
+                .w(60.0)
+                .justify_center()
+                .child(text(mark).font(TextStyle { size: sized(TICK).size.min(12.0), ..TICK }).color(t.soft())),
+        );
     }
     if let Some(along) = s.cloud_at_pointer().and_then(|code| kind.along_key(code)) {
         let marker = el().w(3.0).h(14.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());

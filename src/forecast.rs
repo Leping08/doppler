@@ -125,7 +125,8 @@ impl std::fmt::Display for Lead {
 }
 
 /// Every model, in the order they're offered: single forecasts, and then many together.
-pub const MODELS: &[&dyn Model] = &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs, &gefs::Gefs, &euro_ensemble::EuroEnsemble, &refs::Refs];
+pub const MODELS: &[&dyn Model] =
+    &[&hrrr::Hrrr, &rrfs::Rrfs, &nbm::Nbm, &gfs::Gfs, &ecmwf::Ecmwf::Ifs, &ecmwf::Ecmwf::Aifs, &gefs::Gefs, &euro_ensemble::EuroEnsemble, &refs::Refs];
 
 /// One run of a model, known by when it starts and which of its files are meant. Later ones come after earlier ones, and finer
 /// after coarser, so the greatest is the best.
@@ -392,7 +393,9 @@ mod tests {
                 assert!(model.run_km(run) >= model.cell_km());
                 if let Some(minutes) = model.fine_minutes(run) {
                     assert!(minutes >= model.ready_minutes(run) && model.run_km(run.finer()) == model.cell_km());
-                    assert!(model.file(run, leads[0], order[0]) != model.file(run.finer(), leads[0], order[0]) && model.listing(run) != model.listing(run.finer()));
+                    assert!(
+                        model.file(run, leads[0], order[0]) != model.file(run.finer(), leads[0], order[0]) && model.listing(run) != model.listing(run.finer())
+                    );
                     assert_eq!(model.hours(run.finer()), hours);
                     // What they lack, the others fill in.
                     assert!(order.iter().all(|field| leads.iter().all(|lead| model.has(run, *lead, *field) || !model.has(run.finer(), *lead, *field))));

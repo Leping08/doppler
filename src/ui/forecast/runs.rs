@@ -57,7 +57,14 @@ pub fn part(s: &State, now: &Zoned) -> El {
     if s.forecast.is_split() {
         return part.children(beside(s, now));
     }
-    let chooser = row().w_full().h(BOX_H).gap(3.0).items_center().child(step_button(s, Command::OlderRun)).child(on_show(s, now)).child(step_button(s, Command::NewerRun));
+    let chooser = row()
+        .w_full()
+        .h(BOX_H)
+        .gap(3.0)
+        .items_center()
+        .child(step_button(s, Command::OlderRun))
+        .child(on_show(s, now))
+        .child(step_button(s, Command::NewerRun));
     let part = part.child(chooser.mb(GAP));
     if is_listing(s) {
         return part.child(list(s, now));
@@ -136,7 +143,8 @@ enum Standing {
 fn standing(s: &State, now: &Zoned) -> Standing {
     let now_ms = now.timestamp().as_millisecond();
     let step = s.forecast.step(now_ms);
-    let is_filling = step.is_some_and(|step| step.source(Side::Left).zip(s.forecast.run_in(Side::Left, &step)).is_some_and(|(from, run)| from.run.ms != run.ms));
+    let is_filling =
+        step.is_some_and(|step| step.source(Side::Left).zip(s.forecast.run_in(Side::Left, &step)).is_some_and(|(from, run)| from.run.ms != run.ms));
     match s.forecast.older_run(now_ms) {
         Some(_) => Standing::Older,
         None if is_filling => Standing::Filling,
@@ -146,7 +154,11 @@ fn standing(s: &State, now: &Zoned) -> Standing {
 
 fn step_button(s: &State, step: Command) -> El {
     let (t, ready) = (s.theme, s.can(step));
-    let (key, line) = if step == Command::OlderRun { ("run-older", vec![[6.5, 1.5], [2.5, 6.0], [6.5, 10.5]]) } else { ("run-newer", vec![[2.5, 1.5], [6.5, 6.0], [2.5, 10.5]]) };
+    let (key, line) = if step == Command::OlderRun {
+        ("run-older", vec![[6.5, 1.5], [2.5, 6.0], [6.5, 10.5]])
+    } else {
+        ("run-newer", vec![[2.5, 1.5], [6.5, 6.0], [2.5, 10.5]])
+    };
     let icon = Shape::new().stroke(line, 1.6, if ready { t.ink() } else { t.soft().alpha(0.45) });
     row()
         .key(key)
@@ -228,7 +240,8 @@ fn position(s: &State) -> Option<String> {
 /// The runs that should have the time on show, newest first, with why one can't be shown.
 fn list(s: &State, now: &Zoned) -> El {
     let t = s.theme;
-    let mut rows = col().key("run-list").role("radiogroup").label("Which run to show").w_full().h(list_h(s, HEAD_H + BOX_H + GAP)).scroll(ScrollSpec::default());
+    let mut rows =
+        col().key("run-list").role("radiogroup").label("Which run to show").w_full().h(list_h(s, HEAD_H + BOX_H + GAP)).scroll(ScrollSpec::default());
     let Some(at) = moment(s) else { return rows.child(text("There\u{2019}s no time to show yet").font(SMALL).color(t.soft())) };
     let stands = s.forecast.stands(at, now_ms());
     let newest = s.forecast.newest_at(at).map(|newest| newest.run.ms);

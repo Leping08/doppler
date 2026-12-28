@@ -81,7 +81,8 @@ impl Model for Hrrr {
     /// Between hours it has no pressure, storm energy, snowfall, smoke or anything higher up, and rotation only for the moment
     /// itself.
     fn has(&self, _: Run, lead: Lead, field: Field) -> bool {
-        lead.is_whole() || !(matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity) || matches!(field.group(), Group::Smoke | Group::UpperAir))
+        lead.is_whole()
+            || !(matches!(field, Field::Snowfall | Field::Pressure | Field::Cape | Field::Helicity) || matches!(field.group(), Group::Smoke | Group::UpperAir))
     }
 
     fn ready_minutes(&self, run: Run) -> i64 {
@@ -220,8 +221,24 @@ mod tests {
     fn quarters_have_most_fields_and_rain_goes_on_from_the_hour() {
         let find = |minutes, field| Hrrr.find(QUARTERS_LIST, RUN, Lead::minutes(minutes), field);
         let (has, lacks): (Vec<Field>, Vec<Field>) = Hrrr.fields().iter().partition(|field| Hrrr.has(RUN, Lead::minutes(315), **field));
-        assert_eq!(lacks, [Field::Snowfall, Field::Pressure, Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead, Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture]);
-        assert!(has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field)));
+        assert_eq!(
+            lacks,
+            [
+                Field::Snowfall,
+                Field::Pressure,
+                Field::Cape,
+                Field::Helicity,
+                Field::Smoke,
+                Field::SmokeOverhead,
+                Field::JetStream,
+                Field::Spin,
+                Field::TemperatureAloft,
+                Field::Moisture
+            ]
+        );
+        assert!(
+            has.iter().all(|field| find(315, *field).is_ok()) && lacks.iter().all(|field| find(315, *field).is_err() && Hrrr.has(RUN, Lead::hours(5), *field))
+        );
         assert_eq!(find(315, Field::Wind).unwrap().pieces[0].from, 15789498, "at the moment, not lately");
         assert_eq!(find(330, Field::Radar).unwrap_err().to_string().split(" for").next(), Some("no CRAIN at surface"));
         for (minutes, from, before) in [(315, 26972096, Lead::hours(5)), (330, 73000000, Lead::minutes(315))] {

@@ -330,7 +330,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         return map.child(if STEPS[step].0 == FROSTED { sign.fill(dark.alpha(0.5)).backdrop_blur(22.0) } else { sign.fill(dark) });
     }
     let button = |key: &'static str, says: &'static str| {
-        row().key(key).role("button").label(says).focusable(true).h(52.0).px(18.0).items_center().radius(14.0).fill(white.alpha(0.16)).child(text(says).font(WORDS).color(white))
+        row()
+            .key(key)
+            .role("button")
+            .label(says)
+            .focusable(true)
+            .h(52.0)
+            .px(18.0)
+            .items_center()
+            .radius(14.0)
+            .fill(white.alpha(0.16))
+            .child(text(says).font(WORDS).color(white))
     };
     let share = button("share", "Share the report").on_press(|_: &mut State, tx: &mut Tx| {
         let words = with(|c| whole(c));

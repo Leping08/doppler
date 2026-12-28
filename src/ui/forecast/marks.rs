@@ -16,7 +16,15 @@ fn layer(key: &'static str) -> El {
 /// A few letters in the middle of a box, set apart from whatever's under them.
 fn written(words: String, style: TextStyle, halo: f32, color: Color, t: Theme, [x, y, w, h]: [f32; 4]) -> El {
     let words = text(words).font(style).color(color).text_stroke(halo, t.name_halo());
-    row().w(w).h(h).items_center().justify_center().child(words).absolute((x - w / 2.0).round(), (y - h / 2.0).round()).frame_motion(Anim::INSTANT).transition(Transition::none())
+    row()
+        .w(w)
+        .h(h)
+        .items_center()
+        .justify_center()
+        .child(words)
+        .absolute((x - w / 2.0).round(), (y - h / 2.0).round())
+        .frame_motion(Anim::INSTANT)
+        .transition(Transition::none())
 }
 
 fn in_view(s: &State, [x, y]: [f32; 2]) -> bool {

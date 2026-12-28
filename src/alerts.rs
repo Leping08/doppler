@@ -236,7 +236,8 @@ fn ask(client: &Client, source: Source, added: &[String]) -> Result<String> {
 }
 
 fn address(source: Source, added: &[String]) -> String {
-    let encoded = |name: &str| name.bytes().map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+    let encoded =
+        |name: &str| name.bytes().map(|b| if b.is_ascii_alphanumeric() { char::from(b).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let events: Vec<String> = kinds::events(source, added).into_iter().map(encoded).collect();
     format!("{SERVICE}/active?status=actual&event={}", events.join(","))
 }
@@ -426,7 +427,8 @@ impl Warnings {
         };
         (heard.link, heard.incomplete, heard.at_ms) = (Link::Live, incomplete, Some(asked_ms));
         // A list keeps to what it was asked for, so that neither can lose or repeat what the other holds.
-        let (warnings, kept) = (warnings.into_iter().filter(|w| w.kind.source() == source).collect::<Vec<_>>(), self.list.iter().filter(|w| w.kind.source() != source));
+        let (warnings, kept) =
+            (warnings.into_iter().filter(|w| w.kind.source() == source).collect::<Vec<_>>(), self.list.iter().filter(|w| w.kind.source() != source));
         if !self.list.iter().filter(|w| w.kind.source() == source).eq(&warnings) {
             let mut list: Vec<Warning> = kept.cloned().chain(warnings).collect();
             sort(&mut list);
@@ -655,7 +657,11 @@ pub fn read(json: &str) -> Result<List> {
     let mut warnings = join_parts(storms);
     warnings.extend(join_segments(others));
     sort(&mut warnings);
-    Ok(List { drawn: drawn(&warnings, Timestamp::now()), warnings, incomplete: incomplete || collection.pagination.get("next").is_some_and(|next| !next.is_null()) })
+    Ok(List {
+        drawn: drawn(&warnings, Timestamp::now()),
+        warnings,
+        incomplete: incomplete || collection.pagination.get("next").is_some_and(|next| !next.is_null()),
+    })
 }
 
 /// The other warnings as they're drawn, the most pressing first.
@@ -739,8 +745,10 @@ fn join_segments(mut segments: Vec<Warning>) -> Vec<Warning> {
 impl Warning {
     /// Adds another part of the same warning. It's in force from the first of them to the last.
     fn absorb(&mut self, part: &Warning) {
-        let add = |all: &mut String, more: &str| if !all.split("; ").any(|one| one == more) {
-            *all = [all.as_str(), more].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
+        let add = |all: &mut String, more: &str| {
+            if !all.split("; ").any(|one| one == more) {
+                *all = [all.as_str(), more].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("; ");
+            }
         };
         add(&mut self.areas, &part.areas);
         add(&mut self.office, &part.office);
@@ -842,7 +850,8 @@ fn event_key(vtec: &str) -> Option<String> {
 
 fn tags(p: &Parameters) -> Vec<String> {
     let first = |values: &[String]| values.first().map(|v| v.trim().to_lowercase()).filter(|v| !v.is_empty());
-    let number = |text: &str| text.trim_start_matches(|c: char| !c.is_ascii_digit() && c != '.').split_whitespace().next()?.parse::<f32>().ok().filter(|n| *n > 0.0);
+    let number =
+        |text: &str| text.trim_start_matches(|c: char| !c.is_ascii_digit() && c != '.').split_whitespace().next()?.parse::<f32>().ok().filter(|n| *n > 0.0);
     let mut out = Vec::new();
     for threat in [&p.tornado_damage_threat, &p.thunderstorm_damage_threat, &p.flash_flood_damage_threat, &p.snow_squall_impact] {
         out.extend(first(threat).map(|t| format!("{} threat", capitalize(&t))));
@@ -968,8 +977,10 @@ mod tests {
 
     /// One alert, given the fields that vary.
     fn alert(event: &str, geometry: &str, vtec: &str, more: &str) -> String {
-        format!(r#"{{"geometry":{geometry},"properties":{{"id":"urn:oid:{vtec}","areaDesc":"Coffee, GA","event":"{event}","expires":"2026-12-23T19:00:00-05:00",
-            "affectedZones":["https://api.weather.gov/zones/county/GAC069"],"parameters":{{"VTEC":["/O.{vtec}.000000T0000Z-261224T0000Z/"]}}{more}}}}}"#)
+        format!(
+            r#"{{"geometry":{geometry},"properties":{{"id":"urn:oid:{vtec}","areaDesc":"Coffee, GA","event":"{event}","expires":"2026-12-23T19:00:00-05:00",
+            "affectedZones":["https://api.weather.gov/zones/county/GAC069"],"parameters":{{"VTEC":["/O.{vtec}.000000T0000Z-261224T0000Z/"]}}{more}}}}}"#
+        )
     }
 
     fn list(alerts: &[String]) -> Result<Vec<Warning>> {
@@ -1027,7 +1038,8 @@ mod tests {
 
     #[test]
     fn a_watch_that_replaces_another_goes_by_its_own_number() {
-        let both = alert("Tornado Watch", "null", "NEW.KJAX.TO.A.0741", "").replace(r#""VTEC":["#, r#""VTEC":["/O.CAN.KJAX.TO.A.0740.000000T0000Z-261224T0000Z/","#);
+        let both =
+            alert("Tornado Watch", "null", "NEW.KJAX.TO.A.0741", "").replace(r#""VTEC":["#, r#""VTEC":["/O.CAN.KJAX.TO.A.0740.000000T0000Z-261224T0000Z/","#);
         assert_eq!(list(&[both]).unwrap()[0].number(), Some(741));
     }
 
@@ -1041,7 +1053,8 @@ mod tests {
 
     #[test]
     fn an_odd_shape_costs_neither_its_alert_nor_the_others() {
-        let good = alert("Severe Thunderstorm Warning", r#"{"type":"Polygon","coordinates":[[[-88,37],[-87,37],[-87,38],[-88,37]]]}"#, "NEW.KJAX.SV.W.0001", "");
+        let good =
+            alert("Severe Thunderstorm Warning", r#"{"type":"Polygon","coordinates":[[[-88,37],[-87,37],[-87,38],[-88,37]]]}"#, "NEW.KJAX.SV.W.0001", "");
         for odd in [
             r#"{"type":"GeometryCollection","geometries":[]}"#,
             r#"{"type":"Polygon","coordinates":[]}"#,
@@ -1107,7 +1120,8 @@ mod tests {
 
     #[test]
     fn zones_come_from_area_codes_when_there_are_no_links() {
-        let json = alert("Tornado Watch", "null", "NEW.KJAX.TO.A.0740", r#","geocode":{"UGC":["GAC001"]}"#).replace(r#""affectedZones":["https://api.weather.gov/zones/county/GAC069"],"#, "");
+        let json = alert("Tornado Watch", "null", "NEW.KJAX.TO.A.0740", r#","geocode":{"UGC":["GAC001"]}"#)
+            .replace(r#""affectedZones":["https://api.weather.gov/zones/county/GAC069"],"#, "");
         assert_eq!(list(&[json]).unwrap()[0].zones, ["GAC001"]);
     }
 
@@ -1155,7 +1169,12 @@ mod tests {
     #[test]
     fn a_warning_sent_in_pieces_is_listed_once_with_the_times_of_each() {
         let w = parse(WARNINGS).unwrap();
-        let sent = serde_json::from_str::<Value>(WARNINGS).unwrap()["features"].as_array().unwrap().iter().filter(|f| kinds::is_warning(f["properties"]["event"].as_str().unwrap())).count();
+        let sent = serde_json::from_str::<Value>(WARNINGS).unwrap()["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| kinds::is_warning(f["properties"]["event"].as_str().unwrap()))
+            .count();
         assert_eq!((sent, w.len()), (28, 14));
         assert!(w.iter().all(|a| w.iter().filter(|b| b.key == a.key).count() == 1));
 
@@ -1187,7 +1206,10 @@ mod tests {
         let part = parse(&WARNINGS.replace("/O.CON.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/", "/O.EXP.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/")).unwrap();
         assert_eq!(with(&part, "KLWX.WS.W.0004").zones, ["VAZ507", "VAZ508"]);
         // An upgrade ends one warning and starts another in the same message.
-        let upgrade = |vtec: &str| vtec.replace("Winter Storm Warning", "Blizzard Warning").replace("\"/O.CON.KLWX.WS.W.0004.", "\"/O.UPG.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/\",\"/O.NEW.KLWX.BZ.W.0001.");
+        let upgrade = |vtec: &str| {
+            vtec.replace("Winter Storm Warning", "Blizzard Warning")
+                .replace("\"/O.CON.KLWX.WS.W.0004.", "\"/O.UPG.KLWX.WS.W.0004.261227T2300Z-261228T1400Z/\",\"/O.NEW.KLWX.BZ.W.0001.")
+        };
         assert_eq!(with(&parse(&upgrade(WARNINGS)).unwrap(), "KLWX.BZ.W.0001").event, "Blizzard Warning");
     }
 
@@ -1241,7 +1263,8 @@ mod tests {
     #[test]
     fn the_offices_along_a_coast_share_a_hurricane_warning() {
         let office = |office: &str, zone: &str, number: &str| {
-            alert("Hurricane Warning", "null", &format!("CON.{office}.HU.W.{number}"), &format!(r#","senderName":"{office}""#)).replace("zones/county/GAC069", &format!("zones/forecast/{zone}"))
+            alert("Hurricane Warning", "null", &format!("CON.{office}.HU.W.{number}"), &format!(r#","senderName":"{office}""#))
+                .replace("zones/county/GAC069", &format!("zones/forecast/{zone}"))
         };
         let w = list(&[office("KCHS", "GAZ117", "1014"), office("KJAX", "GAZ154", "1014")]).unwrap();
         assert_eq!(w.iter().map(|w| (w.key.as_str(), w.zones.len(), w.office.as_str())).collect::<Vec<_>>(), [("HU.W.1014", 2, "KCHS; KJAX")]);
@@ -1251,7 +1274,11 @@ mod tests {
 
     #[test]
     fn an_alert_without_a_code_keeps_the_key_of_its_first_message() {
-        let evacuate = |id: &str, references: &str| format!(r#"{{"geometry":null,"properties":{{"id":"{id}","areaDesc":"X","event":"Evacuation Immediate","expires":"2026-12-27T19:00:00Z","references":[{references}]}}}}"#);
+        let evacuate = |id: &str, references: &str| {
+            format!(
+                r#"{{"geometry":null,"properties":{{"id":"{id}","areaDesc":"X","event":"Evacuation Immediate","expires":"2026-12-27T19:00:00Z","references":[{references}]}}}}"#
+            )
+        };
         let [first, second] = [("a", "17"), ("b", "18")].map(|(id, hour)| format!(r#"{{"identifier":"{id}","sent":"2026-12-27T{hour}:00:00Z"}}"#));
         let key = |json: String| list(&[json]).unwrap()[0].key.clone();
         assert_eq!([key(evacuate("a", "")), key(evacuate("b", &first)), key(evacuate("c", &format!("{second},{first}")))], ["a", "a", "a"]);
@@ -1265,7 +1292,10 @@ mod tests {
         assert!(list(&[alert("Gale Warning", "null", "NEW.KBUF.GL.W.0001", "").replace("/O.", "/T.")]).unwrap().is_empty());
         let url = address(Source::Others, &["Meteotsunami Warning".to_owned()]);
         assert!(url.contains("Gale%20Warning") && url.ends_with("Meteotsunami%20Warning") && !url.contains("Tornado"));
-        assert!(address(Source::Storms, &[]).ends_with("event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning,Tornado%20Watch,Severe%20Thunderstorm%20Watch"));
+        assert!(
+            address(Source::Storms, &[])
+                .ends_with("event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning,Tornado%20Watch,Severe%20Thunderstorm%20Watch")
+        );
     }
 
     #[test]
@@ -1306,7 +1336,9 @@ mod tests {
     #[test]
     fn a_coast_the_hurricane_tracks_mark_is_not_drawn_twice() {
         let mut s = State::new();
-        s.warnings.stage(list(&[alert("Hurricane Warning", "null", "NEW.KTBW.HU.W.1014", ""), alert("Storm Surge Warning", "null", "NEW.KTBW.SS.W.1014", "")]).unwrap());
+        s.warnings.stage(
+            list(&[alert("Hurricane Warning", "null", "NEW.KTBW.HU.W.1014", ""), alert("Storm Surge Warning", "null", "NEW.KTBW.SS.W.1014", "")]).unwrap(),
+        );
         let shown = |s: &State| s.warnings.drawn.iter().filter(|d| s.are_others_on_map(&d.event)).map(|d| d.event.clone()).collect::<Vec<_>>();
         assert_eq!(shown(&s), ["Hurricane Warning", "Storm Surge Warning"]);
         s.show_two_hurricanes();
@@ -1333,8 +1365,12 @@ mod tests {
 
         let whole: Value = serde_json::from_str(&whole).unwrap();
         let text = |f: &Value, field: &str| f["properties"][field].as_str().unwrap_or_default().to_owned();
-        let codes = |f: &Value| f["properties"]["parameters"]["VTEC"].as_array().map_or_else(Vec::new, |all| all.iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>());
-        let ended = |f: &Value| text(f, "messageType") == "Cancel" || !codes(f).is_empty() && codes(f).iter().all(|v| [".CAN.", ".EXP.", ".UPG."].iter().any(|end| v.contains(end)));
+        let codes = |f: &Value| {
+            f["properties"]["parameters"]["VTEC"].as_array().map_or_else(Vec::new, |all| all.iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        };
+        let ended = |f: &Value| {
+            text(f, "messageType") == "Cancel" || !codes(f).is_empty() && codes(f).iter().all(|v| [".CAN.", ".EXP.", ".UPG."].iter().any(|end| v.contains(end)))
+        };
         let ours = |event: &str| event.contains("Warning") || event.contains("Evacuation") || event == "Tornado Watch" || event == "Severe Thunderstorm Watch";
         let all = whole["features"].as_array().unwrap();
         let sent: Vec<&Value> = all.iter().filter(|f| ours(&text(f, "event")) && !ended(f)).collect();
@@ -1345,7 +1381,14 @@ mod tests {
         let missing: Vec<String> = sent.iter().filter(|f| !is_listed(f)).map(|f| format!("{} {}", text(f, "event"), text(f, "areaDesc"))).collect();
         let extra: Vec<&str> = listed.iter().filter(|w| !sent.iter().any(|f| text(f, "event") == w.event)).map(|w| w.key.as_str()).collect();
         let undrawn: usize = listed.iter().map(|w| w.area.missing).sum();
-        println!("{} alerts in all, {} of them ours, in {} warnings; {} missing, {} extra; {undrawn} zones not on the map; read in {took:?}", all.len(), sent.len(), listed.len(), missing.len(), extra.len());
+        println!(
+            "{} alerts in all, {} of them ours, in {} warnings; {} missing, {} extra; {undrawn} zones not on the map; read in {took:?}",
+            all.len(),
+            sent.len(),
+            listed.len(),
+            missing.len(),
+            extra.len()
+        );
         assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?}, extra {extra:?}");
     }
 }

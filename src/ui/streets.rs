@@ -152,7 +152,11 @@ pub fn names(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>, lines: &[[[f
                     taken.extend(room);
                     written.push((name, middle));
                     let id = piece.tile.key.1;
-                    let name = text(name.to_owned()).key(format!("street-{}-{}-{}-{i}-{n}", id.z, id.x, id.y)).font(STREET).color(t.street()).text_stroke(1.6, t.name_halo());
+                    let name = text(name.to_owned())
+                        .key(format!("street-{}-{}-{}-{i}-{n}", id.z, id.x, id.y))
+                        .font(STREET)
+                        .color(t.street())
+                        .text_stroke(1.6, t.name_halo());
                     layer = layer.child(along(name, &stretch, middle, width));
                     if written.len() >= MOST_STREETS {
                         return layer;
@@ -167,7 +171,10 @@ pub fn names(s: &State, ground: &Ground, taken: &mut Vec<[f32; 4]>, lines: &[[[f
 /// A street on the map, unless none of it is.
 fn way(street: &Street, place: impl Fn([i16; 2]) -> [f32; 2], bounds: [f32; 4]) -> Option<Way> {
     let way = Way::new(street.line.iter().map(|p| place(*p)));
-    let reach = way.points.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, p| [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])]);
+    let reach = way
+        .points
+        .iter()
+        .fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, p| [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])]);
     (way.points.len() > 1 && reach[0] <= bounds[2] && reach[2] >= bounds[0] && reach[1] <= bounds[3] && reach[3] >= bounds[1]).then_some(way)
 }
 
@@ -279,7 +286,15 @@ fn whose(s: &State) -> Vec<El> {
     let (streets, photos) = s.credits();
     let link = |words: &'static str, url: &'static str| {
         let words = text(words).font(CREDIT).color(t.soft()).text_stroke(1.4, t.name_halo());
-        row().key(url).role("link").label(url).h(CREDIT_H).items_center().cursor(Cursor::Pointer).on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url)).child(words)
+        row()
+            .key(url)
+            .role("link")
+            .label(url)
+            .h(CREDIT_H)
+            .items_center()
+            .cursor(Cursor::Pointer)
+            .on_press(move |_: &mut State, tx: &mut Tx| _ = tx.open_url(url))
+            .child(words)
     };
     let mut all = Vec::new();
     for (credit, _) in forecast::credits(s) {
@@ -288,7 +303,19 @@ fn whose(s: &State) -> Vec<El> {
             s.close_menu();
             s.forecast.credit_open = !s.forecast.credit_open;
         };
-        all.push(row().key(credit.short).role("button").label(credit.short).help("Its licence, and what Doppler changes").h(CREDIT_H).items_center().cursor(Cursor::Pointer).focusable(true).on_press(open).child(words));
+        all.push(
+            row()
+                .key(credit.short)
+                .role("button")
+                .label(credit.short)
+                .help("Its licence, and what Doppler changes")
+                .h(CREDIT_H)
+                .items_center()
+                .cursor(Cursor::Pointer)
+                .focusable(true)
+                .on_press(open)
+                .child(words),
+        );
     }
     if streets {
         all.push(link("OpenFreeMap", "https://openfreemap.org"));

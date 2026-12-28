@@ -32,7 +32,7 @@ use crate::places::{self, Place};
 use crate::recovery::now_ms;
 use crate::theme::Theme;
 use crate::units::Units;
-use crate::week::feed::{Want as Spot, Shelf};
+use crate::week::feed::{Shelf, Want as Spot};
 use crate::week::read::{Day, Forecast, Nowhere, Period, Spot as Found};
 use crate::week::{OLD_HOURS, Of, On};
 use crate::{State, files, prefs, ui, zones};
@@ -124,7 +124,8 @@ fn saved_places() -> Vec<Place> {
 fn renew(widgets: &[Widget]) -> bool {
     let of = |is_radar: bool| widgets.iter().filter(|w| (w.kind == Kind::Radar) == is_radar).map(|w| w.place.clone()).collect::<Vec<_>>();
     let (radars, forecasts) = (of(true), of(false));
-    (radars.is_empty() || radar::renew(&radars)) & (forecasts.is_empty() || kept_file().is_some_and(|file| renew_forecasts(&forecasts, &file, &Client::unnamed())))
+    (radars.is_empty() || radar::renew(&radars))
+        & (forecasts.is_empty() || kept_file().is_some_and(|file| renew_forecasts(&forecasts, &file, &Client::unnamed())))
 }
 
 fn draw(widget: &Widget, look: &Look, is_blank: bool) -> Drawn {
@@ -283,7 +284,11 @@ fn foot(p: &mut Picture, look: &Look, told: &Told, area: picture::Area) {
     if told.is_old {
         return layout::line(p, format!("Not updated since {}", told.when), area, picture::Align::Left, size, 600, t.amber());
     }
-    let words = layout::that_fits([format!("National Weather Service, made {}", told.made), format!("Weather Service, {}", told.made), format!("From {}", told.made)], room, size);
+    let words = layout::that_fits(
+        [format!("National Weather Service, made {}", told.made), format!("Weather Service, {}", told.made), format!("From {}", told.made)],
+        room,
+        size,
+    );
     layout::line(p, words, area, picture::Align::Left, size, 400, t.soft());
 }
 
@@ -388,7 +393,19 @@ mod tests {
 
     #[test]
     fn at_any_size_and_with_any_size_of_words_they_stay_inside_and_off_each_other() {
-        let sizes = [[130.0, 76.0], [130.0, 100.0], [168.0, 104.0], [168.0, 228.0], [230.0, 228.0], [280.0, 160.0], [348.0, 160.0], [348.0, 228.0], [348.0, 350.0], [560.0, 170.0], [700.0, 500.0]];
+        let sizes = [
+            [130.0, 76.0],
+            [130.0, 100.0],
+            [168.0, 104.0],
+            [168.0, 228.0],
+            [230.0, 228.0],
+            [280.0, 160.0],
+            [348.0, 160.0],
+            [348.0, 228.0],
+            [348.0, 350.0],
+            [560.0, 170.0],
+            [700.0, 500.0],
+        ];
         for kind in KINDS {
             // As small as Android lets each be made.
             for size in sizes.into_iter().filter(|size| kind == Kind::Today || size[0] >= 230.0 && size[1] >= 160.0) {
@@ -485,7 +502,15 @@ mod tests {
         }
         assert!(drawn.spoken.contains("6 PM: 46\u{b0}, 30% chance of rain or snow."), "{}", drawn.spoken);
         let t = Theme::Dark;
-        let line = |color| drawn.picture.marks.iter().rev().find_map(|mark| if let Mark::Line { runs, color: c, .. } = mark { (*c == color).then(|| runs[0].clone()) } else { None }).unwrap();
+        let line = |color| {
+            drawn
+                .picture
+                .marks
+                .iter()
+                .rev()
+                .find_map(|mark| if let Mark::Line { runs, color: c, .. } = mark { (*c == color).then(|| runs[0].clone()) } else { None })
+                .unwrap()
+        };
         let (warmth, rain) = (line(t.warmth()), line(t.accent()));
         let ends = |run: &[[f32; 2]]| [run[0][0], run[run.len() - 1][0]];
         assert_eq!(ends(&warmth), ends(&rain));
@@ -534,7 +559,19 @@ mod tests {
         let at = Point::from_lat_lon(40.7608, -111.891);
         assert_eq!(headed("doppler:week?40.7608,-111.891"), Some(Headed { at, to_week: true }));
         assert_eq!(headed("doppler:radar?40.7608,-111.891"), Some(Headed { at, to_week: false }));
-        for link in ["", "doppler:", "doppler:week", "doppler:week?", "doppler:week?1", "doppler:erase?1,2", "https://week?1,2", "doppler:week?NaN,2", "doppler:week?inf,2", "doppler:week?95,2", "doppler:week?1,2,3"] {
+        for link in [
+            "",
+            "doppler:",
+            "doppler:week",
+            "doppler:week?",
+            "doppler:week?1",
+            "doppler:erase?1,2",
+            "https://week?1,2",
+            "doppler:week?NaN,2",
+            "doppler:week?inf,2",
+            "doppler:week?95,2",
+            "doppler:week?1,2,3",
+        ] {
             assert_eq!(headed(link), None, "{link}");
         }
     }

@@ -10,7 +10,10 @@ mod runs;
 mod together;
 
 pub use choose::{card as choices, height as choices_h};
-pub use runs::{header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_older_of, scene_playing, scene_total};
+pub use runs::{
+    header as run_header, header_h as run_header_h, is_shaded, scene_list, scene_live_run, scene_missing, scene_older, scene_older_of, scene_playing,
+    scene_total,
+};
 
 use jiff::{Timestamp, ToSpan, Zoned};
 
@@ -292,7 +295,8 @@ fn scrubber(s: &State, steps: &[Step], width: f32, now: &Zoned) -> El {
             track = track.child(still(el().key(format!("day-line-{i}")).absolute(x - 0.5, 1.0).w(1.0).h(14.0).fill(t.tint(0.22))));
         }
         if room >= 27.0 {
-            track = track.child(still(row().key(format!("day-{i}")).absolute(x + if i == 0 { 0.0 } else { 4.0 }, 0.5).child(text(name).font(TICK).color(t.soft()))));
+            track = track
+                .child(still(row().key(format!("day-{i}")).absolute(x + if i == 0 { 0.0 } else { 4.0 }, 0.5).child(text(name).font(TICK).color(t.soft()))));
         }
     }
     // Hundreds of hours need thinner marks.
@@ -350,7 +354,9 @@ fn legend(s: &State) -> El {
         let depth = |inches: f64| if field == Field::Snowfall { s.units.snow(inches * MM_PER_INCH) } else { s.units.rain(inches * MM_PER_INCH) };
         // Each with its shades up to the next, or up to twice its depth for the last.
         const SHADES: usize = 6;
-        let shades = |from: f64, to: f64| (0..SHADES).map(|i| field.color(((from + (to - from) * i as f64 / SHADES as f64) * MM_PER_INCH) as f32 + 1e-3, None)).collect();
+        let shades = |from: f64, to: f64| {
+            (0..SHADES).map(|i| field.color(((from + (to - from) * i as f64 / SHADES as f64) * MM_PER_INCH) as f32 + 1e-3, None)).collect()
+        };
         let next = |i: usize| bands.get(i + 1).map_or(bands[i].0 * 2.0, |band| band.0);
         let bands: Vec<_> = bands.iter().enumerate().map(|(i, (inches, _))| (depth(*inches), shades(*inches, next(i)))).collect();
         let value = reading.and_then(|r| if field == Field::Snowfall { snow_band(r.value) } else { band(r.value) });
@@ -462,7 +468,9 @@ fn particulars(s: &State, side: Side, now: &Zoned) -> Vec<String> {
         Field::Rate => Some(averaged(s, side, from, now)),
         Field::Smoke => Some(smoke_words(s, side)),
         Field::SmokeOverhead => Some("The air at the ground can still be clear".to_owned()),
-        _ if field.is_total() => Some(format!("Total since {} {}", at(from.run.at(from.since), now).strftime("%a"), hour_of(&at(from.run.at(from.since), now)))),
+        _ if field.is_total() => {
+            Some(format!("Total since {} {}", at(from.run.at(from.since), now).strftime("%a"), hour_of(&at(from.run.at(from.since), now))))
+        }
         _ => None,
     });
     let model = model_in(s, side);
@@ -532,10 +540,18 @@ fn readout(s: &State) -> El {
                 Some(None) => "outside".to_owned(),
                 None => "\u{2013}".to_owned(),
             };
-            let whose = if model_in(s, side).members().is_some() && field.view() == View::Average { together::title(s, side) } else { model_in(s, side).name().to_owned() };
+            let whose = if model_in(s, side).members().is_some() && field.view() == View::Average {
+                together::title(s, side)
+            } else {
+                model_in(s, side).name().to_owned()
+            };
             format!("{whose} {value}")
         };
-        if readings.iter().all(Option::is_none) { (field.name().to_owned(), field.about().to_owned()) } else { (Side::BOTH.map(value).join(" \u{b7} "), place()) }
+        if readings.iter().all(Option::is_none) {
+            (field.name().to_owned(), field.about().to_owned())
+        } else {
+            (Side::BOTH.map(value).join(" \u{b7} "), place())
+        }
     } else {
         match pointed(s, Side::Left) {
             Some(Some(reading)) => {
@@ -668,7 +684,13 @@ pub fn map_notes(s: &State) -> Vec<String> {
         None => format!("Outlined warnings are as of now, not {then}"),
         Some(checked) => format!("Outlined warnings are from {}, not {then}", clock(checked)),
     });
-    let outside: Vec<String> = s.forecast.sides().iter().filter(|side| s.forecast_picture(**side).is_some_and(|picture| reaches_past(s, picture))).map(|side| format!("{}\u{2019}s", model_in(s, *side).name())).collect();
+    let outside: Vec<String> = s
+        .forecast
+        .sides()
+        .iter()
+        .filter(|side| s.forecast_picture(**side).is_some_and(|picture| reaches_past(s, picture)))
+        .map(|side| format!("{}\u{2019}s", model_in(s, *side).name()))
+        .collect();
     let mut stripes = Vec::new();
     if !outside.is_empty() {
         stripes.push(format!("outside {} area{}", outside.join(" and "), if outside.len() > 1 { "s" } else { "" }));
@@ -684,7 +706,8 @@ pub fn map_notes(s: &State) -> Vec<String> {
 fn shows_buried(s: &State, picture: &Picture) -> bool {
     const ACROSS: usize = 24;
     const DOWN: usize = 16;
-    let place = |i: usize| s.camera.unproject([(i % ACROSS) as f32 / (ACROSS - 1) as f32 * s.size[0], (i / ACROSS) as f32 / (DOWN - 1) as f32 * s.size[1]], s.size);
+    let place =
+        |i: usize| s.camera.unproject([(i % ACROSS) as f32 / (ACROSS - 1) as f32 * s.size[0], (i / ACROSS) as f32 / (DOWN - 1) as f32 * s.size[1]], s.size);
     picture.field.level_mb().is_some() && (0..ACROSS * DOWN).any(|i| is_buried(picture, place(i)))
 }
 
@@ -729,7 +752,9 @@ pub fn credit_card(s: &State) -> Option<El> {
         .child(text("Close").font(CONTROL).color(t.ink()));
     let mut words = col().w(420.0).padding(14.0).gap(10.0);
     for (credit, models) in credits {
-        words = words.children(models.into_iter().map(|name| text(name).font(TITLE).color(t.ink()))).child(text(credit.full).font(BODY).color(t.prose()).wrap().w_full());
+        words = words
+            .children(models.into_iter().map(|name| text(name).font(TITLE).color(t.ink())))
+            .child(text(credit.full).font(BODY).color(t.prose()).wrap().w_full());
     }
     let words = words.child(row().w_full().justify_end().child(close));
     let card = solid(glass(t, words)).key("credit-card");
@@ -873,7 +898,10 @@ mod tests {
     #[test]
     fn how_far_ahead_is_in_minutes_then_hours_then_days() {
         let said = [0, 20, 60, 89, 100, 7 * 60 + 10, 71 * 60, 72 * 60, 15 * 24 * 60].map(|minutes| ahead(minutes * 60_000, 0));
-        assert_eq!(said, ["now", "20 min ahead", "1 hour ahead", "1 hour ahead", "2 hours ahead", "7 hours ahead", "71 hours ahead", "3 days ahead", "15 days ahead"]);
+        assert_eq!(
+            said,
+            ["now", "20 min ahead", "1 hour ahead", "1 hour ahead", "2 hours ahead", "7 hours ahead", "71 hours ahead", "3 days ahead", "15 days ahead"]
+        );
     }
 
     #[test]
@@ -1131,7 +1159,11 @@ mod tests {
         for row in 0..40 {
             picture.codes[cell + row * 640 - 20 * 640 - 20..][..40].fill(0);
         }
-        assert!(is_buried(&picture, denver) && !is_buried(&picture, geo::Point::from_lat_lon(35.0, -90.0)) && !is_buried(&picture, geo::Point::from_lat_lon(60.0, -90.0)));
+        assert!(
+            is_buried(&picture, denver)
+                && !is_buried(&picture, geo::Point::from_lat_lon(35.0, -90.0))
+                && !is_buried(&picture, geo::Point::from_lat_lon(60.0, -90.0))
+        );
         s.show_example_forecast(model("gfs"), run, vec![Lead::hours(7)], vec![picture]);
         s.pointer = Some(s.camera.project(denver, s.size));
         assert!(is_underground(&s, Side::Left));

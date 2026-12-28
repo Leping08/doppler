@@ -306,9 +306,13 @@ pub enum News {
     Loading,
     Unavailable,
     /// There's no storm, as far as was known at a time if that isn't now.
-    Quiet { since: Option<i64> },
+    Quiet {
+        since: Option<i64>,
+    },
     /// There are some, as of a time if that isn't now.
-    Active { since: Option<i64> },
+    Active {
+        since: Option<i64>,
+    },
 }
 
 #[derive(Default)]
@@ -430,7 +434,8 @@ impl State {
             Arc::make_mut(&mut storm.past).iter_mut().for_each(|p| p.ms += on);
         }
         self.layers.hurricanes = true;
-        self.hurricanes = Hurricanes { list: Arc::new(sorted(list)), heard_ms: Some(now_ms()), staged: true, feed: self.hurricanes.feed.take(), ..Default::default() };
+        self.hurricanes =
+            Hurricanes { list: Arc::new(sorted(list)), heard_ms: Some(now_ms()), staged: true, feed: self.hurricanes.feed.take(), ..Default::default() };
     }
 
     /// Two at once: Milton at its strongest, with watches and warnings on several coasts, and Leslie far out at sea.
@@ -686,7 +691,22 @@ mod tests {
 
     #[test]
     fn categories_begin_at_the_centers_winds() {
-        for (knots, letter) in [(0, "D"), (30, "D"), (35, "S"), (60, "S"), (65, "1"), (80, "1"), (85, "2"), (95, "2"), (100, "3"), (110, "3"), (115, "4"), (135, "4"), (140, "5"), (185, "5")] {
+        for (knots, letter) in [
+            (0, "D"),
+            (30, "D"),
+            (35, "S"),
+            (60, "S"),
+            (65, "1"),
+            (80, "1"),
+            (85, "2"),
+            (95, "2"),
+            (100, "3"),
+            (110, "3"),
+            (115, "4"),
+            (135, "4"),
+            (140, "5"),
+            (185, "5"),
+        ] {
             assert_eq!(Strength::of(knots as f64 * crate::stations::KNOT).letter(), letter, "{knots} knots");
         }
     }
@@ -737,7 +757,13 @@ mod tests {
     /// Answers for the Center: its list, and each file unless it's left out.
     fn center<'a>(list: &'a [u8], without: &'a str) -> impl Fn(&str, Option<&str>) -> Answer + 'a {
         move |url, _| {
-            let file = [(LIST, list), ("al142024_5day_012", MILTON.forecast), ("al142024_best_track", MILTON.past), ("al132024_5day_023", LESLIE.forecast), ("al132024_best_track", LESLIE.past)];
+            let file = [
+                (LIST, list),
+                ("al142024_5day_012", MILTON.forecast),
+                ("al142024_best_track", MILTON.past),
+                ("al132024_5day_023", LESLIE.forecast),
+                ("al132024_best_track", LESLIE.past),
+            ];
             match file.iter().find(|f| url.contains(f.0)) {
                 Some((name, _)) if !without.is_empty() && name.contains(without) => Err("the network went away".into()),
                 Some((_, bytes)) => Ok(Some((bytes.to_vec(), Some("tag".into())))),

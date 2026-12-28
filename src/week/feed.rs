@@ -110,7 +110,8 @@ impl Shelf {
 
     /// When the first of it gets too old, in milliseconds from now.
     fn left_ms(&self, now_ms: i64) -> i64 {
-        let ends = [self.spot.as_ref().map(|kept| kept.until_ms), self.halves.as_ref().map(|kept| kept.until_ms), self.hours.as_ref().map(|kept| kept.until_ms)];
+        let ends =
+            [self.spot.as_ref().map(|kept| kept.until_ms), self.halves.as_ref().map(|kept| kept.until_ms), self.hours.as_ref().map(|kept| kept.until_ms)];
         ends.into_iter().flatten().min().map_or(0, |until| (until - now_ms).max(0))
     }
 

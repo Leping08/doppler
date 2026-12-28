@@ -113,10 +113,12 @@ impl Isobars {
         }
         let mut found = Self { cols, rows, every, smooth, steps, labels: Vec::new(), centers: Vec::new() };
         (found.labels, found.centers) = std::thread::scope(|scope| {
-            let centers = [false, true].map(|is_high| scope.spawn({
-                let found = &found;
-                move || found.stand_outs(grid, raw, row_km, is_high)
-            }));
+            let centers = [false, true].map(|is_high| {
+                scope.spawn({
+                    let found = &found;
+                    move || found.stand_outs(grid, raw, row_km, is_high)
+                })
+            });
             let labels = found.label(grid);
             (labels, centers.into_iter().flat_map(|centers| centers.join().expect("find the highs and lows")).collect())
         });
@@ -190,7 +192,13 @@ impl Isobars {
         for lattice in (LATTICE[0]..LATTICE[1]).rev() {
             let mut best = HashMap::default();
             // From far out the lines between aren't there.
-            let step = self.steps[if lattice < 6 { 0 } else if lattice < 8 { 1 } else { 2 }];
+            let step = self.steps[if lattice < 6 {
+                0
+            } else if lattice < 8 {
+                1
+            } else {
+                2
+            }];
             for label in labels[finer.clone()].iter().filter(|label| label.value as i32 % step == 0) {
                 keep(&mut best, lattice, label.value, label.at);
             }
@@ -292,7 +300,11 @@ impl Isobars {
         let near = (-reach..=reach).flat_map(|down| (-reach..=reach).map(move |across| (down, across)));
         let cells = near.filter_map(|(down, across)| {
             let row = row.checked_add_signed(down).filter(|row| *row < grid.rows)?;
-            let col = if grid.wraps() { (col + grid.cols).checked_add_signed(across)? % grid.cols } else { col.checked_add_signed(across).filter(|col| *col < grid.cols)? };
+            let col = if grid.wraps() {
+                (col + grid.cols).checked_add_signed(across)? % grid.cols
+            } else {
+                col.checked_add_signed(across).filter(|col| *col < grid.cols)?
+            };
             let cell = row * grid.cols + col;
             (raw[cell] >= 0.0).then_some((down.abs().max(across.abs()) == reach, cell))
         });
@@ -464,7 +476,8 @@ mod tests {
             let km = distance_bearing(storm, at).0 / 1000.0;
             let is_high_ground = (35.0..48.0).contains(&at.lat()) && (-115.0..-104.0).contains(&at.lon());
             // Up to 7 hPa either way, two cells across, in no order.
-            let speck = if is_high_ground { (((row / 2) as f32 * 12.9898 + (col / 2) as f32 * 78.233).sin() * 43758.547).rem_euclid(1.0) * 14.0 - 7.0 } else { 0.0 };
+            let speck =
+                if is_high_ground { (((row / 2) as f32 * 12.9898 + (col / 2) as f32 * 78.233).sin() * 43758.547).rem_euclid(1.0) * 14.0 - 7.0 } else { 0.0 };
             1016.0 + (at.lat() as f32 - 40.0) * 0.1 - 45.0 * (-(km / 80.0).powi(2)).exp() as f32 + speck
         };
         let codes: Vec<u16> = (0..grid.len()).map(|i| Field::Pressure.code(value(i), None)).collect();
@@ -517,9 +530,14 @@ mod tests {
     fn heights_have_a_line_every_six_decametres_and_finer_ones_between() {
         let grid = Grid::lat_lon(400, 200, [55.0, -130.0], [25.0, -70.0], false).unwrap();
         // A trough: height falls to the north, and more so down the middle.
-        let raw: Vec<f32> = (0..grid.len()).map(|i| grid.at((i % 400) as f64, (i / 400) as f64)).map(|at| 640.0 - at.lat() as f32 * 1.9 - 14.0 * (-((at.lon() as f32 + 100.0) / 9.0).powi(2)).exp()).collect();
+        let raw: Vec<f32> = (0..grid.len())
+            .map(|i| grid.at((i % 400) as f64, (i / 400) as f64))
+            .map(|at| 640.0 - at.lat() as f32 * 1.9 - 14.0 * (-((at.lon() as f32 + 100.0) / 9.0).powi(2)).exp())
+            .collect();
         let found = Isobars::find(&grid, &raw, HEIGHT);
-        let written = |zoom: f64| -> Vec<i32> { found.labels(zoom.exp2(), 240.0, [Point::from_lat_lon(52.0, -120.0), Point::from_lat_lon(28.0, -80.0)]).map(|label| label.value).collect() };
+        let written = |zoom: f64| -> Vec<i32> {
+            found.labels(zoom.exp2(), 240.0, [Point::from_lat_lon(52.0, -120.0), Point::from_lat_lon(28.0, -80.0)]).map(|label| label.value).collect()
+        };
         let [far, near] = [12.6, 17.0].map(written);
         assert!(far.len() > 5 && far.iter().all(|value| value % 6 == 0) && far.contains(&552), "{far:?}");
         assert!([1, 3].iter().all(|step| near.iter().any(|value| value % step == 0 && value % 6 != 0)));

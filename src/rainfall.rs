@@ -332,7 +332,13 @@ enum Update {
 
 pub fn start(app: &AppHandle<State>) {
     let heard = app.clone();
-    let publish = move |update| heard.update(move |s, _| if !s.staged { s.rainfall.hear(update) });
+    let publish = move |update| {
+        heard.update(move |s, _| {
+            if !s.staged {
+                s.rainfall.hear(update)
+            }
+        })
+    };
     let feed = threads::listen("rainfall", move |asks| run(&asks, publish));
     app.update(move |s, _| {
         s.rainfall.feed = Some(feed);
@@ -516,9 +522,9 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::command::Command;
     use crate::measuring::Measure;
     use crate::menus::Open;
-    use crate::command::Command;
     use crate::palette::Product;
     use crate::rotation::Meter;
     use rune::{Key, KeyEvent, Tx};

@@ -1,10 +1,10 @@
 //! The same ground from another radar: which ones see the middle of the view, and stepping
 //! between them.
 
+use crate::State;
 use crate::geo::{self, Point, SITES, Site};
 use crate::radar::LOWEST_TILT;
 use crate::sweep::{BEAM_EARTH_M, Scan, same_tilt};
-use crate::State;
 
 /// Farther out than this, even the lowest beam is over the top of most storms.
 const REACH_M: f64 = 300_000.0;
@@ -207,7 +207,8 @@ mod tests {
 
     #[test]
     fn the_beams_height_agrees_with_a_sweeps() {
-        let mut sweep = Sweep::new(Moment::Reflectivity, Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 });
+        let mut sweep =
+            Sweep::new(Moment::Reflectivity, Format { rows: 360, gates: 1, first_gate_m: 0.0, gate_m: 250.0, scale: 2.0, offset: 66.0, interval: 0.0 });
         sweep.elevation_deg = LOWEST_TILT;
         for metres in [0.0, 80_000.0, 290_000.0] {
             assert!((beam_height_m(metres) - sweep.beam_height_m(metres)).abs() < 1.0);

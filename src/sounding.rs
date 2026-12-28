@@ -20,9 +20,9 @@ use crate::forecast::view::Forecast;
 use crate::geo::Point;
 use crate::recovery::now_ms;
 use block::{Block, Column};
-use feed::{Gone, Ask, Update};
+use feed::{Ask, Gone, Update};
 use profile::Lift;
-use source::{Want, Choice, choices};
+use source::{Choice, Want, choices};
 
 /// Patches kept, of about a third of a megabyte each.
 const MOST_HELD: usize = 24;
@@ -331,10 +331,13 @@ mod tests {
     }
 
     fn asked(tells: &Receiver<Ask>) -> Vec<Option<u16>> {
-        tells.try_iter().map(|tell| match tell {
-            Ask::Show(ask) => ask.map(|ask| ask.hour),
-            Ask::Again => panic!("nothing was lost"),
-        }).collect()
+        tells
+            .try_iter()
+            .map(|tell| match tell {
+                Ask::Show(ask) => ask.map(|ask| ask.hour),
+                Ask::Again => panic!("nothing was lost"),
+            })
+            .collect()
     }
 
     fn answer(s: &mut State, now: i64) {

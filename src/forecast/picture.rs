@@ -124,7 +124,9 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
             east.values.into_iter().zip(north.values).map(|(u, v)| u.hypot(v)).collect()
         }
         // Only the grid's own rows and columns will do on a cone.
-        (None, Some(east), Some(north)) if field == Field::Spin && (east.winds_follow_grid || matches!(grid.shape, Shape::LatLon { .. })) => spin::of(&grid, &east.values, &north.values),
+        (None, Some(east), Some(north)) if field == Field::Spin && (east.winds_follow_grid || matches!(grid.shape, Shape::LatLon { .. })) => {
+            spin::of(&grid, &east.values, &north.values)
+        }
         _ => return Err("a field with a piece missing".into()),
     };
     if heights.is_some() != (field == Field::Spin) {
@@ -145,7 +147,13 @@ pub fn assemble_each(field: Field, run: Run, lead: Lead, pieces: impl IntoIterat
 
 /// Puts together a total that may begin after its run did. If its pieces go back to the start all the same, `before` has what fell
 /// until then, to take away.
-pub fn assemble_since<P: IntoIterator<Item = Result<(Part, Message)>>>(field: Field, run: Run, [since, lead]: [Lead; 2], pieces: P, before: Option<P>) -> Result<Picture> {
+pub fn assemble_since<P: IntoIterator<Item = Result<(Part, Message)>>>(
+    field: Field,
+    run: Run,
+    [since, lead]: [Lead; 2],
+    pieces: P,
+    before: Option<P>,
+) -> Result<Picture> {
     if since == Lead::START {
         return assemble_each(field, run, lead, pieces);
     }
@@ -375,13 +383,25 @@ impl Picture {
             let ripple = 0.86 + 0.14 * (x * 5.0 + y * 2.0).sin() * (y * 3.0 - x * 1.7).cos();
             let wet = (front.max(shield * 0.7) * ripple).max(0.0);
             let warm = 16.0 - (lat - 30.0) * 1.1 + 9.0 * (ahead / 2.0).tanh();
-            let kind = if warm > 2.5 { Kind::Rain } else if warm > -1.0 { Kind::Mix } else { Kind::Snow };
+            let kind = if warm > 2.5 {
+                Kind::Rain
+            } else if warm > -1.0 {
+                Kind::Mix
+            } else {
+                Kind::Snow
+            };
             let deep = (hours / 6.0).min(6.0);
             let value = match field {
                 Field::Radar => wet * 62.0 - 6.0,
                 Field::Rate => (wet - 0.15).max(0.0) * 14.0,
                 Field::Precipitation => (wet - 0.1).max(0.0) * 28.0 * deep,
-                Field::Snowfall => if kind == Kind::Snow { (wet - 0.1).max(0.0) * 330.0 * deep } else { 0.0 },
+                Field::Snowfall => {
+                    if kind == Kind::Snow {
+                        (wet - 0.1).max(0.0) * 330.0 * deep
+                    } else {
+                        0.0
+                    }
+                }
                 Field::Temperature => warm,
                 Field::DewPoint => warm - 3.0 - 9.0 * (1.0 - wet),
                 Field::Wind | Field::Gusts => 24.0 * (away / 4.0) * (1.0 - away / 4.0).exp(),
@@ -401,7 +421,10 @@ impl Picture {
                 }
                 // It dips south behind the storm and swings back north ahead of it.
                 Field::JetStream => 14.0 + 62.0 * (-((y - bend(x)) / 3.4).powi(2)).exp(),
-                Field::Spin => 32.0 * (-((x + 3.0) / 2.2).powi(2) - ((y + 1.0) / 3.5).powi(2)).exp() - 7.0 * (-((x - 10.0) / 5.0).powi(2) - ((y - 2.0) / 6.0).powi(2)).exp(),
+                Field::Spin => {
+                    32.0 * (-((x + 3.0) / 2.2).powi(2) - ((y + 1.0) / 3.5).powi(2)).exp()
+                        - 7.0 * (-((x - 10.0) / 5.0).powi(2) - ((y - 2.0) / 6.0).powi(2)).exp()
+                }
                 Field::TemperatureAloft => warm - 7.0,
                 Field::Moisture => 8.0 + (warm + 12.0).max(0.0) * 0.85 + wet * 12.0,
                 // Forecasts part over where the storm is, and more the further ahead.
@@ -435,8 +458,8 @@ impl Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forecast::grib::Made;
     use crate::forecast::HOUR_MS;
+    use crate::forecast::grib::Made;
 
     const RUN: Run = Run::new(1_798_297_200_000);
 
@@ -451,7 +474,15 @@ mod tests {
     /// Values from one hour of the run to another.
     fn message(grid: Grid, from: i64, to: i64, values: &[f32]) -> Message {
         let values = if values.len() == 1 { vec![values[0]; grid.len()] } else { values.to_vec() };
-        Message { grid, reference_ms: RUN.ms, from_ms: RUN.ms + from * HOUR_MS, to_ms: RUN.ms + to * HOUR_MS, made: Made::Alone, winds_follow_grid: true, values }
+        Message {
+            grid,
+            reference_ms: RUN.ms,
+            from_ms: RUN.ms + from * HOUR_MS,
+            to_ms: RUN.ms + to * HOUR_MS,
+            made: Made::Alone,
+            winds_follow_grid: true,
+            values,
+        }
     }
 
     const AS_IS: Part = Part::Value(|v| v);
@@ -476,7 +507,9 @@ mod tests {
     #[test]
     fn a_total_that_begins_later_leaves_out_what_fell_before() {
         let part = |from, to, values: &[f32]| Ok((AS_IS, message(small(), from, to, values)));
-        let since = |parts: Vec<Result<(Part, Message)>>, before: Option<Vec<Result<(Part, Message)>>>| assemble_since(Field::Precipitation, RUN, [6, 12].map(Lead::hours), parts, before);
+        let since = |parts: Vec<Result<(Part, Message)>>, before: Option<Vec<Result<(Part, Message)>>>| {
+            assemble_since(Field::Precipitation, RUN, [6, 12].map(Lead::hours), parts, before)
+        };
         let whole = || vec![part(0, 12, &[30.0, 20.0, f32::NAN, 9.98])];
         let left = since(whole(), Some(vec![part(0, 6, &[10.0, 0.0, 5.0, 10.0])])).unwrap();
         assert_eq!(values(&left), [Some(20), Some(20), None, Some(0)], "rounding never leaves less than nothing");
@@ -502,7 +535,8 @@ mod tests {
         let water = |to, values: &[f32]| (AS_IS, message(small(), 0, to, values));
         let snow = |to, values: &[f32]| (Part::Snow(|v| v), message(small(), 0, to, values));
         let rate = |parts| assemble(Field::Rate, RUN, Lead::hours(12), parts);
-        let known = |picture: &Picture| -> Vec<_> { picture.codes.iter().map(|c| Field::Rate.read(*c).map(|(v, kind)| ((v * 10.0).round() as i32, kind))).collect() };
+        let known =
+            |picture: &Picture| -> Vec<_> { picture.codes.iter().map(|c| Field::Rate.read(*c).map(|(v, kind)| ((v * 10.0).round() as i32, kind))).collect() };
         // Rain, snow, half of each, and less than rounding can tell.
         let now = || [water(12, &[16.0, 8.0, 9.0, 5.4]), snow(12, &[1.0, 7.0, 4.0, 0.0])];
         let before = || [water(6, &[10.0, 2.0, 3.0, 5.0]), snow(6, &[1.0, 1.0, 1.0, 0.0])];
@@ -634,7 +668,13 @@ mod tests {
         let falls = |kind, on: &[f32]| (kind, message(small(), 6, 6, on));
         let rain = Part::Falling(|on| (on > 0.5).then_some(Kind::Rain));
         let snow = Part::Falling(|on| (on > 0.5).then_some(Kind::Snow));
-        let picture = assemble(Field::Radar, RUN, Lead::hours(6), vec![(AS_IS, message(small(), 6, 6, &[30.0])), falls(rain, &[1.0, 0.0, 1.0, 0.0]), falls(snow, &[0.0, 1.0, 1.0, 0.0])]).unwrap();
+        let picture = assemble(
+            Field::Radar,
+            RUN,
+            Lead::hours(6),
+            vec![(AS_IS, message(small(), 6, 6, &[30.0])), falls(rain, &[1.0, 0.0, 1.0, 0.0]), falls(snow, &[0.0, 1.0, 1.0, 0.0])],
+        )
+        .unwrap();
         let kinds: Vec<_> = picture.codes.iter().map(|c| Field::Radar.read(*c).unwrap().1).collect();
         assert_eq!(kinds, [Some(Kind::Rain), Some(Kind::Snow), Some(Kind::Mix), None]);
     }
@@ -643,7 +683,8 @@ mod tests {
     #[test]
     fn winds_that_follow_the_grid_are_turned_to_true_north() {
         // Blowing up the grid's columns at 10 m/s, so from its south.
-        let wind = assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::East, message(hrrr(), 6, 6, &[0.0])), (Part::North, message(hrrr(), 6, 6, &[10.0]))]).unwrap();
+        let wind = assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::East, message(hrrr(), 6, 6, &[0.0])), (Part::North, message(hrrr(), 6, 6, &[10.0]))])
+            .unwrap();
         for (lat, lon) in [(40.7, -74.0), (47.6, -122.3), (35.4, -97.5), (25.8, -80.2)] {
             let reading = wind.at(Point::from_lat_lon(lat, lon)).unwrap();
             let wanted = 180.0 + 38.5f64.to_radians().sin() * (lon + 97.5);

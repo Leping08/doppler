@@ -245,7 +245,9 @@ mod tests {
         let (tell, told) = mpsc::channel();
         let mut finder = Finder::start(move |at, zones, time_zone| tell.send((at, zones.is_some(), time_zone)).unwrap());
         // Anchorage, to two decimals as for the middle of the view, then the Gulf and Toronto.
-        for (at, zones, time_zone) in [("61.20,-149.90", true, Some("America/Anchorage")), ("27.0000,-90.0000", true, Some("America/Chicago")), ("43.6500,-79.3800", true, None)] {
+        for (at, zones, time_zone) in
+            [("61.20,-149.90", true, Some("America/Anchorage")), ("27.0000,-90.0000", true, Some("America/Chicago")), ("43.6500,-79.3800", true, None)]
+        {
             finder.find(at.into(), Instant::now());
             assert_eq!(told.recv_timeout(Duration::from_secs(40)).unwrap(), (at.to_owned(), zones, time_zone.map(str::to_owned)));
         }

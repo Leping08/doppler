@@ -58,9 +58,28 @@ impl Model for Refs {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         &[
-            Precipitation, Snowfall, Temperature, DewPoint, Wind, Pressure, Cape, JetStream, Moisture,
-            Spread(self::Spread::Temperature), Spread(self::Spread::DewPoint), Spread(self::Spread::Wind), Spread(self::Spread::Pressure), Spread(self::Spread::Cape), Spread(self::Spread::JetStream), Spread(self::Spread::Moisture),
-            Chance(self::Chance::RainHalfInch), Chance(self::Chance::RainInch), Chance(self::Chance::RainTwoInches), Chance(self::Chance::SnowInch), Chance(self::Chance::SnowThreeInches), Chance(self::Chance::Freezing),
+            Precipitation,
+            Snowfall,
+            Temperature,
+            DewPoint,
+            Wind,
+            Pressure,
+            Cape,
+            JetStream,
+            Moisture,
+            Spread(self::Spread::Temperature),
+            Spread(self::Spread::DewPoint),
+            Spread(self::Spread::Wind),
+            Spread(self::Spread::Pressure),
+            Spread(self::Spread::Cape),
+            Spread(self::Spread::JetStream),
+            Spread(self::Spread::Moisture),
+            Chance(self::Chance::RainHalfInch),
+            Chance(self::Chance::RainInch),
+            Chance(self::Chance::RainTwoInches),
+            Chance(self::Chance::SnowInch),
+            Chance(self::Chance::SnowThreeInches),
+            Chance(self::Chance::Freezing),
         ]
     }
 
@@ -136,7 +155,9 @@ impl Model for Refs {
             let ends = if chance == Chance::Freezing { "" } else { "process=197" };
             let is = |more: &str| {
                 let mut parts = more.split(':');
-                parts.next().and_then(|first| first.strip_prefix("prob ")) == Some(limit) && parts.next().is_some_and(|count| count.starts_with("prob fcst ")) && parts.next().unwrap_or_default() == ends
+                parts.next().and_then(|first| first.strip_prefix("prob ")) == Some(limit)
+                    && parts.next().is_some_and(|count| count.starts_with("prob fcst "))
+                    && parts.next().unwrap_or_default() == ends
             };
             return Ok(Found { pieces: noaa::pieces_where(contents, run, &[(name, level, time, AS_IS)], is)?, earlier: None });
         }
@@ -209,7 +230,8 @@ mod tests {
         let spreads = AVERAGES.replace("wt ens mean", "ens spread");
         for field in Refs.fields() {
             let places = [AVERAGES, &spreads, CHANCES, PLAIN_CHANCES].map(|contents| from(contents, *field).is_some());
-            let own = ["mean", "sprd", "eas", "prob"].map(|name| Refs.file(RUN, Lead::hours(36), *field) == format!("refs.20261227/00/ensprod/refs.t00z.{name}.f36.conus.grib2"));
+            let own = ["mean", "sprd", "eas", "prob"]
+                .map(|name| Refs.file(RUN, Lead::hours(36), *field) == format!("refs.20261227/00/ensprod/refs.t00z.{name}.f36.conus.grib2"));
             assert_eq!(places, own, "{field:?}");
         }
     }
@@ -248,7 +270,11 @@ mod tests {
     fn an_hour_is_out_once_its_last_file_is() {
         let listed = |key: &str| Refs.listed(RUN, key);
         assert_eq!(listed("refs.20261227/00/ensprod/refs.t00z.eas.f09.conus.grib2.idx"), Some(9));
-        for other in ["refs.20261227/00/ensprod/refs.t00z.eas.f09.ak.grib2.idx", "refs.20261227/00/ensprod/refs.t00z.eas.f09.conus.grib2", "refs.20261227/00/ensprod/refs.t00z.mean.f09.conus.grib2.idx"] {
+        for other in [
+            "refs.20261227/00/ensprod/refs.t00z.eas.f09.ak.grib2.idx",
+            "refs.20261227/00/ensprod/refs.t00z.eas.f09.conus.grib2",
+            "refs.20261227/00/ensprod/refs.t00z.mean.f09.conus.grib2.idx",
+        ] {
             assert_eq!(listed(other), None, "{other}");
         }
     }

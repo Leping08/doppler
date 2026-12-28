@@ -47,8 +47,14 @@ impl Hurricanes {
                 past: add(&mut along(&past).into_iter()),
                 ahead: add(&mut along(&ahead).into_iter()),
                 // A single island is one point.
-                coasts: coasts.iter().map(|(coast, line)| (*coast, add(&mut if line.len() == 1 { vec![[line[0]; 2]] } else { along(line) }.into_iter()))).collect(),
-                was: trail.chunk_by(|a, b| Strength::of(a.wind) == Strength::of(b.wind)).map(|some| (Strength::of(some[0].wind), add(&mut some.iter().map(|w| [w.at; 2])))).collect(),
+                coasts: coasts
+                    .iter()
+                    .map(|(coast, line)| (*coast, add(&mut if line.len() == 1 { vec![[line[0]; 2]] } else { along(line) }.into_iter())))
+                    .collect(),
+                was: trail
+                    .chunk_by(|a, b| Strength::of(a.wind) == Strength::of(b.wind))
+                    .map(|some| (Strength::of(some[0].wind), add(&mut some.iter().map(|w| [w.at; 2]))))
+                    .collect(),
             }
         };
         let storms_drawn = storms.iter().map(drawn).collect();

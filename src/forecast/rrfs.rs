@@ -15,10 +15,7 @@ const QUARTERS: &str = "subh.f";
 const READY_MINUTES: [i64; 2] = [115, 230];
 
 /// It has dust in the air too. Smoke is what its lists call dry organic matter, of which it has no other kind.
-const NAMES: noaa::Names = noaa::Names {
-    pressure: "MSLET",
-    smoke: "aerosol=Particulate organic matter dry:aerosol_size <2.5e-06",
-};
+const NAMES: noaa::Names = noaa::Names { pressure: "MSLET", smoke: "aerosol=Particulate organic matter dry:aerosol_size <2.5e-06" };
 
 impl Rrfs {
     /// The runs that go on to 84 hours. The rest stop at 18.
@@ -228,7 +225,8 @@ mod tests {
         for field in [Field::Precipitation, Field::Snowfall] {
             assert!(Rrfs.has(RUN, Lead::minutes(315), field) && find(field).unwrap().earlier.is_none());
         }
-        for field in [Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead, Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture] {
+        for field in [Field::Cape, Field::Helicity, Field::Smoke, Field::SmokeOverhead, Field::JetStream, Field::Spin, Field::TemperatureAloft, Field::Moisture]
+        {
             assert!(!Rrfs.has(RUN, Lead::minutes(315), field) && Rrfs.has(RUN, Lead::hours(5), field) && find(field).is_err());
         }
     }

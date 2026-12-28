@@ -2,7 +2,7 @@
 
 use super::block::Column;
 use super::profile::{Level, Profile};
-use super::source::{Want, Choice, Maker, Older, Other};
+use super::source::{Choice, Maker, Older, Other, Want};
 use crate::forecast::Run;
 use crate::geo::{Point, destination};
 use crate::stations::KNOT;

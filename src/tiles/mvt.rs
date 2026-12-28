@@ -45,8 +45,20 @@ pub enum Line {
 
 impl Line {
     const ALL: [Line; 14] = [
-        Line::Stream, Line::Taxiway, Line::Runway, Line::Path, Line::Rail, Line::Service, Line::Minor, Line::Tertiary, Line::Secondary, Line::Primary, Line::Ramp,
-        Line::Motorway, Line::County, Line::State,
+        Line::Stream,
+        Line::Taxiway,
+        Line::Runway,
+        Line::Path,
+        Line::Rail,
+        Line::Service,
+        Line::Minor,
+        Line::Tertiary,
+        Line::Secondary,
+        Line::Primary,
+        Line::Ramp,
+        Line::Motorway,
+        Line::County,
+        Line::State,
     ];
 
     fn road(class: &str, ramp: bool) -> Option<Self> {
@@ -288,7 +300,8 @@ impl Build {
                 _ => {}
             }
         }
-        const USED: [&str; 11] = ["water", "waterway", "landcover", "landuse", "park", "aeroway", "building", "transportation", "transportation_name", "boundary", "place"];
+        const USED: [&str; 11] =
+            ["water", "waterway", "landcover", "landuse", "park", "aeroway", "building", "transportation", "transportation_name", "boundary", "place"];
         if !USED.contains(&name) {
             return Ok(());
         }

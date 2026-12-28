@@ -95,18 +95,12 @@ impl Camera {
 
     pub fn project(self, p: Point, size: [f32; 2]) -> [f32; 2] {
         let s = self.scale();
-        [
-            ((p.x - self.center.x) * s) as f32 + size[0] / 2.0,
-            ((p.y - self.center.y) * s) as f32 + size[1] / 2.0,
-        ]
+        [((p.x - self.center.x) * s) as f32 + size[0] / 2.0, ((p.y - self.center.y) * s) as f32 + size[1] / 2.0]
     }
 
     pub fn unproject(self, at: [f32; 2], size: [f32; 2]) -> Point {
         let s = self.scale();
-        Point {
-            x: self.center.x + (at[0] - size[0] / 2.0) as f64 / s,
-            y: self.center.y + (at[1] - size[1] / 2.0) as f64 / s,
-        }
+        Point { x: self.center.x + (at[0] - size[0] / 2.0) as f64 / s, y: self.center.y + (at[1] - size[1] / 2.0) as f64 / s }
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32) {

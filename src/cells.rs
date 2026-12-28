@@ -424,11 +424,11 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::Layer;
     use crate::geo::{self, Camera};
+    use crate::layers::Layer;
     use crate::motion::Motion;
-    use std::sync::mpsc;
     use std::sync::Mutex;
+    use std::sync::mpsc;
 
     const MINUTE: i64 = 60_000;
 
@@ -620,7 +620,8 @@ mod tests {
             let ms = NOW - minutes_ago * MINUTE;
             let time = jiff::Timestamp::from_millisecond(ms).unwrap().strftime("%Y_%m_%d_%H_%M_%S").to_string();
             for product in products {
-                let file: &[u8] = if *product == "NST" { include_bytes!("../assets/example-storms.bin") } else { include_bytes!("../assets/example-rotation.bin") };
+                let file: &[u8] =
+                    if *product == "NST" { include_bytes!("../assets/example-storms.bin") } else { include_bytes!("../assets/example-rotation.bin") };
                 self.files.insert(format!("TLX_{product}_{time}"), stamped(file, ms));
             }
         }

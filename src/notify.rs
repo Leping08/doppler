@@ -43,10 +43,7 @@ impl Severity {
             ": observed" => Some(3),
             _ => Some(2),
         };
-        Self {
-            threat: tags.iter().filter_map(|t| threat(t)).max().unwrap_or(0),
-            tornado: tags.iter().filter_map(|t| tornado(t)).max().unwrap_or(0),
-        }
+        Self { threat: tags.iter().filter_map(|t| threat(t)).max().unwrap_or(0), tornado: tags.iter().filter_map(|t| tornado(t)).max().unwrap_or(0) }
     }
 
     fn worse_than(self, before: Self) -> bool {
@@ -104,7 +101,14 @@ pub struct Notice {
 
 /// The alerts to post, and what has been told once they are: each warning that newly covers a
 /// place, or has got worse since the user last heard. `may_tell` holds back those that can wait or aren't up to date.
-pub fn decide(places: &[Place], warnings: &[Warning], told: &[Told], may_tell: impl Fn(&Warning) -> bool, now: &Zoned, units: Units) -> (Vec<Notice>, Vec<Told>) {
+pub fn decide(
+    places: &[Place],
+    warnings: &[Warning],
+    told: &[Told],
+    may_tell: impl Fn(&Warning) -> bool,
+    now: &Zoned,
+    units: Units,
+) -> (Vec<Notice>, Vec<Told>) {
     // One that drops out of a list and comes back is the same warning.
     let mut told: Vec<Told> = told.iter().filter(|t| t.is_fresh(now.timestamp())).cloned().collect();
     let mut notices = Vec::new();
@@ -216,11 +220,20 @@ impl Notice {
                     None => names.push((name, 1)),
                 }
             }
-            return names.into_iter().map(|(name, n)| if n == 1 { name.to_owned() } else { format!("{n} {}", kinds::plural(name)) }).collect::<Vec<_>>().join(", ");
+            return names
+                .into_iter()
+                .map(|(name, n)| if n == 1 { name.to_owned() } else { format!("{n} {}", kinds::plural(name)) })
+                .collect::<Vec<_>>()
+                .join(", ");
         }
         let lasts = units::lasts(self.starts, self.expires, self.open_ended, now);
         let hazard = self.tags.iter().take(MOST).cloned().collect::<Vec<_>>().join(", ");
-        let words = [if self.worse { "Now more severe." } else { "" }.to_owned(), format!("{lasts}."), self.arrival.as_ref().map_or_else(String::new, |a| format!("{a}.")), hazard];
+        let words = [
+            if self.worse { "Now more severe." } else { "" }.to_owned(),
+            format!("{lasts}."),
+            self.arrival.as_ref().map_or_else(String::new, |a| format!("{a}.")),
+            hazard,
+        ];
         words.into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
     }
 }
@@ -564,10 +577,7 @@ mod tests {
     fn a_warning_that_spreads_names_every_place_it_covers() {
         let places = [place("Home", -97.5), place("School", -96.5), place("Work", -95.5)];
         let grown = [-97.0, -96.0, -95.0].map(|east| vec![warning("A", east, &[])]);
-        assert_eq!(
-            titles(&places, &grown),
-            [["Tornado Warning: Home"], ["Tornado Warning: Home and School"], ["Tornado Warning: Home, School and 1 more"]]
-        );
+        assert_eq!(titles(&places, &grown), [["Tornado Warning: Home"], ["Tornado Warning: Home and School"], ["Tornado Warning: Home, School and 1 more"]]);
     }
 
     #[test]
@@ -624,7 +634,12 @@ mod tests {
         let motion = [30.87, 0.0];
         let seen = "2026-12-26T21:00:00Z...storm...270DEG...60KT...35.0,-98.0";
         let places = [place("Home", -97.9), place("School", -97.2)];
-        let storm = Warning { motion: Some(motion), track: track::Track::parse(seen, motion), expires: "2026-12-26T22:00:00Z".parse().unwrap(), ..warning("A", -97.0, &[]) };
+        let storm = Warning {
+            motion: Some(motion),
+            track: track::Track::parse(seen, motion),
+            expires: "2026-12-26T22:00:00Z".parse().unwrap(),
+            ..warning("A", -97.0, &[])
+        };
         let (notices, _) = decide(&places, &[storm], &[], &at("2026-12-26T21:14:00Z"));
         assert!(notices[0].body(&now()).contains("Reaches School"), "{:?}", notices[0]);
     }
@@ -632,8 +647,10 @@ mod tests {
     #[test]
     fn a_watch_is_followed_as_its_parts_end() {
         let part = |zone: &str, ends: &str| {
-            format!(r#"{{"geometry":null,"properties":{{"id":"x","areaDesc":"X","event":"Tornado Watch","expires":"{ends}",
-                "affectedZones":["https://api.weather.gov/zones/county/{zone}"],"parameters":{{"VTEC":["/O.CON.KJAX.TO.A.0740.000000T0000Z-261224T0000Z/"]}}}}}}"#)
+            format!(
+                r#"{{"geometry":null,"properties":{{"id":"x","areaDesc":"X","event":"Tornado Watch","expires":"{ends}",
+                "affectedZones":["https://api.weather.gov/zones/county/{zone}"],"parameters":{{"VTEC":["/O.CON.KJAX.TO.A.0740.000000T0000Z-261224T0000Z/"]}}}}}}"#
+            )
         };
         let list = |parts: &[String]| alerts::parse(&format!(r#"{{"features":[{}]}}"#, parts.join(","))).unwrap();
         let (early, late) = (part("GAC069", "2998-01-01T00:00:00Z"), part("KYC107", "2999-01-01T00:00:00Z"));
@@ -729,12 +746,17 @@ mod tests {
         assert_eq!(notices[0].body(&at(NOON)), "From 11:00 PM until Mon 2:00 PM.");
         let ridge = Place { zones: ["VAC113", "VAZ507", "fire/VAZ507"].map(str::to_owned).to_vec(), ..place("Ridge", -78.4) };
         let (both, _) = decide(&[cabin(), ridge], &real(), &[], &at(NOON));
-        assert_eq!((both.len(), both[0].title().as_str(), both[0].body(&at(NOON)).as_str()), (1, "Winter Storm Warning: Cabin and Ridge", "From 11:00 PM until Mon 5:00 PM."), "they're in different parts of it");
+        assert_eq!(
+            (both.len(), both[0].title().as_str(), both[0].body(&at(NOON)).as_str()),
+            (1, "Winter Storm Warning: Cabin and Ridge", "From 11:00 PM until Mon 5:00 PM."),
+            "they're in different parts of it"
+        );
         for action in ["EXT", "EXA", "COR"] {
             let next = alerts::parse(&alerts::WARNINGS.replace("/O.CON.KLWX.WS", &format!("/O.{action}.KLWX.WS"))).unwrap();
             assert_eq!(decide(&[cabin()], &next, &told, &at(NOON)).0, [], "{action}");
         }
-        let worse = alerts::parse(&alerts::WARNINGS.replace("Winter Storm Warning", "Blizzard Warning").replace(".KLWX.WS.W.0004.", ".KLWX.BZ.W.0001.")).unwrap();
+        let worse =
+            alerts::parse(&alerts::WARNINGS.replace("Winter Storm Warning", "Blizzard Warning").replace(".KLWX.WS.W.0004.", ".KLWX.BZ.W.0001.")).unwrap();
         assert_eq!(decide(&[cabin()], &worse, &told, &at(NOON)).0[0].title(), "Blizzard Warning: Cabin", "an upgrade is news");
     }
 

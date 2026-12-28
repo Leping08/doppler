@@ -210,10 +210,32 @@ mod tests {
     #[test]
     fn what_needs_acting_on_within_minutes_makes_a_sound() {
         let quiet = |event| Kind::of(event, "").unwrap().is_quiet();
-        for event in ["Tornado Warning", "Extreme Wind Warning", "Snow Squall Warning", "Dust Storm Warning", "Tsunami Warning", "Special Marine Warning", "Storm Surge Warning", "Hurricane Warning", "Evacuation Immediate", "Shelter In Place Warning"] {
+        for event in [
+            "Tornado Warning",
+            "Extreme Wind Warning",
+            "Snow Squall Warning",
+            "Dust Storm Warning",
+            "Tsunami Warning",
+            "Special Marine Warning",
+            "Storm Surge Warning",
+            "Hurricane Warning",
+            "Evacuation Immediate",
+            "Shelter In Place Warning",
+        ] {
             assert!(!quiet(event), "{event}");
         }
-        for event in ["Tornado Watch", "Blizzard Warning", "Winter Storm Warning", "High Wind Warning", "Flood Warning", "Extreme Cold Warning", "Extreme Heat Warning", "Freeze Warning", "Red Flag Warning", "Gale Warning"] {
+        for event in [
+            "Tornado Watch",
+            "Blizzard Warning",
+            "Winter Storm Warning",
+            "High Wind Warning",
+            "Flood Warning",
+            "Extreme Cold Warning",
+            "Extreme Heat Warning",
+            "Freeze Warning",
+            "Red Flag Warning",
+            "Gale Warning",
+        ] {
             assert!(quiet(event), "{event}");
         }
     }

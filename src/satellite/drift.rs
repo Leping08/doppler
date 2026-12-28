@@ -58,7 +58,8 @@ impl Drift {
         let flow = |(i, main): (usize, &Sheet)| {
             // Infrared says how the clouds move by night, and helps by day.
             let pair = |layer: Layer| nth(from, layer, i).zip(nth(to, layer, i)).filter(|(a, b)| a.ground == b.ground);
-            let stacks: Vec<[Stack; 2]> = [Layer::Main, Layer::Tops].into_iter().filter_map(pair).map(|(a, b)| [a, b].map(|sheet| Stack::new(sheet, main.ground))).collect();
+            let stacks: Vec<[Stack; 2]> =
+                [Layer::Main, Layer::Tops].into_iter().filter_map(pair).map(|(a, b)| [a, b].map(|sheet| Stack::new(sheet, main.ground))).collect();
             // One still coarse may have none that the other does.
             let most = FASTEST * (to.ms - from.ms).abs() as f64 / 1000.0 * main.ground.per_metre();
             (!stacks.is_empty()).then(|| find(&stacks, main.ground, most))
@@ -287,7 +288,9 @@ impl Field {
             }
         }
         self.moves = self.is_settled(&said);
-        let trusted = parallel(&shares, |share| Ok((share.start * cols..share.end * cols).map(|i| trust(pairs, size, middle(i), self.moves[i])).collect::<Vec<[f32; 2]>>()));
+        let trusted = parallel(&shares, |share| {
+            Ok((share.start * cols..share.end * cols).map(|i| trust(pairs, size, middle(i), self.moves[i])).collect::<Vec<[f32; 2]>>())
+        });
         let trusted: Vec<[f32; 2]> = trusted.into_iter().flatten().flatten().collect();
         if trusted.len() == self.moves.len() {
             // Shared with those around it, so that nothing tears here either, and clear sky does as the clouds beside it.
@@ -304,9 +307,10 @@ impl Field {
     fn near(&self, i: usize) -> impl Iterator<Item = (usize, f32)> + use<> {
         let (cols, rows) = (self.cols as isize, self.rows as isize);
         let (c, r) = (i as isize % cols, i as isize / cols);
-        (0..9_isize).map(move |n| (n % 3 - 1, n / 3 - 1)).filter(move |(x, y)| (0..cols).contains(&(c + x)) && (0..rows).contains(&(r + y))).map(move |(x, y)| {
-            (((r + y) * cols + c + x) as usize, if x == 0 { 2.0 } else { 1.0 } * if y == 0 { 2.0 } else { 1.0 })
-        })
+        (0..9_isize)
+            .map(move |n| (n % 3 - 1, n / 3 - 1))
+            .filter(move |(x, y)| (0..cols).contains(&(c + x)) && (0..rows).contains(&(r + y)))
+            .map(move |(x, y)| (((r + y) * cols + c + x) as usize, if x == 0 { 2.0 } else { 1.0 } * if y == 0 { 2.0 } else { 1.0 }))
     }
 
     /// The movement around each place, the surest counting most.
@@ -531,7 +535,11 @@ mod tests {
                 let found = flow.at([corner[0] + (250 + x) as f64 * pixel[0], corner[1] + (130 + y) as f64 * pixel[1]]);
                 (found[0] / pixel[0]).hypot(found[1] / pixel[1])
             };
-            let most = (-around..=around).flat_map(|x| (-around..=around).map(move |y| (x, y))).filter(|(x, y)| x * x + y * y <= around * around).map(|(x, y)| far(x, y)).fold(0.0, f64::max);
+            let most = (-around..=around)
+                .flat_map(|x| (-around..=around).map(move |y| (x, y)))
+                .filter(|(x, y)| x * x + y * y <= around * around)
+                .map(|(x, y)| far(x, y))
+                .fold(0.0, f64::max);
             println!("{radius}: {most}");
             assert!(most < 3.0, "{radius}: {most}");
         }

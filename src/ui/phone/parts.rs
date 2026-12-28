@@ -13,7 +13,8 @@ pub const CLOUD: &str = "M7 18.5H17A4 4 0 0 0 17.6 10.6A6 6 0 0 0 6.2 9.8A4.4 4.
 pub const DROP: &str = "M12 3.5C12 3.5 6 10.2 6 14.8A6 6 0 0 0 18 14.8C18 10.2 12 3.5 12 3.5Z";
 pub const AHEAD: &str = "M19.4 9.4A8 8 0 1 0 19.8 13.6M19.8 4.8V9.6H15M12 7.8V12.2L15 14.4";
 pub const LAYERS: &str = "M12 4L21 9L12 14L3 9ZM3.6 13.6L12 18.3L20.4 13.6";
-pub const HERE: &str = "M12 5.5A6.5 6.5 0 1 1 12 18.5A6.5 6.5 0 1 1 12 5.5ZM12 2V5.5M12 18.5V22M2 12H5.5M18.5 12H22M12 11.4A0.6 0.6 0 1 1 12 12.6A0.6 0.6 0 1 1 12 11.4Z";
+pub const HERE: &str =
+    "M12 5.5A6.5 6.5 0 1 1 12 18.5A6.5 6.5 0 1 1 12 5.5ZM12 2V5.5M12 18.5V22M2 12H5.5M18.5 12H22M12 11.4A0.6 0.6 0 1 1 12 12.6A0.6 0.6 0 1 1 12 11.4Z";
 pub const MORE: &str = "M5 7H19M5 12H19M5 17H19";
 pub const CLOSE: &str = "M7 7L17 17M17 7L7 17";
 pub const BACK: &str = "M14.5 5.5L8 12L14.5 18.5";
@@ -81,7 +82,8 @@ pub fn whence(s: &State) -> Option<El> {
         let name = s.forecast.model().name();
         let run = forecast::source(s, Side::Left, &now);
         let (run, late) = run.unwrap_or(("Finding the newest run".to_owned(), false));
-        let words = two_lines(text(format!("{name} forecast")).font(bar_font(14.5, 620.0)).color(t.forecast_ink()), run, if late { t.amber() } else { t.soft() });
+        let words =
+            two_lines(text(format!("{name} forecast")).font(bar_font(14.5, 620.0)).color(t.forecast_ink()), run, if late { t.amber() } else { t.soft() });
         return Some(pill(t, "model", format!("{name} forecast. Choose the model and the run"), words).on_press(|s: &mut State| toggle(s, Open::Models)));
     }
     if !top_bar::names_radar(s) {
@@ -147,7 +149,13 @@ pub fn play(s: &State) -> El {
     } else {
         Shape::new().fill(vec![[5.0, 2.4], [17.4, 10.0], [5.0, 17.6]], color)
     };
-    let name = if playing { "Pause" } else if s.forecast.on { "Play the forecast" } else { "Play the past hour" };
+    let name = if playing {
+        "Pause"
+    } else if s.forecast.on {
+        "Play the forecast"
+    } else {
+        "Play the past hour"
+    };
     touch("play", name)
         .size(TOUCH, TOUCH)
         .disabled(!ready)
@@ -219,7 +227,10 @@ pub fn scrubber(s: &State, width: f32) -> El {
 /// The time on show and how long ago or ahead that is, in two lines. A press leads to steps, speed and the way back to now.
 pub fn time(s: &State, width: f32) -> El {
     let (t, (clock, note, color)) = (s.theme, time_words(s));
-    let words = col().items_end().child(text(clock.clone()).font(bar_font(14.5, 620.0)).color(t.ink())).child(text(note.clone()).font(bar_font(12.0, 500.0)).color(color));
+    let words = col()
+        .items_end()
+        .child(text(clock.clone()).font(bar_font(14.5, 620.0)).color(t.ink()))
+        .child(text(note.clone()).font(bar_font(12.0, 500.0)).color(color));
     touch("time", format!("{clock}, {note}. Steps and speed"))
         .w(width)
         .justify_end()
@@ -245,9 +256,7 @@ pub fn time_words(s: &State) -> (String, String, Color) {
     if s.forecast.on {
         let now = jiff::Zoned::now();
         return match s.forecast_ms() {
-            Some(ms) => {
-                (forecast::when(ms, &now), ahead(ms, now_ms()), t.forecast_ink())
-            }
+            Some(ms) => (forecast::when(ms, &now), ahead(ms, now_ms()), t.forecast_ink()),
             None => ("\u{2013}".into(), "Loading".into(), t.soft()),
         };
     }
@@ -329,7 +338,12 @@ pub fn key(s: &State) -> Option<Key> {
         }
         2 => {
             let each = 1.0 / BANDS.len() as f32;
-            let marks = BANDS.iter().enumerate().filter(|(i, _)| i % 2 == 1).map(|(i, (inches, _))| ((i as f32) * each, rainfall::short(&s.units.rain(inches * MM_PER_INCH)))).collect();
+            let marks = BANDS
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % 2 == 1)
+                .map(|(i, (inches, _))| ((i as f32) * each, rainfall::short(&s.units.rain(inches * MM_PER_INCH))))
+                .collect();
             let at = match fallen(s) {
                 Some(Fallen::Rain(mm)) => crate::rainfall::band(mm).map(|band| (band as f32 + 0.5) * each),
                 _ => None,
@@ -370,7 +384,14 @@ pub fn key_across(s: &State, width: f32) -> Option<El> {
     for (along, mark) in key.marks.into_iter().step_by(every) {
         // Those at the ends stay over the bar.
         let left = (along * width - 25.0).min(width - 36.0).max(-14.0);
-        scale = scale.child(row().key(format!("tick-{mark}")).absolute(left, bars_h + 1.0).w(50.0).justify_center().child(text(mark).font(bar_font(11.5, 520.0)).color(t.soft())));
+        scale = scale.child(
+            row()
+                .key(format!("tick-{mark}"))
+                .absolute(left, bars_h + 1.0)
+                .w(50.0)
+                .justify_center()
+                .child(text(mark).font(bar_font(11.5, 520.0)).color(t.soft())),
+        );
     }
     if let Some(along) = key.at {
         let marker = el().w(4.0).h(bars_h + 5.0).radius(2.0).fill(t.ink()).outline(2.0, 0.0, t.surface());
@@ -425,8 +446,21 @@ pub fn under_the_finger(s: &State) -> Vec<El> {
     const W: f32 = 240.0;
     let (Some([x, y]), Some((value, place))) = (s.pointer.filter(|_| is_held(s)), amount(s)) else { return Vec::new() };
     let t = s.theme;
-    let ring = el().key("finger").absolute(x - 13.0, y - 13.0).size(26.0, 26.0).radius(13.0).border(2.5, Color::srgb(0xffffff)).outline(1.5, 0.0, Color::srgb(0x10131a)).inert();
-    let words = col().role("status").px(14.0).py(8.0).items_center().child(text(value).font(font(17.0, 650.0)).color(t.ink())).child(text(place).font(font(13.0, 480.0)).color(t.soft()));
+    let ring = el()
+        .key("finger")
+        .absolute(x - 13.0, y - 13.0)
+        .size(26.0, 26.0)
+        .radius(13.0)
+        .border(2.5, Color::srgb(0xffffff))
+        .outline(1.5, 0.0, Color::srgb(0x10131a))
+        .inert();
+    let words = col()
+        .role("status")
+        .px(14.0)
+        .py(8.0)
+        .items_center()
+        .child(text(value).font(font(17.0, 650.0)).color(t.ink()))
+        .child(text(place).font(font(13.0, 480.0)).color(t.soft()));
     let left = (x - W / 2.0).clamp(EDGE, (s.window[0] - W - EDGE).max(EDGE));
     // Right under the buttons at the top there's only room below the finger.
     let above = y - 84.0;
@@ -476,7 +510,16 @@ pub fn notes(s: &State) -> El {
         notes.insert(0, note(s.theme, format!("{words}, in {unit}"), color == s.theme.amber()));
     }
     let [left, up] = notes_from(s);
-    col().key("layer-notes").absolute(left, 0.0).w((s.window[0] - left - EDGE).min(note_w())).h((s.window[1] - up).max(0.0)).justify_end().items_start().gap(6.0).inert().children(notes)
+    col()
+        .key("layer-notes")
+        .absolute(left, 0.0)
+        .w((s.window[0] - left - EDGE).min(note_w()))
+        .h((s.window[1] - up).max(0.0))
+        .justify_end()
+        .items_start()
+        .gap(6.0)
+        .inert()
+        .children(notes)
 }
 
 fn note(t: Theme, words: String, trouble: bool) -> El {

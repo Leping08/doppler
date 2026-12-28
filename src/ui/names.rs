@@ -62,7 +62,9 @@ pub fn sign(t: Theme, network: Network, number: &str, at: [f32; 2], taken: &mut 
     let (shape, ink, down) = match network {
         Network::Interstate => (outline(w, t.shield(), white.alpha(0.8)), white, 1.5),
         Network::Us => (outline(w, white, black.alpha(0.75)), black, 1.5),
-        Network::State => (Shape::new().rounded_rect([0.5, 2.0, w - 1.0, 16.0], 8.0, black.alpha(0.75)).rounded_rect([1.5, 3.0, w - 3.0, 14.0], 7.0, white), black, 0.0),
+        Network::State => {
+            (Shape::new().rounded_rect([0.5, 2.0, w - 1.0, 16.0], 8.0, black.alpha(0.75)).rounded_rect([1.5, 3.0, w - 3.0, 14.0], 7.0, white), black, 0.0)
+        }
     };
     let number = text(number.to_owned()).font(NUMBER).color(ink);
     let sign = row().w(w).h(SHIELD_H).pb(down).items_center().justify_center().child(canvas(shape).absolute(0.0, 0.0).size(w, SHIELD_H)).child(number);
@@ -83,7 +85,23 @@ fn outline(w: f32, fill: Color, rim: Color) -> Shape {
     let x = |along: f32| along * w;
     let path = format!(
         "M{} 1.2Q{} 3.4 {} 1.6Q{} 3.4 {} 1.2C{} 5 {} 8 {} 10.5C{} 15 {} 17.4 {} 19.2C{} 17.4 {} 15 {} 10.5C{} 8 {} 5 {} 1.2Z",
-        x(0.17), x(0.34), x(0.5), x(0.66), x(0.83), x(0.93), x(0.96), x(0.95), x(0.93), x(0.7), x(0.5), x(0.3), x(0.07), x(0.05), x(0.04), x(0.07), x(0.17),
+        x(0.17),
+        x(0.34),
+        x(0.5),
+        x(0.66),
+        x(0.83),
+        x(0.93),
+        x(0.96),
+        x(0.95),
+        x(0.93),
+        x(0.7),
+        x(0.5),
+        x(0.3),
+        x(0.07),
+        x(0.05),
+        x(0.04),
+        x(0.07),
+        x(0.17),
     );
     Shape::new().fill_svg(&path, fill).stroke_svg(&path, 1.0, LineCap::Round, rim)
 }
@@ -101,7 +119,8 @@ pub fn counties(s: &State, taken: &mut Vec<[f32; 4]>, lines: &[[[f32; 2]; 2]]) -
         let clear = county.spots.iter().filter(|spot| spot.fits <= zoom).find_map(|spot| {
             let [x, y] = s.camera.project(spot.at, s.size);
             let rect = [x - half - 4.0, y - 8.0, x + half + 4.0, y + 8.0];
-            (in_view(s, [x, y], half) && !taken.iter().any(|t| overlap(rect, *t)) && !lines.iter().any(|l| section::clip(*l, rect).is_some())).then_some(([x, y], rect))
+            (in_view(s, [x, y], half) && !taken.iter().any(|t| overlap(rect, *t)) && !lines.iter().any(|l| section::clip(*l, rect).is_some()))
+                .then_some(([x, y], rect))
         });
         let Some(([x, y], rect)) = clear else { continue };
         taken.push(rect);

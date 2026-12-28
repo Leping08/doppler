@@ -130,7 +130,9 @@ fn settle(clear: [f32; 4], h: f32, line: &[[f32; 2]], now: usize) -> (usize, [f3
         inside.map(|(i, _)| if (quarter..line.len() - quarter).contains(&i) { MIDDLE } else { 1 }).sum::<u32>()
     };
     let wide = places.len() / 2;
-    let least = |range: std::ops::Range<usize>| range.clone().contains(&now).then_some(now).into_iter().chain(range).min_by_key(|&i| covered(i)).expect("there are places");
+    let least = |range: std::ops::Range<usize>| {
+        range.clone().contains(&now).then_some(now).into_iter().chain(range).min_by_key(|&i| covered(i)).expect("there are places")
+    };
     let (full, narrow) = (least(0..wide), least(wide..places.len()));
     let best = if covered(full) / MIDDLE > covered(narrow) / MIDDLE { narrow } else { full };
     (best, places[best])

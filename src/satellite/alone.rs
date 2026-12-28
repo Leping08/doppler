@@ -118,10 +118,10 @@ mod tests {
     use super::*;
     use crate::command::Command;
     use crate::menus::Open;
-    use crate::satellite::{Drift, Status};
     use crate::satellite::feed::{Update, Want};
     use crate::satellite::kind::Kind;
     use crate::satellite::tests::{MINUTE, filled, over};
+    use crate::satellite::{Drift, Status};
 
     /// The clouds alone over Oklahoma, with no radar ever heard from, and the minute their newest picture was taken.
     fn alone() -> (State, i64) {

@@ -251,7 +251,8 @@ impl<'a> Patch<'a> {
     /// closer to the radar than `nearest`. `around` is the velocity typical of the area.
     fn strongest(&self, around: f32, at: Spot, nearest: f64) -> Option<Pair> {
         let slip = (RANGE_SLIP_M / self.sweep.format.gate_m as f64) as usize;
-        let peak = |row: usize, gate: usize| self.steady(row, gate).filter(|_| self.rough[row * self.gates + gate] < ROUGHEST && self.ground_m[gate] >= nearest);
+        let peak =
+            |row: usize, gate: usize| self.steady(row, gate).filter(|_| self.rough[row * self.gates + gate] < ROUGHEST && self.ground_m[gate] >= nearest);
         let in_reach = |[a, b]: Pair| self.spot(a).halfway(self.spot(b)).away_m(at) <= REACH_M;
         let (mut best, mut most) = (None, 0.0);
         for (row, gate) in (0..self.rows).flat_map(|row| (0..self.gates).map(move |gate| (row, gate))) {
@@ -267,7 +268,13 @@ impl<'a> Patch<'a> {
                     let speed = (b - a).abs() as f64 / 2.0;
                     let along = (self.ground_m[other] - self.ground_m[gate]).abs();
                     let pair = [(row, gate), (row + by, other)];
-                    if speed > most && (least..FASTEST).contains(&speed) && along <= across && along.hypot(across) <= APART_M && in_reach(pair) && self.believable(pair, a, b, around) {
+                    if speed > most
+                        && (least..FASTEST).contains(&speed)
+                        && along <= across
+                        && along.hypot(across) <= APART_M
+                        && in_reach(pair)
+                        && self.believable(pair, a, b, around)
+                    {
                         (best, most) = (Some(pair), speed);
                     }
                 }
@@ -610,12 +617,15 @@ mod tests {
     fn the_storms_motion_comes_off_and_hardly_changes_the_speed() {
         let (east, north) = (18.0, 12.0);
         let wind = vortex(28.0);
-        let s = by_gate(|_| NOW, |row, _, ground_m| {
-            let azimuth = azimuth(&FORMAT, row).to_radians();
-            let turn = azimuth - SPOT.bearing.to_radians();
-            let (x, y) = (ground_m * turn.sin() / 1000.0, (ground_m * turn.cos() - SPOT.ground_m) / 1000.0);
-            Some(wind(x, y) + east * azimuth.sin() + north * azimuth.cos())
-        });
+        let s = by_gate(
+            |_| NOW,
+            |row, _, ground_m| {
+                let azimuth = azimuth(&FORMAT, row).to_radians();
+                let turn = azimuth - SPOT.bearing.to_radians();
+                let (x, y) = (ground_m * turn.sin() / 1000.0, (ground_m * turn.cos() - SPOT.ground_m) / 1000.0);
+                Some(wind(x, y) + east * azimuth.sin() + north * azimuth.cos())
+            },
+        );
         let relative = measured(find(&s, NOW, [east as f32, north as f32], SPOT));
         assert!(close(relative.speed, 28.0), "{}", relative.speed);
         assert!((measured(look(&s, SPOT)).speed - relative.speed).abs() < 1.5);
@@ -627,17 +637,27 @@ mod tests {
         let spot = Spot { ground_m: 39_800.0, bearing: 137.25 };
         let gate_only = by_gate(|_| NOW, |r, g, _| Some(if (r, g) == (row, gate) { -30.0 } else { 6.0 }));
         assert_eq!(look(&gate_only, spot), Reading::Nothing);
-        let two = by_gate(|_| NOW, |r, g, _| Some(match (r, g) {
-            (274, 151) => -30.0,
-            (276, 151) => 30.0,
-            _ => 0.0,
-        }));
+        let two = by_gate(
+            |_| NOW,
+            |r, g, _| {
+                Some(match (r, g) {
+                    (274, 151) => -30.0,
+                    (276, 151) => 30.0,
+                    _ => 0.0,
+                })
+            },
+        );
         assert_eq!(look(&two, spot), Reading::Nothing);
-        let radials = by_gate(|_| NOW, |r, _, _| Some(match r {
-            274 => -25.0,
-            275 => 25.0,
-            _ => 0.0,
-        }));
+        let radials = by_gate(
+            |_| NOW,
+            |r, _, _| {
+                Some(match r {
+                    274 => -25.0,
+                    275 => 25.0,
+                    _ => 0.0,
+                })
+            },
+        );
         assert_eq!(look(&radials, spot), Reading::Nothing);
     }
 
@@ -704,11 +724,16 @@ mod tests {
     #[test]
     fn a_few_stray_gates_are_not_a_peak() {
         // Strong enough on both sides, and in two rows, but with calm all round.
-        let stray = by_gate(|_| NOW, |row, gate, _| Some(match (row, gate) {
-            (271 | 272, 150..=152) => -20.0,
-            (276 | 277, 150..=152) => 20.0,
-            _ => 0.0,
-        }));
+        let stray = by_gate(
+            |_| NOW,
+            |row, gate, _| {
+                Some(match (row, gate) {
+                    (271 | 272, 150..=152) => -20.0,
+                    (276 | 277, 150..=152) => 20.0,
+                    _ => 0.0,
+                })
+            },
+        );
         assert_eq!(look(&stray, SPOT), Reading::Nothing);
     }
 

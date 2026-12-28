@@ -60,8 +60,7 @@ impl Sun {
         let declination = (tilt.sin() * lon.sin()).asin();
         // How far a sundial is ahead of a clock, in radians of the earth's turn.
         let y = (tilt / 2.0).tan().powi(2);
-        let ahead = y * (2.0 * mean_lon).sin() - 2.0 * eccentricity * anomaly.sin()
-            + 4.0 * eccentricity * y * anomaly.sin() * (2.0 * mean_lon).cos()
+        let ahead = y * (2.0 * mean_lon).sin() - 2.0 * eccentricity * anomaly.sin() + 4.0 * eccentricity * y * anomaly.sin() * (2.0 * mean_lon).cos()
             - 0.5 * y * y * (4.0 * mean_lon).sin()
             - 1.25 * eccentricity * eccentricity * (2.0 * anomaly).sin();
         let since_midnight = (ms as f64).rem_euclid(DAY_MS) / DAY_MS;

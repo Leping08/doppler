@@ -106,22 +106,24 @@ impl Forecasts {
                 bind_group_layouts: &[Some(&self.views.layout), Some(&self.layout)],
                 immediate_size: 0,
             });
-            timed("forecasts", || device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: Some("forecast"),
-                layout: Some(&layout),
-                vertex: VertexState { module: &self.module, entry_point: Some("forecast_vs"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(FragmentState {
-                    module: &self.module,
-                    entry_point: Some("forecast_fs"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(ColorTargetState { format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
-                }),
-                primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            }))
+            timed("forecasts", || {
+                device.create_render_pipeline(&RenderPipelineDescriptor {
+                    label: Some("forecast"),
+                    layout: Some(&layout),
+                    vertex: VertexState { module: &self.module, entry_point: Some("forecast_vs"), compilation_options: Default::default(), buffers: &[] },
+                    fragment: Some(FragmentState {
+                        module: &self.module,
+                        entry_point: Some("forecast_fs"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(ColorTargetState { format, blend: Some(BlendState::ALPHA_BLENDING), write_mask: ColorWrites::ALL })],
+                    }),
+                    primitive: PrimitiveState { topology: PrimitiveTopology::TriangleStrip, ..Default::default() },
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            })
         });
     }
 

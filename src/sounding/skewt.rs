@@ -60,7 +60,10 @@ impl Chart {
     /// The temperatures that have a line, every ten degrees, and the line's ends.
     pub fn isotherms(&self) -> Vec<(i32, [[f32; 2]; 2])> {
         let temps = (-13..=6).map(|tens| tens * 10);
-        temps.map(|temp| (temp, [self.at(temp as f64, BOTTOM), self.at(temp as f64, TOP)])).filter(|(_, [low, high])| high[0] > 0.0 && low[0] < self.size[0]).collect()
+        temps
+            .map(|temp| (temp, [self.at(temp as f64, BOTTOM), self.at(temp as f64, TOP)]))
+            .filter(|(_, [low, high])| high[0] > 0.0 && low[0] < self.size[0])
+            .collect()
     }
 
     /// How dry air cools as it rises.

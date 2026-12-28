@@ -37,7 +37,11 @@ impl State {
     pub fn leave_national(&mut self) {
         let [x, y] = self.camera.project(self.site.at, self.size);
         let in_view = (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y);
-        self.open_site(if in_view && self.products().iter().all(|p| self.site.measures(p.moment())) { self.site } else { geo::nearest_site(self.camera.center) });
+        self.open_site(if in_view && self.products().iter().all(|p| self.site.measures(p.moment())) {
+            self.site
+        } else {
+            geo::nearest_site(self.camera.center)
+        });
     }
 
     /// Far enough out that one radar no longer fills the view, the national picture takes over.

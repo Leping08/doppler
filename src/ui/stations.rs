@@ -137,7 +137,8 @@ pub fn plots(s: &State, taken: &mut Vec<[f32; 4]>) -> (El, Option<El>) {
 
 /// The pointer, unless it's busy with something else on the map.
 fn pointer(s: &State) -> Option<[f32; 2]> {
-    let busy = s.measuring_cursor().is_some() || s.is_picking() || s.is_picking_week() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
+    let busy =
+        s.measuring_cursor().is_some() || s.is_picking() || s.is_picking_week() || s.section.is_some() || s.soundings.on.is_some() || s.hovered_site.is_some();
     s.pointer.filter(|&at| !busy && place_at(s, at).is_none())
 }
 
@@ -280,7 +281,9 @@ pub fn scene(s: &mut State) {
     ];
     s.size = [1280.0, 820.0];
     s.camera = geo::Camera::around(s.site.at, 105_000.0, s.size);
-    let mut csv = "observation_time,latitude,longitude,station_id,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt,wind_gust_kt,visibility_statute_mi,wx_string,auto\n".to_owned();
+    let mut csv =
+        "observation_time,latitude,longitude,station_id,temp_c,dewpoint_c,wind_dir_degrees,wind_speed_kt,wind_gust_kt,visibility_statute_mi,wx_string,auto\n"
+            .to_owned();
     for (east, north, minutes, rest) in MADE_UP {
         let at = geo::destination(s.site.at, east.hypot(north) * 1000.0, east.atan2(north).to_degrees());
         let time = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(minutes);
@@ -314,7 +317,9 @@ mod tests {
 
     #[test]
     fn a_barb_points_to_where_the_wind_comes_from_with_its_strokes_clockwise() {
-        for (bearing, end, side) in [(360.0, [0.0, -26.0], [1.0, 0.0]), (90.0, [26.0, 0.0], [0.0, 1.0]), (180.0, [0.0, 26.0], [-1.0, 0.0]), (270.0, [-26.0, 0.0], [0.0, -1.0])] {
+        for (bearing, end, side) in
+            [(360.0, [0.0, -26.0], [1.0, 0.0]), (90.0, [26.0, 0.0], [0.0, 1.0]), (180.0, [0.0, 26.0], [-1.0, 0.0]), (270.0, [-26.0, 0.0], [0.0, -1.0])]
+        {
             let b = barb(bearing, 10.0);
             assert!(close(b.lines[0][0], [0.0; 2]) && close(b.lines[0][1], end), "{bearing}: {:?}", b.lines[0]);
             let [from, to] = b.lines[1];

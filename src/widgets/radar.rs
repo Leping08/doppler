@@ -75,7 +75,9 @@ fn renew_one(client: &Client, site: &'static Site) -> Result<()> {
     let newest = tags(&listing, "Key").filter_map(|key| key.strip_prefix(&prefix)).filter(|time| starts(time).is_some()).max();
     let held_ms = HELD.lock().unwrap_or_else(PoisonError::into_inner).get(site.id).map(|held| held.sweep.newest_ms);
     let sweep = match newest {
-        Some(time) if held_ms.is_none_or(|held| starts(time).is_some_and(|ms| ms > held + MINUTE_MS)) => Some(sweep(&client.bytes(&format!("{BUCKET}/{prefix}{time}"))?, site)?),
+        Some(time) if held_ms.is_none_or(|held| starts(time).is_some_and(|ms| ms > held + MINUTE_MS)) => {
+            Some(sweep(&client.bytes(&format!("{BUCKET}/{prefix}{time}"))?, site)?)
+        }
         // The radar may be down, which is no fault of the network's.
         _ => None,
     };
@@ -137,7 +139,11 @@ pub fn draw_held(look: &Look, place: &Place, site: &Site, held: Option<&Held>, l
     let mut picture = Picture::default();
     around(&mut picture, look, place, site, held, is_late);
     let time = clock(from_ms);
-    let spoken = if is_late { format!("{}. Not updated. Radar from {time}. Tap for live radar.", place.name) } else { format!("{}. Radar from {time}. Not live. Tap for live radar.", place.name) };
+    let spoken = if is_late {
+        format!("{}. Not updated. Radar from {time}. Tap for live radar.", place.name)
+    } else {
+        format!("{}. Radar from {time}. Not live. Tap for live radar.", place.name)
+    };
     let late_ms = (!is_late).then_some(held.checked_ms + LATE_MS);
     Drawn { picture, spoken, again_ms: late_ms.into_iter().chain([gone_ms]).min() }
 }
@@ -250,7 +256,14 @@ fn lines(p: &mut Picture, look: &Look, size: [f32; 2], camera: Camera) {
     let paint = look.theme.paint();
     let [ink, halo, road] = [paint.ink, paint.halo, paint.road].map(|c| Color::srgb(land_rgb(c)));
     let (parts, place, within) = (basemap::parts(), placing(camera, size), covered(camera, size));
-    let strokes = [(Layer::County, 1.0, ink.alpha(0.2)), (Layer::Road, 2.6, halo.alpha(0.3)), (Layer::Road, 1.1, road.alpha(0.55)), (Layer::Coast, 1.0, ink.alpha(0.2)), (Layer::State, 3.0, halo.alpha(0.32)), (Layer::State, 1.1, ink.alpha(0.42))];
+    let strokes = [
+        (Layer::County, 1.0, ink.alpha(0.2)),
+        (Layer::Road, 2.6, halo.alpha(0.3)),
+        (Layer::Road, 1.1, road.alpha(0.55)),
+        (Layer::Coast, 1.0, ink.alpha(0.2)),
+        (Layer::State, 3.0, halo.alpha(0.32)),
+        (Layer::State, 1.1, ink.alpha(0.42)),
+    ];
     for (layer, width, color) in strokes {
         let runs = joined(parts.lines(layer, within)).into_iter().map(|run| run.into_iter().map(&place).collect::<Vec<_>>()).collect::<Vec<_>>();
         if !runs.is_empty() {
@@ -289,7 +302,17 @@ fn names(p: &mut Picture, t: Theme, size: [f32; 2], camera: Camera, look: &Look,
             continue;
         }
         let color = t.ink().alpha(if town.population >= 200_000 { 0.96 } else { 0.82 });
-        p.write(Words { text: town.name.into(), at: [room[0], room[1]], wide: 2.0 * half, lines: 1, align: Align::Middle, size: words, weight: 600, color, halo: Some(t.name_halo()) });
+        p.write(Words {
+            text: town.name.into(),
+            at: [room[0], room[1]],
+            wide: 2.0 * half,
+            lines: 1,
+            align: Align::Middle,
+            size: words,
+            weight: 600,
+            color,
+            halo: Some(t.name_halo()),
+        });
         taken.push(room);
         if taken.len() == MOST {
             break;
@@ -307,7 +330,13 @@ mod tests {
     }
 
     fn text(drawn: &Drawn) -> String {
-        drawn.picture.marks.iter().filter_map(|mark| if let Mark::Words(words) = mark { Some(words.text.as_str()) } else { None }).collect::<Vec<_>>().join(" | ")
+        drawn
+            .picture
+            .marks
+            .iter()
+            .filter_map(|mark| if let Mark::Words(words) = mark { Some(words.text.as_str()) } else { None })
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 
     #[test]
@@ -315,7 +344,10 @@ mod tests {
         let site = geo::site("KATX").unwrap();
         let sweep = sweep(include_bytes!("../../assets/example-radar.bin"), site).unwrap();
         assert_eq!(Some(sweep.newest_ms), starts("2026_12_28_00_58_14"));
-        let near = (0..720).flat_map(|row| (4..400).map(move |gate| (gate as f64 * 250.0, row as f64 / 2.0))).filter_map(|(away, bearing)| sweep.sample(away, bearing, false)).collect::<Vec<f32>>();
+        let near = (0..720)
+            .flat_map(|row| (4..400).map(move |gate| (gate as f64 * 250.0, row as f64 / 2.0)))
+            .filter_map(|(away, bearing)| sweep.sample(away, bearing, false))
+            .collect::<Vec<f32>>();
         assert!(near.len() > 1000 && near.iter().all(|dbz| (-32.0..80.0).contains(dbz)), "{}", near.len());
         assert!(super::sweep(b"nonsense", site).is_err());
     }

@@ -65,10 +65,12 @@ fn rings_at(bytes: &[u8], at: &mut usize) -> Vec<Vec<Corner>> {
     let count = next();
     let mut ring = |_| {
         let mut corner = [0; 2];
-        (0..next()).map(|_| {
-            corner = [corner[0] + next(), corner[1] + next()];
-            corner
-        }).collect()
+        (0..next())
+            .map(|_| {
+                corner = [corner[0] + next(), corner[1] + next()];
+                corner
+            })
+            .collect()
     };
     (0..count).map(&mut ring).collect()
 }
@@ -119,7 +121,8 @@ impl Area {
     fn add(&mut self, edges: impl Iterator<Item = [Point; 2]>) {
         for [a, b] in edges {
             let (lo, hi) = self.bounds.unwrap_or((a, a));
-            self.bounds = Some((Point { x: lo.x.min(a.x).min(b.x), y: lo.y.min(a.y).min(b.y) }, Point { x: hi.x.max(a.x).max(b.x), y: hi.y.max(a.y).max(b.y) }));
+            self.bounds =
+                Some((Point { x: lo.x.min(a.x).min(b.x), y: lo.y.min(a.y).min(b.y) }, Point { x: hi.x.max(a.x).max(b.x), y: hi.y.max(a.y).max(b.y) }));
             self.edges.push([a.local()[0], a.local()[1], b.local()[0], b.local()[1]]);
         }
     }
@@ -149,10 +152,13 @@ fn filled(rings: &[Vec<Corner>]) -> Vec<[f32; 2]> {
         let corners: Vec<Corner> = part.iter().flat_map(|ring| ring.iter().copied()).collect();
         // Small numbers, which the arithmetic keeps exact.
         let flat: Vec<f64> = corners.iter().flat_map(|c| [(c[0] - corners[0][0]) as f64, (c[1] - corners[0][1]) as f64]).collect();
-        let holes: Vec<usize> = part[..part.len() - 1].iter().scan(0, |at, ring| {
-            *at += ring.len();
-            Some(*at)
-        }).collect();
+        let holes: Vec<usize> = part[..part.len() - 1]
+            .iter()
+            .scan(0, |at, ring| {
+                *at += ring.len();
+                Some(*at)
+            })
+            .collect();
         fill.extend(earcutr::earcut(&flat, &holes, 2).unwrap_or_default().into_iter().map(|i| point(corners[i]).local()));
     }
     fill
@@ -212,7 +218,8 @@ mod tests {
 
     /// How much ground, in square units of the map.
     fn size(area: &Area) -> [f64; 2] {
-        let cross = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| ((b[0] - a[0]) as f64 * (c[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (c[0] - a[0]) as f64).abs() / 2.0;
+        let cross =
+            |a: [f32; 2], b: [f32; 2], c: [f32; 2]| ((b[0] - a[0]) as f64 * (c[1] - a[1]) as f64 - (b[1] - a[1]) as f64 * (c[0] - a[0]) as f64).abs() / 2.0;
         let (lo, hi) = area.bounds.unwrap();
         // The part of a grid of points that's inside, against the triangles.
         const N: usize = 90;

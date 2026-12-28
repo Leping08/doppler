@@ -199,7 +199,13 @@ mod tests {
     #[test]
     fn the_national_blends_cells_are_where_eccodes_puts_them() {
         let grid = Grid::lambert(2345, 1597, [19.229, 233.7234], [2539.703; 2], 265.0, [25.0; 2], 6_371_200.0).unwrap();
-        for ([col, row], [lat, lon]) in [([0, 0], [19.229, -126.2766]), ([2344, 0], [20.331746, -69.208228]), ([0, 1596], [53.050563, -138.373268]), ([2344, 1596], [54.372791, -59.042190]), ([1200, 800], [40.673967, -97.547110])] {
+        for ([col, row], [lat, lon]) in [
+            ([0, 0], [19.229, -126.2766]),
+            ([2344, 0], [20.331746, -69.208228]),
+            ([0, 1596], [53.050563, -138.373268]),
+            ([2344, 1596], [54.372791, -59.042190]),
+            ([1200, 800], [40.673967, -97.547110]),
+        ] {
             let [x, y] = grid.place(Point::from_lat_lon(lat, lon)).unwrap_or_else(|| panic!("{col},{row} is on the grid"));
             assert!((x - col as f64).abs() < 0.01 && (y - row as f64).abs() < 0.01, "{col},{row} came out as {x},{y}");
         }
@@ -286,7 +292,10 @@ mod tests {
                 let at = |col: usize, row: usize| grid.at(col as f64, row as f64);
                 let [across, up] = [at(col + 1, row), at(col, row + 1)].map(|next| crate::geo::distance_bearing(at(col, row), next).0);
                 let [wide, tall] = grid.cell_m(col, row);
-                assert!((wide / across - 1.0).abs() < 2e-3 && (tall.abs() / up - 1.0).abs() < 2e-3, "{col},{row}: {wide} by {tall} rather than {across} by {up}");
+                assert!(
+                    (wide / across - 1.0).abs() < 2e-3 && (tall.abs() / up - 1.0).abs() < 2e-3,
+                    "{col},{row}: {wide} by {tall} rather than {across} by {up}"
+                );
                 assert_eq!(tall > 0.0, at(col, row + 1).lat() > at(col, row).lat());
                 assert!((grid.latitude(col, row).to_degrees() - at(col, row).lat()).abs() < 1e-6);
             }

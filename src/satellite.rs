@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
-use crate::{State, limits};
 use crate::geo::{Camera, Point};
 use crate::recovery::now_ms;
+use crate::{State, limits};
 
 pub use alone::STEP_MS as CLOUD_STEP_MS;
 pub use drift::Drift;
@@ -177,10 +177,7 @@ impl Codes {
         fn halve<T: Copy, U>(codes: &[T], cols: usize, rows: usize, one: impl Fn([T; 4]) -> U) -> Vec<U> {
             let (across, down) = ((cols / 2).max(1), (rows / 2).max(1));
             let at = |c: usize, r: usize| codes[r.min(rows - 1) * cols + c.min(cols - 1)];
-            (0..across * down)
-                .map(|i| (i % across * 2, i / across * 2))
-                .map(|(c, r)| one([at(c, r), at(c + 1, r), at(c, r + 1), at(c + 1, r + 1)]))
-                .collect()
+            (0..across * down).map(|i| (i % across * 2, i / across * 2)).map(|(c, r)| one([at(c, r), at(c + 1, r), at(c, r + 1), at(c + 1, r + 1)])).collect()
         }
         match self {
             Codes::Bytes(codes) => Codes::Bytes(halve(codes, cols, rows, |four| mean(four.map(u16::from)) as u8)),
@@ -601,7 +598,13 @@ impl State {
                 ms: picture.ms,
                 behind_ms: (behind.abs() >= NOTABLE_MS).then_some(behind),
                 partial: missing > MOST_MISSING[done as usize],
-                dark: if dark == 0.0 { Dark::None } else if dark + missing > 0.97 { Dark::All } else { Dark::Some },
+                dark: if dark == 0.0 {
+                    Dark::None
+                } else if dark + missing > 0.97 {
+                    Dark::All
+                } else {
+                    Dark::Some
+                },
                 origin: picture.origin,
                 between: self.shown_clouds().is_some_and(|c| c.onward.is_some()),
             });
@@ -679,7 +682,13 @@ impl State {
         if settled {
             self.satellite.served = Some(need);
         }
-        let times = if self.clouds_lead() { Self::cloud_hour(looping) } else if looping { self.times() } else { self.shown_ms().into_iter().collect() };
+        let times = if self.clouds_lead() {
+            Self::cloud_hour(looping)
+        } else if looping {
+            self.times()
+        } else {
+            self.shown_ms().into_iter().collect()
+        };
         Ask::Show(Want { plan, times })
     }
 
@@ -809,7 +818,10 @@ pub mod tests {
                 let plan = Plan::around(camera, SIZE, kind, true, &[]).unwrap();
                 let taken = |back: usize| {
                     let sheets = plan.windows.iter().flat_map(|w| {
-                        let lists: Vec<_> = goes::sources(kind, w.grain).into_iter().map(|s| goes::entries(&String::from_utf8(client.answer(&goes::listing(*w, s, ms).unwrap(), 1 << 20).unwrap().1).unwrap()).unwrap()).collect();
+                        let lists: Vec<_> = goes::sources(kind, w.grain)
+                            .into_iter()
+                            .map(|s| goes::entries(&String::from_utf8(client.answer(&goes::listing(*w, s, ms).unwrap(), 1 << 20).unwrap().1).unwrap()).unwrap())
+                            .collect();
                         let first = lists[0].iter().min_by_key(|e| (e.start_ms - ms - (5 * back as i64 + 6) * MINUTE).abs()).unwrap();
                         let scan: Vec<_> = lists.iter().map(|l| goes::alongside(l, first).unwrap()).collect();
                         goes::fetch(&client, &scan, *w, kind, &goes::Squares::default(), &|| true).unwrap().unwrap()
@@ -835,7 +847,11 @@ pub mod tests {
                     }
                     if count > 0 {
                         let [glide, fade, hold] = off.map(|o| (o / count as f64).sqrt());
-                        println!("{:<11} {name:<8} {when:<6} {layer:?}: off by {glide:.1} gliding, {fade:.1} fading, {hold:.1} standing still; {:.0}% seen, worked out in {took} ms", kind.name(), count as f64 / 1600.0);
+                        println!(
+                            "{:<11} {name:<8} {when:<6} {layer:?}: off by {glide:.1} gliding, {fade:.1} fading, {hold:.1} standing still; {:.0}% seen, worked out in {took} ms",
+                            kind.name(),
+                            count as f64 / 1600.0
+                        );
                     }
                 }
             }
@@ -1011,7 +1027,11 @@ pub mod tests {
         assert_eq!(shown(6), (0, Some((10, 0.6))));
         assert_eq!([-2, 0, 10, 14].map(shown), [(0, None), (0, None), (10, None), (10, None)]);
         // As when an hour was thinned out after this one had come.
-        let left = Satellite { pictures: vec![satellite.pictures[0].clone(), picture(5, &plan), satellite.pictures[1].clone()], drifts: satellite.drifts.clone(), ..Satellite::default() };
+        let left = Satellite {
+            pictures: vec![satellite.pictures[0].clone(), picture(5, &plan), satellite.pictures[1].clone()],
+            drifts: satellite.drifts.clone(),
+            ..Satellite::default()
+        };
         for minute in [3, 6] {
             let way = on_the_way(&left, &left.pictures[1], minute * MINUTE).onward.expect("one between them doesn't stop them");
             assert!(way.to.ms == 10 * MINUTE && (way.share - minute as f32 / 10.0).abs() < 1e-6);
@@ -1089,7 +1109,12 @@ pub mod tests {
         s.show_clouds(Kind::TrueColor);
         let plan = wanted(&s).unwrap().plan;
         let mut night = Arc::into_inner(filled(98, &plan, DARK)).unwrap();
-        let tops: Vec<Sheet> = plan.windows.iter().map(|w| w.at_grain(goes::COARSE)).map(|w| Sheet::new(Layer::Tops, Ground::Sky(w), Codes::Deep(vec![900; w.cols * w.rows]))).collect();
+        let tops: Vec<Sheet> = plan
+            .windows
+            .iter()
+            .map(|w| w.at_grain(goes::COARSE))
+            .map(|w| Sheet::new(Layer::Tops, Ground::Sky(w), Codes::Deep(vec![900; w.cols * w.rows])))
+            .collect();
         night.sheets.extend(tops);
         s.hear_satellite(Update::Pictures(vec![Arc::new(night)], None));
         assert!(matches!(s.satellite_status(), Some(Status::Shown { dark: Dark::All, partial: false, .. })));

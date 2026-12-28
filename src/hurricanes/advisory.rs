@@ -110,7 +110,18 @@ fn numbered(advisory: &str) -> String {
 fn place(lat: f64, lon: f64) -> Option<Point> {
     const EAST: f64 = 110.0;
     let on_earth = lat.is_finite() && lon.is_finite() && lat.abs() < 85.0 && lon.abs() <= 360.0;
-    on_earth.then(|| Point::from_lat_lon(lat, if lon > EAST { lon - 360.0 } else if lon <= EAST - 360.0 { lon + 360.0 } else { lon }))
+    on_earth.then(|| {
+        Point::from_lat_lon(
+            lat,
+            if lon > EAST {
+                lon - 360.0
+            } else if lon <= EAST - 360.0 {
+                lon + 360.0
+            } else {
+                lon
+            },
+        )
+    })
 }
 
 /// Reads an advisory's zip of shapefiles.
@@ -249,7 +260,8 @@ mod tests {
     #[test]
     fn only_an_empty_list_says_there_are_no_storms() {
         assert_eq!(list(br#"{"activeStorms": []}"#).unwrap(), (vec![], 0));
-        for not_one in ["", "{}", "[]", "null", r#"{"activeStorms": null}"#, r#"{"activeStorms": {}}"#, "<html>Page not found</html>", r#"{"activeStorms": ["#] {
+        for not_one in ["", "{}", "[]", "null", r#"{"activeStorms": null}"#, r#"{"activeStorms": {}}"#, "<html>Page not found</html>", r#"{"activeStorms": ["#]
+        {
             assert!(list(not_one.as_bytes()).is_err(), "{not_one}");
         }
     }
@@ -262,7 +274,9 @@ mod tests {
 
     #[test]
     fn files_are_only_taken_from_the_center() {
-        for url in ["http://www.nhc.noaa.gov/gis/a.zip", "https://www.nhc.noaa.gov.example.com/gis/a.zip", "file:///etc/passwd", "https://www.nhc.noaa.gov/gis/a.exe"] {
+        for url in
+            ["http://www.nhc.noaa.gov/gis/a.zip", "https://www.nhc.noaa.gov.example.com/gis/a.zip", "file:///etc/passwd", "https://www.nhc.noaa.gov/gis/a.exe"]
+        {
             let json = format!(
                 r#"{{"activeStorms": [{{"id": "al012027", "name": "Ana", "classification": "TS", "intensity": 40, "latitudeNumeric": 20, "longitudeNumeric": -60,
                 "lastUpdate": "2027-08-22T03:00:00.000Z", "forecastTrack": {{"zipFile": "{url}"}}, "bestTrackGIS": {{"zipFile": "{url}"}}}}]}}"#

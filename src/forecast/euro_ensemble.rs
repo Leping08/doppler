@@ -58,9 +58,17 @@ impl Model for EuroEnsemble {
     fn fields(&self) -> &'static [Field] {
         use Field::*;
         &[
-            Pressure, JetStream, TemperatureAloft,
-            Spread(self::Spread::Pressure), Spread(self::Spread::JetStream), Spread(self::Spread::TemperatureAloft),
-            Chance(self::Chance::Rain10Mm), Chance(self::Chance::RainInch), Chance(self::Chance::RainTwoInches), Chance(self::Chance::Gusts15), Chance(self::Chance::Gusts25),
+            Pressure,
+            JetStream,
+            TemperatureAloft,
+            Spread(self::Spread::Pressure),
+            Spread(self::Spread::JetStream),
+            Spread(self::Spread::TemperatureAloft),
+            Chance(self::Chance::Rain10Mm),
+            Chance(self::Chance::RainInch),
+            Chance(self::Chance::RainTwoInches),
+            Chance(self::Chance::Gusts15),
+            Chance(self::Chance::Gusts25),
         ]
     }
 
@@ -164,8 +172,11 @@ mod tests {
 
     /// A line of an index, 1000 bytes long.
     fn line(kind: &str, step: &str, param: &str, at: u64) -> String {
-        let (param, level) = param.split_once('@').map_or((param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
-        format!("{{\"domain\": \"g\", \"date\": \"20261226\", \"time\": \"1200\", \"type\": \"{kind}\", \"stream\": \"enfo\", \"step\": \"{step}\", \"levtype\": {level}, \"param\": \"{param}\", \"_offset\": {at}, \"_length\": 1000}}\n")
+        let (param, level) =
+            param.split_once('@').map_or((param, "\"sfc\"".to_owned()), |(param, level)| (param, format!("\"pl\", \"levelist\": \"{level}\"")));
+        format!(
+            "{{\"domain\": \"g\", \"date\": \"20261226\", \"time\": \"1200\", \"type\": \"{kind}\", \"stream\": \"enfo\", \"step\": \"{step}\", \"levtype\": {level}, \"param\": \"{param}\", \"_offset\": {at}, \"_length\": 1000}}\n"
+        )
     }
 
     /// Averages and spreads under the same names, and chances for windows that overlap, as the file has them.
@@ -230,7 +241,10 @@ mod tests {
     fn land_above_850_mb_is_known_from_the_single_forecast_that_starts_with_it() {
         let beside = |field| EuroEnsemble.beside(RUN, Lead::hours(48), field).map(|[_, contents]| contents);
         let wanted = Some("20261226/12z/ifs/0p25/oper/20261226120000-48h-oper-fc.index".to_owned());
-        assert_eq!([beside(Field::TemperatureAloft), beside(Field::Spread(Spread::TemperatureAloft)), beside(Field::JetStream)], [wanted.clone(), wanted, None]);
+        assert_eq!(
+            [beside(Field::TemperatureAloft), beside(Field::Spread(Spread::TemperatureAloft)), beside(Field::JetStream)],
+            [wanted.clone(), wanted, None]
+        );
         let hours = Ecmwf::Ifs.hours(RUN);
         assert!(EuroEnsemble.hours(RUN).iter().all(|hour| hours.contains(hour)));
         assert!(EuroEnsemble.find_beside(&line("fc", "48", "sp", 0), RUN, Lead::hours(48), Field::TemperatureAloft).is_ok());

@@ -7,7 +7,9 @@ fn around(s: &mut State) {
     s.site = geo::site("KMTX").expect("KMTX is embedded");
     let at = |metres, bearing| geo::destination(example::city(), metres, bearing);
     let zones = || ["UTC035", "UTZ105", "fire/UTZ478"].map(str::to_owned).to_vec();
-    s.places = [("Salt Lake City", example::city()), ("School", at(38_000.0, 170.0)), ("Lake house", at(62_000.0, 100.0))].map(|(name, at)| Place { zones: zones(), ..Place::new(name, at) }).to_vec();
+    s.places = [("Salt Lake City", example::city()), ("School", at(38_000.0, 170.0)), ("Lake house", at(62_000.0, 100.0))]
+        .map(|(name, at)| Place { zones: zones(), ..Place::new(name, at) })
+        .to_vec();
     s.location.at = Some(at(30_000.0, 15.0));
     s.warnings.stage(Vec::new());
     s.staged = true;

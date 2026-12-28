@@ -284,14 +284,17 @@ impl Window {
         }
         let ([left, top], step) = (shape(self.bird, self.sector).corner, self.step() * self.square() as f64);
         let along = |at: usize, i: usize| (at as f64 + i as f64 / ACROSS as f64) * step;
-        let mut places = (0..(ACROSS + 1) * (ACROSS + 1)).filter_map(|i| Bird::ground([left + along(col, i % (ACROSS + 1)), top - along(row, i / (ACROSS + 1))], self.bird.lon()));
+        let mut places = (0..(ACROSS + 1) * (ACROSS + 1))
+            .filter_map(|i| Bird::ground([left + along(col, i % (ACROSS + 1)), top - along(row, i / (ACROSS + 1))], self.bird.lon()));
         places.any(|[lat, lon]| self.bird.share(Point::from_lat_lon(lat, lon)) > 0.0)
     }
 
     /// The sun over one of its squares, and the air's own light there.
     fn light(self, ms: i64, (row, col): (usize, usize)) -> Sunlight {
         let ([left, top], step) = (shape(self.bird, self.sector).corner, self.step() * self.square() as f64);
-        Sunlight::hazy(ms, self.bird.lon(), |across, down| Bird::ground([left + (col as f64 + across) * step, top - (row as f64 + down) * step], self.bird.lon()))
+        Sunlight::hazy(ms, self.bird.lon(), |across, down| {
+            Bird::ground([left + (col as f64 + across) * step, top - (row as f64 + down) * step], self.bird.lon())
+        })
     }
 }
 
@@ -339,7 +342,8 @@ fn suited(look: &Look<'_>, around: &[Point]) -> Option<(Option<StormBox>, Sector
     let sector = sector(around)?;
     let storm = look.boxes.iter().copied().find(|b| b.holds(look.view));
     let coarse = |sector: Sector| windows_over(around, None, sector, COARSE);
-    let too_much = look.looping && sector == Sector::Disk && cost(&coarse(Sector::Disk), look.kind) > MOST_OF_DISK_IN_LOOP && !coarse(Sector::States).is_empty();
+    let too_much =
+        look.looping && sector == Sector::Disk && cost(&coarse(Sector::Disk), look.kind) > MOST_OF_DISK_IN_LOOP && !coarse(Sector::States).is_empty();
     let sector = storm.map_or(if too_much { Sector::States } else { sector }, |b| b.sector());
     if !look.kind.needs_sun() {
         return Some((storm, sector, COARSE));
@@ -347,7 +351,13 @@ fn suited(look: &Look<'_>, around: &[Point]) -> Option<(Option<StormBox>, Sector
     // As fine as the screen's own pixels. Seen from the side they cover more ground: 2.3 km by 3 over the
     // middle of the states, for those of 2.
     let wide = look.pixel_m / (FINE_M * 1.15);
-    let mut grain = if wide < 2.0 { 1 } else if wide < 4.0 { 2 } else { COARSE };
+    let mut grain = if wide < 2.0 {
+        1
+    } else if wide < 4.0 {
+        2
+    } else {
+        COARSE
+    };
     let most = if look.looping { MOST_SQUARES_IN_LOOP } else { MOST_SQUARES };
     let fits = |grain: usize| {
         let windows = windows_over(around, storm, sector, grain);
@@ -556,7 +566,10 @@ pub fn listing(window: Window, source: Source, hour_ms: i64) -> Result<String> {
     };
     let (product, channel) = if source.many { ("MCMIP", String::new()) } else { ("CMIP", format!("C{:02}", source.channel)) };
     let number = window.bird.number();
-    Ok(format!("{}?list-type=2&max-keys=100&prefix=ABI-L2-{product}{folder}/{hour}/OR_ABI-L2-{product}{folder}{part}-M6{channel}_G{number}_", bucket(window.bird)))
+    Ok(format!(
+        "{}?list-type=2&max-keys=100&prefix=ABI-L2-{product}{folder}/{hour}/OR_ABI-L2-{product}{folder}{part}-M6{channel}_G{number}_",
+        bucket(window.bird)
+    ))
 }
 
 /// The file of another source from the same scan. They start within a second of each other.
@@ -580,7 +593,8 @@ fn runs(chunks: &[hdf5::Chunk]) -> Vec<&[hdf5::Chunk]> {
     let end = |c: &hdf5::Chunk| c.from + c.len as u64;
     let (mut runs, mut first) = (Vec::new(), 0);
     for i in 1..=chunks.len() {
-        let apart = i == chunks.len() || chunks[i].from.saturating_sub(end(&chunks[i - 1])) > MOST_GAP || end(&chunks[i]) - chunks[first].from > MOST_RUN as u64;
+        let apart =
+            i == chunks.len() || chunks[i].from.saturating_sub(end(&chunks[i - 1])) > MOST_GAP || end(&chunks[i]) - chunks[first].from > MOST_RUN as u64;
         if apart && first < i {
             runs.push(&chunks[first..i]);
             first = i;
@@ -663,7 +677,14 @@ impl Raw {
 
 /// Fetches a window's part of a scan, or `None` if it stops being `wanted`. `scan` has the file of each of
 /// the kind's sources.
-pub fn fetch(client: &Client, scan: &[&Entry], window: Window, kind: Kind, squares: &Squares, wanted: &(impl Fn() -> bool + Sync)) -> Result<Option<Vec<Sheet>>> {
+pub fn fetch(
+    client: &Client,
+    scan: &[&Entry],
+    window: Window,
+    kind: Kind,
+    squares: &Squares,
+    wanted: &(impl Fn() -> bool + Sync),
+) -> Result<Option<Vec<Sheet>>> {
     let get = |key: &str, from: u64, len: usize| client.range(&format!("{}{key}", bucket(window.bird)), from, len);
     read(&get, scan, window, kind, squares, wanted)
 }
@@ -807,7 +828,10 @@ fn cold(raw: &Raw, scale: Scale, layer: Layer) -> Sheet {
 enum Red<'a> {
     Plain(&'a Raw),
     /// Channel 3's detail, and the light in red and in channel 3 at pixels twice as wide.
-    Drawn { detail: &'a Raw, light: Vec<Option<[f32; 2]>> },
+    Drawn {
+        detail: &'a Raw,
+        light: Vec<Option<[f32; 2]>>,
+    },
 }
 
 impl<'a> Red<'a> {
@@ -872,7 +896,10 @@ fn paint<T: Copy + Default + Send>(window: Window, ms: i64, pixel: impl Fn(usize
         let square = |&(row, col): &(usize, usize)| {
             let light = window.light(ms, (row, col));
             let middle = |i: usize| (i as f32 + 0.5) / side as f32;
-            ((row, col), (0..side * side).map(|i| pixel(col * side + i % side, row * side + i / side, light.at(middle(i % side), middle(i / side)))).collect::<Vec<T>>())
+            (
+                (row, col),
+                (0..side * side).map(|i| pixel(col * side + i % side, row * side + i / side, light.at(middle(i % side), middle(i / side)))).collect::<Vec<T>>(),
+            )
         };
         Ok(share.iter().map(square).collect::<Vec<_>>())
     });
@@ -1155,7 +1182,9 @@ mod tests {
         let storm = Window { sector: Sector::Storm { number: 2, at: [0; 2] }, ..iowa() };
         assert!(ask(storm, Kind::Infrared).ends_with("prefix=ABI-L2-CMIPM/2026/360/16/OR_ABI-L2-CMIPM2-M6C13_G19_"));
         let later = KEY.replace("_s202636016", "_s202636017").replace("_e202636016", "_e202636017");
-        let list = |keys: &[&str]| format!("<ListBucketResult>{}</ListBucketResult>", keys.iter().map(|k| format!("<Contents><Key>{k}</Key></Contents>")).collect::<String>());
+        let list = |keys: &[&str]| {
+            format!("<ListBucketResult>{}</ListBucketResult>", keys.iter().map(|k| format!("<Contents><Key>{k}</Key></Contents>")).collect::<String>())
+        };
         let found = entries(&list(&[&later, "index.html", KEY])).unwrap();
         assert_eq!(found.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(), [KEY, &later]);
         assert!(entries(&list(&[])).unwrap().is_empty(), "an hour that has just begun");
@@ -1228,7 +1257,10 @@ mod tests {
             read(&get, &scan.iter().collect::<Vec<_>>(), window, kind, &Squares::default(), &YES).err().expect("refused").to_string()
         };
         assert_eq!(error(Window { bird: Bird::West, ..iowa() }, Kind::Infrared), "the picture is of somewhere else");
-        assert_eq!(error(Window { sector: Sector::Disk, col: 2260, row: 2260, cols: 226, rows: 226, ..iowa() }, Kind::Infrared), "the picture is the wrong size");
+        assert_eq!(
+            error(Window { sector: Sector::Disk, col: 2260, row: 2260, cols: 226, rows: 226, ..iowa() }, Kind::Infrared),
+            "the picture is the wrong size"
+        );
         assert_eq!(error(Window { grain: 1, row: 1000, col: 5000, ..iowa() }, Kind::Visible), "the picture is the wrong size");
     }
 
@@ -1388,10 +1420,18 @@ mod tests {
                 let (seen, mut apart) = (picture(window, &wide).unwrap(), Vec::new());
                 for e in minutes.iter().filter(|e| (e.ms(small) as f64 - guess).abs() < 270_000.0) {
                     let Some(other) = picture(small, e) else { continue };
-                    let differ: f64 = seen.iter().zip(&other).filter(|(a, b)| **a != NO_DATA as f64 && **b != NO_DATA as f64).map(|(a, b)| (a - b).powi(2)).sum();
+                    let differ: f64 =
+                        seen.iter().zip(&other).filter(|(a, b)| **a != NO_DATA as f64 && **b != NO_DATA as f64).map(|(a, b)| (a - b).powi(2)).sum();
                     apart.push(((e.ms(small) as f64 - guess) / 1e3, differ / points.len() as f64));
                 }
-                println!("{:?} box {} {sector:?} {:.0}% down, {:.0} s scan: {}", b.bird, b.number, far * 100.0, (wide.end_ms - wide.start_ms) as f64 / 1e3, apart.iter().map(|(s, d)| format!("{s:+.0}s {d:.1}")).collect::<Vec<_>>().join("  "));
+                println!(
+                    "{:?} box {} {sector:?} {:.0}% down, {:.0} s scan: {}",
+                    b.bird,
+                    b.number,
+                    far * 100.0,
+                    (wide.end_ms - wide.start_ms) as f64 / 1e3,
+                    apart.iter().map(|(s, d)| format!("{s:+.0}s {d:.1}")).collect::<Vec<_>>().join("  ")
+                );
             }
         }
     }
@@ -1405,7 +1445,16 @@ mod tests {
         let kind: Kind = serde_json::from_value(std::env::var("KIND").expect("KIND is set").into()).unwrap();
         const LARGE: [f32; 2] = [1500.0, 950.0];
         let around = |lat, lon, km: f64| Area::of(Camera::around(Point::from_lat_lon(lat, lon), km * 500.0, LARGE), LARGE);
-        let views = [("Tampa, 380 km", around(27.7, -82.4, 380.0)), ("1000 km", around(33.0, -84.0, 1000.0)), ("1600 km", around(36.0, -88.0, 1600.0)), ("2400 km", around(38.0, -92.0, 2400.0)), ("country", Area::of(crate::geo::country(LARGE), LARGE)), ("5000 km", around(38.0, -95.0, 5000.0)), ("farthest", Area::of(Camera { center: Point::from_lat_lon(30.0, -95.0), zoom: crate::geo::MIN_ZOOM }, LARGE)), ("far south", Area::of(Camera { center: Point::from_lat_lon(0.0, -95.0), zoom: crate::geo::MIN_ZOOM }, LARGE))];
+        let views = [
+            ("Tampa, 380 km", around(27.7, -82.4, 380.0)),
+            ("1000 km", around(33.0, -84.0, 1000.0)),
+            ("1600 km", around(36.0, -88.0, 1600.0)),
+            ("2400 km", around(38.0, -92.0, 2400.0)),
+            ("country", Area::of(crate::geo::country(LARGE), LARGE)),
+            ("5000 km", around(38.0, -95.0, 5000.0)),
+            ("farthest", Area::of(Camera { center: Point::from_lat_lon(30.0, -95.0), zoom: crate::geo::MIN_ZOOM }, LARGE)),
+            ("far south", Area::of(Camera { center: Point::from_lat_lon(0.0, -95.0), zoom: crate::geo::MIN_ZOOM }, LARGE)),
+        ];
         let boxes = storm_boxes(&client, &Bird::ALL, crate::recovery::now_ms()).unwrap();
         let middle = |b: &StormBox| place_at(Window { bird: b.bird, sector: b.sector(), grain: 1, col: 0, row: 0, cols: 2000, rows: 2000 }, [1000.0; 2]);
         boxes.iter().for_each(|b| println!("MB box {:?} {}: {:.1} {:.1}", b.bird, b.number, middle(b).lat(), middle(b).lon()));
@@ -1439,7 +1488,13 @@ mod tests {
             let (scans, listed) = (past(5), past(every));
             let plan = super::super::Plan { kind, windows: windows.clone(), frame: None };
             let pictures = super::super::feed::needed(&scans, &listed, plan.most(&scans)).len();
-            println!("{:<12} {name:<14} {name_of:<10} grain {} {:.1} MB a picture, {pictures} an hour, {:.0} MB", kind.name(), windows[0].grain, all as f64 / 1e6, all as f64 * pictures as f64 / 1e6);
+            println!(
+                "{:<12} {name:<14} {name_of:<10} grain {} {:.1} MB a picture, {pictures} an hour, {:.0} MB",
+                kind.name(),
+                windows[0].grain,
+                all as f64 / 1e6,
+                all as f64 * pictures as f64 / 1e6
+            );
         }
     }
 
@@ -1481,7 +1536,11 @@ mod tests {
             let grains: Vec<usize> = windows.iter().map(|w| w.grain).collect();
             println!(
                 "{:<12} {name:<10} {:<5} grain {grains:?} {:.1} MB in {asks} requests, {:.1} MB held, {:.1} s",
-                kind.name(), if looping { "loop" } else { "still" }, bytes as f64 / 1e6, held as f64 / 1e6, start.elapsed().as_secs_f32()
+                kind.name(),
+                if looping { "loop" } else { "still" },
+                bytes as f64 / 1e6,
+                held as f64 / 1e6,
+                start.elapsed().as_secs_f32()
             );
         }
     }

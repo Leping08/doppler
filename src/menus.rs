@@ -90,7 +90,12 @@ mod tests {
     #[test]
     fn changing_between_radar_rainfall_and_a_forecast_closes_what_was_theirs() {
         let mut s = State::new();
-        for (menu, change) in [(Open::Pace, State::show_forecast as fn(&mut State)), (Open::Fields, State::show_last_rainfall), (Open::Pace, State::show_forecast), (Open::Models, State::show_radar)] {
+        for (menu, change) in [
+            (Open::Pace, State::show_forecast as fn(&mut State)),
+            (Open::Fields, State::show_last_rainfall),
+            (Open::Pace, State::show_forecast),
+            (Open::Models, State::show_radar),
+        ] {
             s.open = Some(menu);
             change(&mut s);
             assert_eq!(s.open, None, "{menu:?}");

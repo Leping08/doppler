@@ -24,7 +24,13 @@ impl Appearance {
             Appearance::Dark => Theme::Dark,
             Appearance::Light => Theme::Light,
             Appearance::Satellite => Theme::Satellite,
-            Appearance::System => if system_dark { Theme::Dark } else { Theme::Light },
+            Appearance::System => {
+                if system_dark {
+                    Theme::Dark
+                } else {
+                    Theme::Light
+                }
+            }
         }
     }
 

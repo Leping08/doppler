@@ -174,7 +174,9 @@ impl Model for Gfs {
             Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
             Field::TemperatureAloft => &[&[noaa::ground(now)][..], &noaa::aloft(field, now)].concat(),
             Field::JetStream | Field::Spin | Field::Moisture => &noaa::aloft(field, now),
-            Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead | Field::Spread(_) | Field::Chance(_) => return Err(format!("GFS has no {}", field.name()).into()),
+            Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead | Field::Spread(_) | Field::Chance(_) => {
+                return Err(format!("GFS has no {}", field.name()).into());
+            }
         };
         Ok(Found { pieces: noaa::pieces(contents, run, pieces)?, earlier })
     }
@@ -244,7 +246,8 @@ mod tests {
 
     #[test]
     fn every_field_is_found() {
-        let places = |field| Gfs.find(LIST, RUN, Lead::hours(123), field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
+        let places =
+            |field| Gfs.find(LIST, RUN, Lead::hours(123), field).unwrap_or_else(|e| panic!("{field:?}: {e}")).pieces.iter().map(|p| p.from).collect::<Vec<_>>();
         for field in Gfs.fields() {
             places(*field);
         }
@@ -257,7 +260,11 @@ mod tests {
         assert_eq!(places(Field::Moisture), [437900000]);
         assert!(Gfs.find(LIST, RUN, Lead::hours(120), Field::Radar).is_err(), "another hour");
         let without = LIST.replace("ABSV:500 mb", "ABSV:550 mb");
-        assert_eq!(Gfs.find(&without, RUN, Lead::hours(123), Field::Spin).unwrap_err().to_string(), "no ABSV at 500 mb for At(Lead { minutes: 7380 })", "a missing level says so");
+        assert_eq!(
+            Gfs.find(&without, RUN, Lead::hours(123), Field::Spin).unwrap_err().to_string(),
+            "no ABSV at 500 mb for At(Lead { minutes: 7380 })",
+            "a missing level says so"
+        );
         assert!(Gfs.find(LIST, RUN, Lead::hours(123), Field::Helicity).is_err());
     }
 
@@ -267,7 +274,9 @@ mod tests {
         assert_eq!(snow.pieces.iter().map(|p| p.from).collect::<Vec<_>>(), [429951080, 427747522]);
         assert_eq!(snow.earlier, Some(Earlier::Rest(Lead::hours(120))));
         let list = |span: &str| format!("1:0:d=2026122606:APCP:surface:{span} acc fcst:\n2:9:d=2026122606:CSNOW:surface:{span} ave fcst:\n");
-        for (hour, span, earlier) in [(1, "0-1 hour", None), (6, "0-6 hour", None), (7, "6-7 hour", Some(6)), (24, "18-24 hour", Some(18)), (120, "114-120 hour", Some(114))] {
+        for (hour, span, earlier) in
+            [(1, "0-1 hour", None), (6, "0-6 hour", None), (7, "6-7 hour", Some(6)), (24, "18-24 hour", Some(18)), (120, "114-120 hour", Some(114))]
+        {
             let snow = Gfs.find(&list(span), RUN, Lead::hours(hour), Field::Snowfall).unwrap_or_else(|e| panic!("{hour}: {e}"));
             assert_eq!(snow.earlier, earlier.map(|hour| Earlier::Rest(Lead::hours(hour))));
         }

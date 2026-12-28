@@ -311,7 +311,10 @@ mod tests {
 
     #[test]
     fn land_is_in_acres_or_hectares() {
-        assert_eq!([0.04, 0.5, 1.0, 9.96, 48_210.0, 1_058_482.0].map(|acres| Units::default().area(acres)), ["Less than 0.1 acres", "0.5 acres", "1 acre", "10 acres", "48,210 acres", "1,058,482 acres"]);
+        assert_eq!(
+            [0.04, 0.5, 1.0, 9.96, 48_210.0, 1_058_482.0].map(|acres| Units::default().area(acres)),
+            ["Less than 0.1 acres", "0.5 acres", "1 acre", "10 acres", "48,210 acres", "1,058,482 acres"]
+        );
         assert_eq!([0.1, 2.471_054, 10.0, 48_210.0].map(|acres| METRIC.area(acres)), ["Less than 0.1 hectares", "1 hectare", "4 hectares", "19,510 hectares"]);
     }
 
@@ -327,8 +330,7 @@ mod tests {
         assert_eq!([0.5, 10.16, 254.0].map(|mm| METRIC.snow(mm)), ["Less than 0.1 cm", "1.0 cm", "25 cm"]);
     }
 
-    const METRIC: Units =
-        Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
+    const METRIC: Units = Units { distance: Distance::Kilometres, height: Height::Metres, wind: Wind::KilometresPerHour, temperature: Temperature::Celsius };
     const WINDS: [Wind; 4] = [Wind::Knots, Wind::MilesPerHour, Wind::KilometresPerHour, Wind::MetresPerSecond];
 
     #[test]

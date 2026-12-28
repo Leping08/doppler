@@ -376,7 +376,11 @@ impl Forecast {
         let (from, model, field) = (step.source(side)?, self.model_in(side), self.field());
         let exact = self.is_exact() || self.beside.is_some() && field.is_total();
         let fits = |(frame, _): &&(Frame, Arc<Picture>)| {
-            frame.model == model && frame.field == field && frame.run.at(frame.lead) == step.ms && frame.since == from.since && (!exact || frame.run.ms == from.run.ms)
+            frame.model == model
+                && frame.field == field
+                && frame.run.at(frame.lead) == step.ms
+                && frame.since == from.since
+                && (!exact || frame.run.ms == from.run.ms)
         };
         self.held.iter().filter(fits).max_by_key(|(frame, _)| frame.run)
     }
@@ -540,7 +544,13 @@ impl Forecast {
             let ms = frame.run.at(frame.lead);
             let turns = coming.iter().position(|step| comes(step, frame)).unwrap_or(coming.len());
             let (away, behind) = ((ms - shown).abs(), ms < shown);
-            (!near.contains(frame), !models.contains(&frame.model) || frame.field != field, turns, away * if behind { 3 } else { 1 }, (frame.run.ms - run_shown).abs())
+            (
+                !near.contains(frame),
+                !models.contains(&frame.model) || frame.field != field,
+                turns,
+                away * if behind { 3 } else { 1 },
+                (frame.run.ms - run_shown).abs(),
+            )
         };
         while self.held.iter().map(|held| held.1.bytes()).sum::<usize>() > MOST_BYTES && self.held.len() > 1 {
             let least = (0..self.held.len()).max_by_key(|&i| use_of(&self.held[i].0)).expect("there's more than one");
@@ -855,7 +865,12 @@ impl State {
         if let Some(first) = pictures.first() {
             (self.forecast.chosen, self.forecast.at) = (first.field, Some(first.valid_ms()));
         }
-        self.forecast.held = pictures.into_iter().map(|p| (Frame { model, field: p.field, run: p.run, lead: p.lead, since: Lead::START }, Arc::new(Picture { members: MODELS[model].members(), ..p }))).collect();
+        self.forecast.held = pictures
+            .into_iter()
+            .map(|p| {
+                (Frame { model, field: p.field, run: p.run, lead: p.lead, since: Lead::START }, Arc::new(Picture { members: MODELS[model].members(), ..p }))
+            })
+            .collect();
     }
 
     /// Puts another model beside made-up pictures, with a storm of its own two hours behind.
@@ -867,7 +882,8 @@ impl State {
         self.forecast.links[model] = Link::Live;
         for ms in self.forecast.held.iter().map(|held| held.1.valid_ms()).collect::<Vec<_>>() {
             let lead = Lead::minutes(((ms - run.ms) / 60_000) as u16);
-            let picture = Picture { lead, run, members: MODELS[model].members(), ..Picture::example(field, run, Lead::hours(lead.in_hours().saturating_sub(12))) };
+            let picture =
+                Picture { lead, run, members: MODELS[model].members(), ..Picture::example(field, run, Lead::hours(lead.in_hours().saturating_sub(12))) };
             self.forecast.held.push((Frame { model, field, run, lead, since: Lead::START }, Arc::new(picture)));
         }
         self.forecast.beside = Some(Beside { focus: Side::Left, model });
@@ -899,9 +915,9 @@ pub fn along_steps(steps: &[Step], ms: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layers::Layer;
     use crate::command::Command;
     use crate::forecast::grid::Grid;
+    use crate::layers::Layer;
     use crate::playback::Speed;
     use rune::{Key, KeyEvent, Tx};
 
@@ -983,7 +999,9 @@ mod tests {
         assert_eq!(f.steps(NOON).len(), 12);
         f.at = Some(NOON + 7 * HOUR_MS);
         f.chosen = Field::Precipitation;
-        assert!(f.steps(NOON).iter().all(|step| MODELS[blend].has(run(0), step.source(Side::Left).unwrap().lead, Field::Precipitation)) && f.steps(NOON).len() < 12);
+        assert!(
+            f.steps(NOON).iter().all(|step| MODELS[blend].has(run(0), step.source(Side::Left).unwrap().lead, Field::Precipitation)) && f.steps(NOON).len() < 12
+        );
         assert_eq!(hour_shown(&f, NOON), 6);
     }
 
@@ -1045,7 +1063,11 @@ mod tests {
 
     #[test]
     fn a_newer_run_beats_a_finer_one_and_finer_files_beat_the_rest() {
-        let mut f = forecast(vec![Listed { run: run(0), leads: hours([1, 2]) }, Listed { run: run(-1).finer(), leads: hours([2, 3, 4]) }, Listed { run: run(-1), leads: hours(1..=5) }]);
+        let mut f = forecast(vec![
+            Listed { run: run(0), leads: hours([1, 2]) },
+            Listed { run: run(-1).finer(), leads: hours([2, 3, 4]) },
+            Listed { run: run(-1), leads: hours(1..=5) },
+        ]);
         let from = |f: &Forecast| f.steps(NOON).iter().map(|s| s.source(Side::Left).unwrap()).collect::<Vec<_>>();
         assert_eq!(from(&f), [hour(run(0), 1), hour(run(0), 2), hour(run(-1).finer(), 4), hour(run(-1), 5)]);
         // A damaged finer file gives way to the same run's other.
@@ -1064,9 +1086,22 @@ mod tests {
     fn playing_large_pictures_never_fetches_one_twice() {
         for (mb, bearings) in [(13, 0), (13, 6), (60, 0)] {
             let mut f = forecast(vec![Listed { run: run(0), leads: hours(1..=48) }]);
-            let large = |hour| Arc::new(Picture { codes: vec![1; mb << 19], bearings: vec![0; bearings << 20], ..Arc::into_inner(picture(Field::Radar, run(0), hour)).unwrap() });
+            let large = |hour| {
+                Arc::new(Picture {
+                    codes: vec![1; mb << 19],
+                    bearings: vec![0; bearings << 20],
+                    ..Arc::into_inner(picture(Field::Radar, run(0), hour)).unwrap()
+                })
+            };
             // Smaller ones for the same hours, from an earlier run, don't get in the way.
-            f.held = (1..=8).map(|at| (f.frame(0, hour(run(-1), at + 1)), Arc::new(Picture { codes: vec![1; 1 << 20], ..Arc::into_inner(picture(Field::Radar, run(-1), at + 1)).unwrap() }))).collect();
+            f.held = (1..=8)
+                .map(|at| {
+                    (
+                        f.frame(0, hour(run(-1), at + 1)),
+                        Arc::new(Picture { codes: vec![1; 1 << 20], ..Arc::into_inner(picture(Field::Radar, run(-1), at + 1)).unwrap() }),
+                    )
+                })
+                .collect();
             f.next_frame = Some(0.0);
             let mut fetched = Vec::new();
             for hour in 1..=48 {
@@ -1148,7 +1183,8 @@ mod tests {
     #[test]
     fn what_is_loaded_ahead_is_what_plays_next() {
         let mut f = forecast(vec![Listed { run: run(0), leads: hours(1..=48) }]);
-        let wanted = |f: &Forecast, ending| f.to_fetch(NOON, Pace { speed: Speed::Normal, ending }).iter().map(|frame| frame.lead.in_hours()).collect::<Vec<_>>();
+        let wanted =
+            |f: &Forecast, ending| f.to_fetch(NOON, Pace { speed: Speed::Normal, ending }).iter().map(|frame| frame.lead.in_hours()).collect::<Vec<_>>();
         (f.at, f.next_frame) = (Some(NOON + 46 * HOUR_MS), Some(0.0));
         assert_eq!(wanted(&f, Ending::Stop), [46, 47, 48, 45]);
         assert_eq!(wanted(&f, Ending::StartOver), [46, 47, 48, 1, 2, 3, 4, 45]);
@@ -1183,7 +1219,12 @@ mod tests {
         assert_eq!([turn(&mut s), turn(&mut s)], [2, 2], "the third hasn't come");
         assert!(s.forecast.is_playing());
         let start = s.forecast.newest(Side::Left).unwrap();
-        s.forecast.keep(s.forecast.frame(0, Source::new(start, Lead::hours(3))), Arc::new(Picture::example(Field::Wind, start, Lead::hours(3))), now_ms(), ONCE);
+        s.forecast.keep(
+            s.forecast.frame(0, Source::new(start, Lead::hours(3))),
+            Arc::new(Picture::example(Field::Wind, start, Lead::hours(3))),
+            now_ms(),
+            ONCE,
+        );
         assert_eq!([turn(&mut s), turn(&mut s), turn(&mut s)], [3, 4, 4]);
         assert!(!s.forecast.is_playing(), "it doesn't start over by itself");
         s.play_forecast();
@@ -1198,11 +1239,13 @@ mod tests {
 
     /// The hours shown over so many turns, each long enough for the last to have rested.
     fn turns(s: &mut State, count: usize) -> Vec<u16> {
-        (0..count).map(|_| {
-            s.now += 2.0;
-            s.play_on();
-            hour_shown(&s.forecast, now_ms())
-        }).collect()
+        (0..count)
+            .map(|_| {
+                s.now += 2.0;
+                s.play_on();
+                hour_shown(&s.forecast, now_ms())
+            })
+            .collect()
     }
 
     #[test]
@@ -1418,7 +1461,17 @@ mod tests {
         let euro = || vec![Listed { run: run(-6).finer(), leads: hours([9, 12]) }, Listed { run: run(-6), leads: hours((3..=30).step_by(3)) }];
         for flip in [false, true] {
             let models = [("ifs", euro()), ("gfs", vec![listed(-6, 1..=30)])];
-            let f = pair(Field::Precipitation, if flip { { let [a, b] = models; [b, a] } } else { models });
+            let f = pair(
+                Field::Precipitation,
+                if flip {
+                    {
+                        let [a, b] = models;
+                        [b, a]
+                    }
+                } else {
+                    models
+                },
+            );
             let side = if flip { Side::Right } else { Side::Left };
             let runs: Vec<_> = f.steps(NOON).iter().map(|s| s.source(side).unwrap()).map(|from| (from.run.fine, from.lead.in_hours())).collect();
             assert_eq!(runs[..4], [(true, 9), (true, 12), (false, 15), (false, 18)]);

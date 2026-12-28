@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use rune::{AppHandle, DiagnosticCode, DiagnosticSeverity, MessageButton, MessageDialog};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
-use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+use windows::Win32::System::LibraryLoader::{
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+};
 use windows::core::PCWSTR;
 use windows_registry::LOCAL_MACHINE;
 
@@ -136,8 +138,15 @@ pub fn tell(what: &str) {
         return;
     }
     let Some(file) = FILE.get() else { return };
-    let detail = format!("What went wrong is written in this file:\n{}\n\nSend it back so that it can be fixed. It doesn\u{2019}t have your location or saved places in it.", file.display());
-    let dialog = MessageDialog::error(what).title("Doppler").detail(detail).button(MessageButton::default_action("Show the file")).button(MessageButton::cancel("Close"));
+    let detail = format!(
+        "What went wrong is written in this file:\n{}\n\nSend it back so that it can be fixed. It doesn\u{2019}t have your location or saved places in it.",
+        file.display()
+    );
+    let dialog = MessageDialog::error(what)
+        .title("Doppler")
+        .detail(detail)
+        .button(MessageButton::default_action("Show the file"))
+        .button(MessageButton::cancel("Close"));
     // On a thread of its own, since this one may be in the middle of drawing the window.
     let shown = std::thread::spawn(move || dialog.show()).join();
     if let Ok(Some(0)) = shown {

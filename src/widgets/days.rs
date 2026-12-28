@@ -76,7 +76,8 @@ const ICON: f32 = 24.0;
 impl Across {
     fn new(look: &Look) -> Option<Self> {
         const LEAST: f32 = 7.0;
-        let [name, high, low, chance] = [("Wed", NAME), ("100\u{b0}", HIGH), ("100\u{b0}", LOW), ("100%", LOW)].map(|(words, size)| width(words, look.sized(size)));
+        let [name, high, low, chance] =
+            [("Wed", NAME), ("100\u{b0}", HIGH), ("100\u{b0}", LOW), ("100%", LOW)].map(|(words, size)| width(words, look.sized(size)));
         let icon = look.large(ICON);
         let over = look.wide() - name - high - low - chance;
         let (gap, has_icon) = if over - icon >= 4.0 * LEAST { ((over - icon) / 4.0, true) } else { (over / 3.0, false) };

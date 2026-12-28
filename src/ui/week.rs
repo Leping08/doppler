@@ -85,7 +85,9 @@ fn made(s: &State, told: &Told) -> Option<(String, bool)> {
     let is_today = halves.made.to_zoned(there.time_zone().clone()).date() == there.date();
     let when = format!("made {}{}{zone}", if is_today { "at " } else { "" }, units::clock(halves.made, &there));
     Some(match () {
-        _ if told.on.trouble == Some(Trouble::Offline) || !s.is_online() && s.week.staged.is_none() => (format!("Can\u{2019}t update this forecast. It was {when}."), true),
+        _ if told.on.trouble == Some(Trouble::Offline) || !s.is_online() && s.week.staged.is_none() => {
+            (format!("Can\u{2019}t update this forecast. It was {when}."), true)
+        }
         _ if told.on.is_old(told.now) => (format!("This is an old forecast, {when}."), true),
         _ => (format!("National Weather Service, {when}"), false),
     })
@@ -154,7 +156,14 @@ fn halves(s: &State, told: &Told, day: &Day) -> Vec<El> {
             (false, false) => ("Night", "Low"),
         };
         let degrees = period.temperature.map(|celsius| text(format!("{extreme} {}", s.units.temperature(celsius))).font(face(13.0, 560.0)).color(t.ink()));
-        let head = row().w_full().gap(8.0).items_center().child(picture(t, period.kind, period.by_day, grow(18.0))).child(text(name).font(face(13.0, 620.0)).color(t.ink())).child(spacer()).children(degrees);
+        let head = row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(picture(t, period.kind, period.by_day, grow(18.0)))
+            .child(text(name).font(face(13.0, 620.0)).color(t.ink()))
+            .child(spacer())
+            .children(degrees);
         let words = if period.words.is_empty() { &period.short } else { &period.words };
         let mut half = col().key(name).w_full().gap(3.0).child(head).child(text(unbroken(words)).font(face(12.5, 450.0)).color(t.prose()).wrap().w_full());
         let chance = period.chance.filter(|chance| *chance >= 5).and_then(|percent| chance(Some(percent)));
@@ -178,7 +187,13 @@ fn falls(period: &Period) -> &'static str {
         Kind::Snow | Kind::Mixed => "rain or snow",
         Kind::FreezingRain => "freezing rain",
         Kind::Storms => "storms",
-        _ if words.contains("snow") => if words.contains("rain") { "rain or snow" } else { "snow" },
+        _ if words.contains("snow") => {
+            if words.contains("rain") {
+                "rain or snow"
+            } else {
+                "snow"
+            }
+        }
         _ => "rain",
     }
 }
@@ -224,7 +239,9 @@ fn line(s: &State, told: &Told, day: &Day, range: Option<[f64; 2]>, w: f32) -> E
     let (low, high) = (degrees(day.low()), degrees(day.high()));
     let percent = chance(day.chance()).unwrap_or_default();
     let said = [("high ", &high, ""), ("low ", &low, ""), ("", &percent, " chance of rain or snow")].into_iter().filter(|(_, number, _)| !number.is_empty());
-    let spoken = said.fold(format!("{}, {}", told.name(day, true), main.kind.words(main.by_day)), |spoken, (before, number, after)| format!("{spoken}, {before}{number}{after}"));
+    let spoken = said.fold(format!("{}, {}", told.name(day, true), main.kind.words(main.by_day)), |spoken, (before, number, after)| {
+        format!("{spoken}, {before}{number}{after}")
+    });
     // The columns of words grow with the words, and then a small screen may not have room for them all.
     let fit = (w / (grow(46.0) + 166.0 * face(1.0, 0.0).size)).min(1.0);
     let column = |points: f32| row().w(points * face(1.0, 0.0).size * fit);
@@ -267,7 +284,9 @@ fn bar(t: Theme, day: &Day, range: Option<[f64; 2]>, w: f32) -> El {
     let Some([least, most]) = range else { return track };
     let along = |celsius: f64| ((celsius - least) / (most - least).max(1.0)) as f32 * w;
     match (day.low(), day.high()) {
-        (Some(low), Some(high)) => track.child(el().absolute(along(low.min(high)).min(w - H), 0.0).w((along(high) - along(low)).abs().max(H)).h(H).radius(H / 2.0).fill(t.soft())),
+        (Some(low), Some(high)) => {
+            track.child(el().absolute(along(low.min(high)).min(w - H), 0.0).w((along(high) - along(low)).abs().max(H)).h(H).radius(H / 2.0).fill(t.soft()))
+        }
         (Some(one), None) | (None, Some(one)) => track.child(dot(DOT, t.soft()).absolute((along(one) - DOT / 2.0).clamp(0.0, w - DOT), (H - DOT) / 2.0)),
         (None, None) => track,
     }

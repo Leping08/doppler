@@ -373,12 +373,14 @@ mod tests {
     fn packing_loses_nothing_and_keeps_only_what_varies() {
         // Not a whole number of tiles either way.
         let (cols, rows) = (5 * TILE + 7, 3 * TILE + 5);
-        let codes: Vec<u8> = (0..cols * rows).map(|at| match (at / cols, at % cols) {
-            (row, col) if row >= 3 * TILE && col >= 5 * TILE => (row * 7 + col * 13) as u8,
-            (row, col) if row == TILE && col == 2 * TILE + 3 => 255,
-            (_, col) if col < TILE => 1,
-            _ => 0,
-        }).collect();
+        let codes: Vec<u8> = (0..cols * rows)
+            .map(|at| match (at / cols, at % cols) {
+                (row, col) if row >= 3 * TILE && col >= 5 * TILE => (row * 7 + col * 13) as u8,
+                (row, col) if row == TILE && col == 2 * TILE + 3 => 255,
+                (_, col) if col < TILE => 1,
+                _ => 0,
+            })
+            .collect();
         let grid = Grid::pack(cols, 0.01, &codes);
         assert_eq!(grid.index.iter().filter(|&&entry| entry >= IN_SHEET).count(), 2);
         assert_eq!(grid.rows, rows);

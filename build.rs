@@ -13,7 +13,8 @@ fn main() {
     if var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu") {
         return;
     }
-    let [major, minor, patch, version] = ["MAJOR", "MINOR", "PATCH", ""].map(|part| var(format!("CARGO_PKG_VERSION_{part}").trim_end_matches('_')).expect("Cargo sets it"));
+    let [major, minor, patch, version] =
+        ["MAJOR", "MINOR", "PATCH", ""].map(|part| var(format!("CARGO_PKG_VERSION_{part}").trim_end_matches('_')).expect("Cargo sets it"));
     let object = format!("{}/doppler-resources.o", var("OUT_DIR").expect("Cargo sets it"));
     let made = Command::new("x86_64-w64-mingw32-windres")
         .args(["--input", "assets/windows/doppler.rc", "--include-dir", "assets/windows", "--output-format", "coff", "--output", &object])
@@ -30,7 +31,8 @@ fn list_shaders() {
     let files = std::fs::read_dir(folder).expect("the shaders are there").flatten().map(|file| file.path());
     let mut files: Vec<_> = files.filter(|path| path.extension().is_some_and(|kind| kind == "dxbc")).collect();
     files.sort();
-    let lines: String = files.iter().map(|path| format!("    ({:?}, &Aligned(*include_bytes!({path:?})).0),\n", path.file_name().expect("it's a file"))).collect();
+    let lines: String =
+        files.iter().map(|path| format!("    ({:?}, &Aligned(*include_bytes!({path:?})).0),\n", path.file_name().expect("it's a file"))).collect();
     let list = format!("static COMPILED: &[(&str, &[u8])] = &[\n{lines}];\n");
     std::fs::write(format!("{}/shaders.rs", var("OUT_DIR").expect("Cargo sets it")), list).expect("Cargo's folder can be written to");
 }

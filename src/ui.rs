@@ -9,8 +9,8 @@ mod forecast;
 mod hurricanes;
 mod layers;
 mod menus;
-mod nearby;
 mod names;
+mod nearby;
 mod phone;
 mod picker;
 mod places;
@@ -30,16 +30,16 @@ pub mod week;
 mod widgets;
 
 pub use cells::cell_at;
-#[cfg(test)]
-pub use dock::beam_m;
-#[cfg(test)]
-pub use satellite::about as about_clouds;
 #[cfg(feature = "check")]
 pub use compare::maps as map_alone;
+#[cfg(test)]
+pub use dock::beam_m;
 pub use fires::{burned_at, fire_at};
 pub use hurricanes::{cone_at, hurricane_at};
 pub use phone::{go_back, is_on as on_a_phone, show_clear};
 pub use places::place_at;
+#[cfg(test)]
+pub use satellite::about as about_clouds;
 pub use scenes::SCENES;
 
 use std::ops::Range;
@@ -53,12 +53,12 @@ use crate::compare::Side;
 use crate::forecast::field::Field;
 use crate::geo::{self, PLACES, RANGE_M, Site};
 use crate::menus::Open;
+use crate::motion::Motion;
 use crate::palette::{Moment, Product};
 use crate::places::Place;
 use crate::rainfall::{Period, Source};
 use crate::rotation::{self, NEAREST_M, REACH_M, Reading};
 use crate::satellite::kind::Kind as Clouds;
-use crate::motion::Motion;
 use crate::theme::Theme;
 use crate::track::{self, arrival_text};
 use crate::units::{self, Distance, Height, Temperature, Units, Wind};
@@ -174,7 +174,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.theme;
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from System Settings, say.
-    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
+    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| {
+        if focused {
+            s.check_alerts()
+        }
+    });
     root = root.child(streets::credits(s)).child(layer_notes(s)).child(top_bar::view(s, cx)).child(dock::view(s));
     if let Some(header) = forecast::run_header(s) {
         root = root.child(header);
@@ -242,13 +246,26 @@ fn notes(s: &State) -> Vec<(El, f32)> {
     let line = |key: &'static str, (words, doubtful): (String, bool)| {
         let line = text(words).font(sized(SMALL)).color(if doubtful { t.amber() } else { t.soft() });
         let place = row().key(key).role("status").px(11.0).items_center();
-        let place = if phone::is_on() { place.min_h(NOTE_H - 6.0).py(4.0).max_w(phone::note_w()).child(line.shrink().min_w(0.0).wrap()) } else { place.h(NOTE_H - 6.0).child(line) };
+        let place = if phone::is_on() {
+            place.min_h(NOTE_H - 6.0).py(4.0).max_w(phone::note_w()).child(line.shrink().min_w(0.0).wrap())
+        } else {
+            place.h(NOTE_H - 6.0).child(line)
+        };
         (glass(t, place).radius(13.0).inert(), NOTE_H)
     };
     // By themselves the clouds have the bar for this.
     let clouds = (!s.is_satellite_view()).then_some(s);
     let key = clouds.and_then(satellite::key).map(|key| (key.inert(), satellite::KEY_H + 6.0));
-    let notes = [hurricanes::list(s), hurricanes::note(s).map(|n| line("hurricanes", n)), cells::note(s).map(|n| line("cells", n)), key, clouds.and_then(satellite::note).map(|n| line("satellite", n)), stations.map(|n| line("stations", n)), fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)), streets::note(s).map(|n| line("streets", n))];
+    let notes = [
+        hurricanes::list(s),
+        hurricanes::note(s).map(|n| line("hurricanes", n)),
+        cells::note(s).map(|n| line("cells", n)),
+        key,
+        clouds.and_then(satellite::note).map(|n| line("satellite", n)),
+        stations.map(|n| line("stations", n)),
+        fires::note(s, crate::recovery::now_ms()).map(|n| line("fires", n)),
+        streets::note(s).map(|n| line("streets", n)),
+    ];
     let ahead = forecast::map_notes(s).into_iter().zip(["forecast-warnings", "forecast-area"]).map(|(words, key)| line(key, (words, false)));
     ahead.chain(notes.into_iter().flatten()).collect()
 }
@@ -308,7 +325,8 @@ fn layer_notes(s: &State) -> El {
 }
 
 fn map(s: &State, side: Side) -> El {
-    let over_mark = s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some() || fire_at(s, at).is_some() || hurricane_at(s, at).is_some());
+    let over_mark =
+        s.pointer.is_some_and(|at| place_at(s, at).is_some() || cell_at(s, at).is_some() || fire_at(s, at).is_some() || hurricane_at(s, at).is_some());
     let cursor = match (s.measuring_cursor(), s.hovered_site) {
         _ if s.is_picking() || s.is_picking_week() || s.soundings.on.is_some() => Cursor::Crosshair,
         (Some(cursor), _) => cursor,
@@ -318,7 +336,15 @@ fn map(s: &State, side: Side) -> El {
     };
     let map = effect(side.pick(gpu::MAP, gpu::MAP_RIGHT))
         .key("map")
-        .label(if s.is_split() { compare::name(s, side) } else if s.forecast.on { "Forecast map".to_owned() } else if s.is_satellite_view() { "Satellite map".to_owned() } else { "Radar map".to_owned() })
+        .label(if s.is_split() {
+            compare::name(s, side)
+        } else if s.forecast.on {
+            "Forecast map".to_owned()
+        } else if s.is_satellite_view() {
+            "Satellite map".to_owned()
+        } else {
+            "Radar map".to_owned()
+        })
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -415,7 +441,11 @@ fn labels(s: &State, side: Side) -> El {
     let (plots, station_card) = stations::plots(s, &mut taken);
     layer = layer.child(plots);
     let detail = s.detailed_ground();
-    layer = if detail.streets_cover && s.camera.zoom >= streets::NUMBERS_FROM { layer.child(streets::numbers(s, &detail, &mut taken)) } else { layer.child(names::shields(s, &mut taken)) };
+    layer = if detail.streets_cover && s.camera.zoom >= streets::NUMBERS_FROM {
+        layer.child(streets::numbers(s, &detail, &mut taken))
+    } else {
+        layer.child(names::shields(s, &mut taken))
+    };
     // However many marks there are, towns get their share.
     let marks = pins..taken.len();
     let most = marks.end + MOST;
@@ -448,7 +478,8 @@ fn labels(s: &State, side: Side) -> El {
         }
     }
     let lines = storm_lines(s, &alerts);
-    layer = layer.child(streets::areas(s, &detail, &mut taken)).child(names::counties(s, &mut taken, &lines)).child(streets::names(s, &detail, &mut taken, &lines));
+    layer =
+        layer.child(streets::areas(s, &detail, &mut taken)).child(names::counties(s, &mut taken, &lines)).child(streets::names(s, &detail, &mut taken, &lines));
     // Last, so that no name gives way to a number.
     layer = layer.child(forecast::marks::lines(s, side, &mut taken)).child(forecast::marks::values(s, side, &mut taken));
     // Only by the pointer itself, not its mirror in the other half.
@@ -767,7 +798,11 @@ mod tests {
             let ([x, y, w, h], map) = (bounds(&found, "sheet-list"), rt.state.camera.center);
             let spots = [0.06, 0.2, 0.35, 0.5, 0.65, 0.8, 0.94].into_iter().flat_map(|down| [0.1, 0.5, 0.9].map(|across| [x + w * across, y + h * down]));
             // These two are read by sliding a finger over them, and have room beside them to scroll by.
-            let reads = |[x, y]: [f32; 2]| found.iter().any(|(key, [left, top, w, h])| ["scrubber", "sounding-diagram"].contains(&key.as_str()) && (*left..left + w).contains(&x) && (*top..top + h).contains(&y));
+            let reads = |[x, y]: [f32; 2]| {
+                found.iter().any(|(key, [left, top, w, h])| {
+                    ["scrubber", "sounding-diagram"].contains(&key.as_str()) && (*left..left + w).contains(&x) && (*top..top + h).contains(&y)
+                })
+            };
             for (i, [x, y]) in spots.filter(|spot| !reads(*spot)).enumerate() {
                 let now = 1.0 + i as f64;
                 rt.touch(1, Started, x, y, now);
@@ -938,7 +973,12 @@ mod tests {
                 let radar = found.iter().any(|(key, _)| key == "site").then(|| across("site"));
                 assert_eq!(radar.is_some(), view == 0 || view == 2, "{seen}: only these are of a radar");
                 let line: Vec<_> = views.into_iter().chain(radar).chain(menus).chain([across("warnings")]).collect();
-                assert!(line[0][0] >= leading && line.windows(2).all(|pair| pair[0][1] <= pair[1][0] + 0.5) && line.last().unwrap()[1] <= width - trailing - MARGIN + 0.5, "{seen}: {line:?}");
+                assert!(
+                    line[0][0] >= leading
+                        && line.windows(2).all(|pair| pair[0][1] <= pair[1][0] + 0.5)
+                        && line.last().unwrap()[1] <= width - trailing - MARGIN + 0.5,
+                    "{seen}: {line:?}"
+                );
                 assert!(views.iter().all(|[from, to]| to - from >= 50.0), "{seen}: {views:?}");
                 assert!(radar.is_none_or(|[from, to]| to - from >= 80.0), "{seen}: it can still be read, if not all of it. {radar:?}");
             }
@@ -1002,7 +1042,13 @@ mod tests {
     #[test]
     fn choosing_a_run_fits_in_any_window_and_leaves_the_warnings_in_sight() {
         type Scene = (&'static str, fn(&mut State));
-        let scenes: [Scene; 5] = [("list", forecast::scene_list), ("older", forecast::scene_older), ("playing", forecast::scene_playing), ("missing", forecast::scene_missing), ("total", forecast::scene_total)];
+        let scenes: [Scene; 5] = [
+            ("list", forecast::scene_list),
+            ("older", forecast::scene_older),
+            ("playing", forecast::scene_playing),
+            ("missing", forecast::scene_missing),
+            ("total", forecast::scene_total),
+        ];
         for size in [[920.0, 560.0], [1280.0, 820.0]] {
             for (what, scene) in scenes {
                 for warned in [false, true] {
@@ -1020,7 +1066,10 @@ mod tests {
                     let seen = format!("{what} at {size:?}, warned: {warned}");
                     if rt.state.is_open(Open::Models) {
                         let (card, part) = (edges("models-card"), edges("run"));
-                        assert!(card[1] >= TOP_H && !overlap(card, edges("dock-surface")) && part[3] <= card[3] && part[2] <= card[2], "{seen}: {part:?} in {card:?}");
+                        assert!(
+                            card[1] >= TOP_H && !overlap(card, edges("dock-surface")) && part[3] <= card[3] && part[2] <= card[2],
+                            "{seen}: {part:?} in {card:?}"
+                        );
                         assert!(!warned || !overlap(card, edges("warning-panel")) && edges("warning-panel")[3] - edges("warning-panel")[1] > 100.0, "{seen}");
                     }
                     if rt.state.forecast.chosen_run().is_some() {

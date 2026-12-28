@@ -53,7 +53,12 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
         let sides = [x + MARK, x - MARK - w].map(|left| [left, y - 8.0, left + w, y + 8.0]);
         let Some(place) = sides.into_iter().find(|side| !taken.iter().any(|t| overlap(*side, *t))) else { continue };
         taken.push(place);
-        let name = text(fire.name.clone()).label(format!("Wildfire {}", fire.name)).key(format!("fire-{}", fire.id)).font(NAMES).color(t.fire()).text_stroke(2.0, t.name_halo());
+        let name = text(fire.name.clone())
+            .label(format!("Wildfire {}", fire.name))
+            .key(format!("fire-{}", fire.id))
+            .font(NAMES)
+            .color(t.fire())
+            .text_stroke(2.0, t.name_halo());
         let name = name.absolute((place[0] + 2.0).round(), (y - 8.0).round());
         layer = layer.child(name.frame_motion(Anim::INSTANT).transition(Transition::none()));
     }

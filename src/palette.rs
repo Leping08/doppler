@@ -40,14 +40,8 @@ pub enum Product {
 }
 
 impl Product {
-    pub const ALL: [Product; 6] = [
-        Product::Reflectivity,
-        Product::Velocity,
-        Product::StormRelative,
-        Product::Correlation,
-        Product::SpectrumWidth,
-        Product::DifferentialReflectivity,
-    ];
+    pub const ALL: [Product; 6] =
+        [Product::Reflectivity, Product::Velocity, Product::StormRelative, Product::Correlation, Product::SpectrumWidth, Product::DifferentialReflectivity];
 
     pub fn moment(self) -> Moment {
         match self {

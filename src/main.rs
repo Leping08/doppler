@@ -30,9 +30,9 @@ mod layers;
 mod level3;
 mod limits;
 mod location;
+mod measuring;
 #[cfg(target_os = "macos")]
 mod memory;
-mod measuring;
 mod menu;
 mod menus;
 mod mosaic;
@@ -354,9 +354,19 @@ impl State {
             (_, None) => Some(ui::press("Click where the slice ends", "Tap where the slice ends")),
             _ => None,
         }));
-        let hint = hint.or(self.soundings.on.as_ref().filter(|on| on.at.is_none()).map(|_| ui::press("Click the map to see the air above that spot", "Tap the map to see the air above that spot")));
+        let hint = hint.or(self
+            .soundings
+            .on
+            .as_ref()
+            .filter(|on| on.at.is_none())
+            .map(|_| ui::press("Click the map to see the air above that spot", "Tap the map to see the air above that spot")));
         let undrawn = self.undrawn.then_some("The graphics card can\u{2019}t draw the map. Warnings and alerts still work");
-        self.notice.map(|n| n.0).or(undrawn).or(picking).or(hint).or(unset.then(|| ui::press("Click where inbound meets outbound to measure rotation", "Tap where inbound meets outbound to measure rotation")))
+        self.notice
+            .map(|n| n.0)
+            .or(undrawn)
+            .or(picking)
+            .or(hint)
+            .or(unset.then(|| ui::press("Click where inbound meets outbound to measure rotation", "Tap where inbound meets outbound to measure rotation")))
     }
 
     /// The feed behind what's on show.
@@ -572,10 +582,12 @@ impl State {
 
 fn start_feeds(app: AppHandle<State>) {
     let radar = app.clone();
-    let feed = feed::start(move |site, update| radar.update(move |s, _| {
-        s.hear_radar(site, update);
-        s.refresh_menu();
-    }));
+    let feed = feed::start(move |site, update| {
+        radar.update(move |s, _| {
+            s.hear_radar(site, update);
+            s.refresh_menu();
+        })
+    });
     let [storms_feed, others_feed] = [Source::Storms, Source::Others].map(|source| {
         let warnings = app.clone();
         alerts::start(source, move |asked_ms, list| {
@@ -587,10 +599,12 @@ fn start_feeds(app: AppHandle<State>) {
         })
     });
     let national = app.clone();
-    let national_feed = mosaic::start(move |update| national.update(move |s, _| {
-        s.hear_national(update);
-        s.refresh_menu();
-    }));
+    let national_feed = mosaic::start(move |update| {
+        national.update(move |s, _| {
+            s.hear_national(update);
+            s.refresh_menu();
+        })
+    });
     let zoned = app.clone();
     let zone_finder = zones::Finder::start(move |at, found, time_zone| {
         zoned.update(move |s, _| {

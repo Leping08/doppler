@@ -173,7 +173,10 @@ impl Forecast {
     pub fn newest_at(&self, at: i64) -> Option<Source> {
         let field = self.field();
         let is_live = self.older.chosen.is_none();
-        self.newest_runs().iter().filter_map(|listed| source_at(self.model, listed, field, at)).find(|from| !is_live || self.fault(&self.frame(self.model, *from)).is_none())
+        self.newest_runs()
+            .iter()
+            .filter_map(|listed| source_at(self.model, listed, field, at))
+            .find(|from| !is_live || self.fault(&self.frame(self.model, *from)).is_none())
     }
 
     // ---- one run
@@ -192,7 +195,8 @@ impl Forecast {
     /// Whether a run is meant to have a field at a moment.
     fn should_have(&self, ms: i64, field: Field, at: i64) -> bool {
         let (model, run) = (MODELS[self.model], Run::new(ms));
-        run.lead_to(at).is_some_and(|lead| model.leads(run).binary_search(&lead).is_ok() && (model.has(run, lead, field) || model.has(run.finer(), lead, field)))
+        run.lead_to(at)
+            .is_some_and(|lead| model.leads(run).binary_search(&lead).is_ok() && (model.has(run, lead, field) || model.has(run.finer(), lead, field)))
     }
 
     /// Where a run's total begins so that it's for the same hours as the newest run's. Other fields begin with the run, but an
@@ -244,7 +248,9 @@ impl Forecast {
         let (mut own, mut schedules): (BTreeMap<i64, Option<Source>>, Schedules) = Default::default();
         for listed in self.files(ms, now_ms).filter_map(|run| self.listed(run)) {
             for at in listed.leads.iter().map(|lead| listed.run.at(*lead)).filter(|at| *at > now_ms) {
-                let from = source_at(self.model, listed, field, at).filter(|_| !own.contains_key(&at)).and_then(|from| self.beside_newest(listed, from, field, &mut schedules).ok());
+                let from = source_at(self.model, listed, field, at)
+                    .filter(|_| !own.contains_key(&at))
+                    .and_then(|from| self.beside_newest(listed, from, field, &mut schedules).ok());
                 if let Some(from) = from.filter(|from| self.fault(&self.frame(self.model, *from)).is_none()) {
                     own.insert(at, Some(from));
                 }
@@ -291,7 +297,9 @@ impl Forecast {
         let is_known = |run: &Run| match self.runs[self.model].iter().any(|listed| listed.run == *run) {
             // The feed keeps up with these by itself.
             true => true,
-            false => self.older.heard.iter().any(|(id, listed, ms)| *id == self.model && listed.run == *run && (now_ms - ms < LOOK_AGAIN_MS || listed.leads.len() == model.leads(*run).len())),
+            false => self.older.heard.iter().any(|(id, listed, ms)| {
+                *id == self.model && listed.run == *run && (now_ms - ms < LOOK_AGAIN_MS || listed.leads.len() == model.leads(*run).len())
+            }),
         };
         let mut sought = Vec::new();
         for stand in self.sought(at, list_shows, now_ms) {
@@ -338,7 +346,9 @@ impl Forecast {
     /// The timeline to draw. While the runs play it's the newest's, so that only the map moves.
     pub fn timeline(&self, now_ms: i64) -> Vec<Step> {
         match &self.older.chosen {
-            Some(chosen) if self.plays_runs() => self.newest_of(self.model, &chosen.newest, now_ms).into_iter().map(|(ms, from)| Step { ms, from: [Some(from), None] }).collect(),
+            Some(chosen) if self.plays_runs() => {
+                self.newest_of(self.model, &chosen.newest, now_ms).into_iter().map(|(ms, from)| Step { ms, from: [Some(from), None] }).collect()
+            }
             _ => self.steps(now_ms),
         }
     }
@@ -358,7 +368,10 @@ impl Forecast {
             None => {
                 let field = self.field();
                 let is_fine = |run: Run, lead: Lead| self.fault(&Frame { model: self.model, field, run, lead, since: Lead::START }).is_none();
-                self.runs[self.model].iter().map(|listed| Listed { run: listed.run, leads: listed.leads.iter().copied().filter(|lead| is_fine(listed.run, *lead)).collect() }).collect()
+                self.runs[self.model]
+                    .iter()
+                    .map(|listed| Listed { run: listed.run, leads: listed.leads.iter().copied().filter(|lead| is_fine(listed.run, *lead)).collect() })
+                    .collect()
             }
         };
         self.older.chosen = Some(Chosen { ms, newest });
@@ -867,12 +880,14 @@ mod tests {
 
     /// How many hours before the newest the run on show is, over so many turns.
     fn turns(s: &mut State, count: usize) -> Vec<i64> {
-        (0..count).map(|_| {
-            s.now += 2.0;
-            s.play_on();
-            let step = s.forecast.step(now_ms()).unwrap();
-            (s.forecast.runs[0][0].run.ms - step.source(Side::Left).unwrap().run.ms) / HOUR_MS
-        }).collect()
+        (0..count)
+            .map(|_| {
+                s.now += 2.0;
+                s.play_on();
+                let step = s.forecast.step(now_ms()).unwrap();
+                (s.forecast.runs[0][0].run.ms - step.source(Side::Left).unwrap().run.ms) / HOUR_MS
+            })
+            .collect()
     }
 
     #[test]
@@ -975,7 +990,10 @@ mod tests {
         s.choose_run(newest - 3 * HOUR_MS);
         s.choose_field(Field::Precipitation);
         let step = s.forecast.step(now_ms()).unwrap();
-        assert_eq!((step.ms, step.source(Side::Left).unwrap()), (at, Source { run: Run::new(newest - 3 * HOUR_MS), lead: Lead::hours(10), since: Lead::hours(3) }));
+        assert_eq!(
+            (step.ms, step.source(Side::Left).unwrap()),
+            (at, Source { run: Run::new(newest - 3 * HOUR_MS), lead: Lead::hours(10), since: Lead::hours(3) })
+        );
     }
 
     #[test]

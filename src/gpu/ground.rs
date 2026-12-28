@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use rune_gpu::{
-    AddressMode, Color, CommandEncoder, FilterMode, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, Sampler, SamplerDescriptor,
-    StoreOp,
+    AddressMode, Color, CommandEncoder, FilterMode, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, Sampler, SamplerDescriptor, StoreOp,
 };
 
 use super::*;
@@ -255,7 +254,12 @@ impl Ground {
         };
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
             label: Some("roads"),
-            color_attachments: &[Some(RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store } })],
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations { load: LoadOp::Clear(Color::TRANSPARENT), store: StoreOp::Store },
+            })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
@@ -331,7 +335,12 @@ impl Ground {
             let part = [(x0 - whole[0]) / side, (y0 - whole[1]) / side, (x1 - whole[0]) / side, (y1 - whole[1]) / side];
             pass.set_bind_group(1, group, &[]);
             drew("photos");
-            let view = View { within: [x0, y0, x1, y1].map(|v| v as f32), part: part.map(|v| v as f32), tone: [PHOTOS.color, PHOTOS.light, piece.opacity, 0.0], ..place.view() };
+            let view = View {
+                within: [x0, y0, x1, y1].map(|v| v as f32),
+                part: part.map(|v| v as f32),
+                tone: [PHOTOS.color, PHOTOS.light, piece.opacity, 0.0],
+                ..place.view()
+            };
             self.views.tell(pass, &view);
             pass.draw(0..4, 0..1);
         }
@@ -342,7 +351,9 @@ impl Ground {
         pass.set_pipeline(&pipes.shape);
         let [r, g, b] = theme.streets().water;
         for piece in &self.shown.streets {
-            let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, .. }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else { continue };
+            let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, .. }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else {
+                continue;
+            };
             pass.set_scissor_rect(x, y, w, h);
             pass.set_vertex_buffer(0, points.slice(..));
             pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
@@ -356,7 +367,10 @@ impl Ground {
     }
 
     fn shapes_of(&self, pass: &mut RenderPass<'_>, pipes: &Pipes, place: &Place, piece: &Piece, paint: &Streets, land: [f32; 3]) {
-        let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, segments }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key)) else { return };
+        let (Some([x, y, w, h]), Some((_, Loaded::Streets { points, indices, segments }))) = (place.clip(piece.within), self.loaded.get(&piece.tile.key))
+        else {
+            return;
+        };
         let over = place.over(piece.tile.key.1);
         pass.set_scissor_rect(x, y, w, h);
         pass.set_pipeline(&pipes.flat);
@@ -485,7 +499,14 @@ mod tests {
 
     #[test]
     fn neighbouring_tiles_share_an_edge_exactly() {
-        let place = Place { camera: Camera { center: Point::from_lat_lon(27.95, -82.46), zoom: 23.37 }, slot: [0.0, 0.0, 2560.0, 1640.0], target_size: [2560.0, 1640.0], encoded: 1.0, density: 2.0, scissor: [0, 0, 2560, 1640] };
+        let place = Place {
+            camera: Camera { center: Point::from_lat_lon(27.95, -82.46), zoom: 23.37 },
+            slot: [0.0, 0.0, 2560.0, 1640.0],
+            target_size: [2560.0, 1640.0],
+            encoded: 1.0,
+            density: 2.0,
+            scissor: [0, 0, 2560, 1640],
+        };
         let id = TileId::over(place.camera.center, 16);
         let [a, b] = [id, TileId { x: id.x + 1, ..id }].map(|id| place.clip(id).unwrap());
         assert_eq!(a[0] + a[2], b[0]);

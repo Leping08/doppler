@@ -282,9 +282,15 @@ mod tests {
         let data = [0; 64];
         assert_eq!(unpack(&[], 0, 14, 32, 128, 3).unwrap(), [0; 3], "every number is the same");
         assert!(unpack(&data, 12, 14, 32, 128, 0).unwrap().is_empty());
-        for (bits, flags, block, interval, count) in
-            [(33, 14, 32, 128, 1), (12, 15, 32, 128, 1), (12, 14, 0, 128, 1), (12, 14, 33, 128, 1), (12, 14, 32, 0, 1), (12, 14, 32, 5000, 1), (8, 30, 32, 128, 1)]
-        {
+        for (bits, flags, block, interval, count) in [
+            (33, 14, 32, 128, 1),
+            (12, 15, 32, 128, 1),
+            (12, 14, 0, 128, 1),
+            (12, 14, 33, 128, 1),
+            (12, 14, 32, 0, 1),
+            (12, 14, 32, 5000, 1),
+            (8, 30, 32, 128, 1),
+        ] {
             assert!(unpack(&data, bits, flags, block, interval, count).is_err());
         }
         assert!(unpack(&data, 0, 14, 32, 128, usize::MAX).is_err());

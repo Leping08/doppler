@@ -78,7 +78,8 @@ pub fn panel(s: &State) -> El {
             if group.is_long() {
                 let event = group.event.to_owned();
                 let color = rgb(t.warning(group.warnings[0].kind));
-                list = list.child(fold(t, group.event, Some(color), panel::group_heading(group), open).on_press(move |s: &mut State| s.show_group(&event, !open)));
+                list =
+                    list.child(fold(t, group.event, Some(color), panel::group_heading(group), open).on_press(move |s: &mut State| s.show_group(&event, !open)));
             }
             for warning in group.warnings.iter().filter(|_| open) {
                 list = list.child(warning_row(s, warning, None, is_open(warning)));
@@ -148,7 +149,15 @@ fn warning_row(s: &State, w: &Warning, yours: Option<&panel::Yours>, open: bool)
         if !w.tags.is_empty() {
             let mut tags = row().pt(6.0).gap(5.0).flex_wrap();
             for tag in &w.tags {
-                tags = tags.child(text(tag.clone()).font(SMALL).color(if t == Theme::Light { t.ink() } else { color }).px(7.0).py(2.5).radius(6.0).fill(color.alpha(if t == Theme::Light { 0.24 } else { 0.13 })));
+                tags = tags.child(
+                    text(tag.clone())
+                        .font(SMALL)
+                        .color(if t == Theme::Light { t.ink() } else { color })
+                        .px(7.0)
+                        .py(2.5)
+                        .radius(6.0)
+                        .fill(color.alpha(if t == Theme::Light { 0.24 } else { 0.13 })),
+                );
             }
             body = body.child(tags);
         }
@@ -236,29 +245,111 @@ pub fn scene(s: &mut State) {
         alert("Tornado Watch", "KAKQ.TO.A.0740", "Henrico, VA; Hanover, VA", &["county/VAC087", "county/VAC085"], [0.0, 5.0]),
         alert("Evacuation Immediate", "", "Lancaster, PA", &["county/PAC071"], [0.0, 6.0]),
         boxed(alert("Snow Squall Warning", "KCTP.SQ.W.0001", "Centre, PA; Mifflin, PA", &[], [0.0, 0.6]), [-78.2, 40.6, -77.2, 41.0]),
-        boxed(alert("Special Marine Warning", "KLWX.MA.W.0001", "Chesapeake Bay from Sandy Point to North Beach MD", &["forecast/ANZ532"], [0.0, 1.0]), [-76.55, 38.7, -76.25, 39.0]),
+        boxed(
+            alert("Special Marine Warning", "KLWX.MA.W.0001", "Chesapeake Bay from Sandy Point to North Beach MD", &["forecast/ANZ532"], [0.0, 1.0]),
+            [-76.55, 38.7, -76.25, 39.0],
+        ),
         alert("Hurricane Warning", "KAKQ.HU.W.1014", "Accomack; Northampton", &["forecast/VAZ099", "forecast/VAZ100"], [0.0, 30.0]),
-        alert("Tropical Storm Warning", "KAKQ.TR.W.1014", "Gloucester; Middlesex; Mathews; Lancaster", &["forecast/VAZ084", "forecast/VAZ085", "forecast/VAZ086", "forecast/VAZ078"], [0.0, 30.0]),
-        alert("Blizzard Warning", "KLWX.BZ.W.0001", "Garrett; Allegany; Grant; Mineral; Pendleton", &["forecast/MDZ501", "forecast/MDZ502", "forecast/MDZ509", "forecast/MDZ510", "forecast/WVZ501", "forecast/WVZ502", "forecast/WVZ503", "forecast/WVZ504", "forecast/WVZ505", "forecast/WVZ506"], [0.0, 20.0]),
+        alert(
+            "Tropical Storm Warning",
+            "KAKQ.TR.W.1014",
+            "Gloucester; Middlesex; Mathews; Lancaster",
+            &["forecast/VAZ084", "forecast/VAZ085", "forecast/VAZ086", "forecast/VAZ078"],
+            [0.0, 30.0],
+        ),
+        alert(
+            "Blizzard Warning",
+            "KLWX.BZ.W.0001",
+            "Garrett; Allegany; Grant; Mineral; Pendleton",
+            &[
+                "forecast/MDZ501",
+                "forecast/MDZ502",
+                "forecast/MDZ509",
+                "forecast/MDZ510",
+                "forecast/WVZ501",
+                "forecast/WVZ502",
+                "forecast/WVZ503",
+                "forecast/WVZ504",
+                "forecast/WVZ505",
+                "forecast/WVZ506",
+            ],
+            [0.0, 20.0],
+        ),
         alert("Winter Storm Warning", "KLWX.WS.W.0004", "Augusta; Rockingham; Page", &["forecast/VAZ025", "forecast/VAZ026", "forecast/VAZ029"], [5.0, 20.0]),
-        alert("Winter Storm Warning", "KLWX.WS.W.0004", "Northern Virginia Blue Ridge; Central Virginia Blue Ridge", &["forecast/VAZ507", "forecast/VAZ508"], [5.0, 23.0]),
-        alert("Ice Storm Warning", "KLWX.IS.W.0001", "Nelson; Albemarle; Greene; Madison", &["forecast/VAZ036", "forecast/VAZ037", "forecast/VAZ038", "forecast/VAZ039"], [0.0, 14.0]),
-        alert("High Wind Warning", "KPHI.HW.W.0009", "New Castle; Kent; Inland Sussex; Caroline", &["forecast/DEZ001", "forecast/DEZ002", "forecast/DEZ003", "forecast/MDZ020"], [0.0, 9.0]),
-        alert("Extreme Cold Warning", "KCTP.EC.W.0002", "Cambria; Blair; Huntingdon; Bedford", &["forecast/PAZ024", "forecast/PAZ025", "forecast/PAZ026", "forecast/PAZ034"], [9.0, 26.0]),
+        alert(
+            "Winter Storm Warning",
+            "KLWX.WS.W.0004",
+            "Northern Virginia Blue Ridge; Central Virginia Blue Ridge",
+            &["forecast/VAZ507", "forecast/VAZ508"],
+            [5.0, 23.0],
+        ),
+        alert(
+            "Ice Storm Warning",
+            "KLWX.IS.W.0001",
+            "Nelson; Albemarle; Greene; Madison",
+            &["forecast/VAZ036", "forecast/VAZ037", "forecast/VAZ038", "forecast/VAZ039"],
+            [0.0, 14.0],
+        ),
+        alert(
+            "High Wind Warning",
+            "KPHI.HW.W.0009",
+            "New Castle; Kent; Inland Sussex; Caroline",
+            &["forecast/DEZ001", "forecast/DEZ002", "forecast/DEZ003", "forecast/MDZ020"],
+            [0.0, 9.0],
+        ),
+        alert(
+            "Extreme Cold Warning",
+            "KCTP.EC.W.0002",
+            "Cambria; Blair; Huntingdon; Bedford",
+            &["forecast/PAZ024", "forecast/PAZ025", "forecast/PAZ026", "forecast/PAZ034"],
+            [9.0, 26.0],
+        ),
         alert("Red Flag Warning", "KPHI.FW.W.0003", "Burlington; Ocean", &["fire/NJZ019", "fire/NJZ020", "fire/NJZ027"], [0.0, 7.0]),
-        alert("Coastal Flood Warning", "KPHI.CF.W.0003", "Coastal Atlantic; Coastal Ocean; Atlantic Coastal Cape May", &["forecast/NJZ024", "forecast/NJZ025", "forecast/NJZ026"], [0.0, 11.0]),
+        alert(
+            "Coastal Flood Warning",
+            "KPHI.CF.W.0003",
+            "Coastal Atlantic; Coastal Ocean; Atlantic Coastal Cape May",
+            &["forecast/NJZ024", "forecast/NJZ025", "forecast/NJZ026"],
+            [0.0, 11.0],
+        ),
         boxed(alert("Flood Warning", "KCTP.FL.W.0023", "Dauphin, PA; Perry, PA", &["county/PAC043"], [0.0, 60.0]), [-77.1, 40.3, -76.8, 40.6]),
         alert("Freeze Warning", "KRNK.FZ.W.0002", "Charlotte; Campbell; Appomattox", &["forecast/VAZ059", "forecast/VAZ045", "forecast/VAZ046"], [8.0, 17.0]),
-        alert("Storm Warning", "KAKQ.SR.W.0001", "Waters from Fenwick Island DE to Cape Charles Light VA", &["forecast/ANZ680", "forecast/ANZ682", "forecast/ANZ684"], [3.0, 22.0]),
-        alert("Hazardous Seas Warning", "KPHI.SE.W.0001", "Waters from Little Egg Inlet NJ to Fenwick Island DE", &["forecast/ANZ482", "forecast/ANZ483", "forecast/ANZ485"], [0.0, 22.0]),
+        alert(
+            "Storm Warning",
+            "KAKQ.SR.W.0001",
+            "Waters from Fenwick Island DE to Cape Charles Light VA",
+            &["forecast/ANZ680", "forecast/ANZ682", "forecast/ANZ684"],
+            [3.0, 22.0],
+        ),
+        alert(
+            "Hazardous Seas Warning",
+            "KPHI.SE.W.0001",
+            "Waters from Little Egg Inlet NJ to Fenwick Island DE",
+            &["forecast/ANZ482", "forecast/ANZ483", "forecast/ANZ485"],
+            [0.0, 22.0],
+        ),
         // One added since this was written, for a zone drawn since.
         alert("Meteotsunami Warning", "", "Somewhere new", &["forecast/ANZ999"], [0.0, 2.0]),
     ];
-    let gales = [("ANZ630", "Smith Point to Windmill Point"), ("ANZ631", "Windmill Point to New Point Comfort"), ("ANZ632", "New Point Comfort to Little Creek"), ("ANZ650", "Fenwick Island to Chincoteague"), ("ANZ652", "Chincoteague to Parramore Island"), ("ANZ654", "Parramore Island to Cape Charles Light"), ("ANZ656", "Cape Charles Light to North Carolina")];
-    alerts.extend(gales.iter().enumerate().map(|(i, (zone, name))| alert("Gale Warning", &format!("KAKQ.GL.W.{:04}", i + 1), name, &[&format!("forecast/{zone}")], [0.0, 15.0])));
+    let gales = [
+        ("ANZ630", "Smith Point to Windmill Point"),
+        ("ANZ631", "Windmill Point to New Point Comfort"),
+        ("ANZ632", "New Point Comfort to Little Creek"),
+        ("ANZ650", "Fenwick Island to Chincoteague"),
+        ("ANZ652", "Chincoteague to Parramore Island"),
+        ("ANZ654", "Parramore Island to Cape Charles Light"),
+        ("ANZ656", "Cape Charles Light to North Carolina"),
+    ];
+    alerts.extend(
+        gales
+            .iter()
+            .enumerate()
+            .map(|(i, (zone, name))| alert("Gale Warning", &format!("KAKQ.GL.W.{:04}", i + 1), name, &[&format!("forecast/{zone}")], [0.0, 15.0])),
+    );
     s.warnings.stage(crate::alerts::parse(&json!({ "features": alerts }).to_string()).expect("made-up warnings are well formed"));
     s.staged = true;
-    let place = |name: &str, lat, lon, zones: [&str; 3]| Place { zones: zones.map(str::to_owned).to_vec(), ..Place::new(name, geo::Point::from_lat_lon(lat, lon)) };
+    let place =
+        |name: &str, lat, lon, zones: [&str; 3]| Place { zones: zones.map(str::to_owned).to_vec(), ..Place::new(name, geo::Point::from_lat_lon(lat, lon)) };
     s.places = vec![
         place("Home", 38.03, -78.48, ["VAC540", "VAZ037", "fire/VAZ037"]),
         place("Cabin", 38.45, -78.87, ["VAC165", "VAZ026", "fire/VAZ026"]),

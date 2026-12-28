@@ -23,7 +23,11 @@ pub fn of(grid: &Grid, east: &[f32], north: &[f32]) -> Vec<f32> {
             return at_pole(grid, east, row);
         }
         // At the grid's edge there's a cell on one side only.
-        let (left, right, columns) = if wraps { ((col + cols - 1) % cols, (col + 1) % cols, 2) } else { (col.saturating_sub(1), (col + 1).min(cols - 1), (col + 1).min(cols - 1) - col.saturating_sub(1)) };
+        let (left, right, columns) = if wraps {
+            ((col + cols - 1) % cols, (col + 1) % cols, 2)
+        } else {
+            (col.saturating_sub(1), (col + 1).min(cols - 1), (col + 1).min(cols - 1) - col.saturating_sub(1))
+        };
         let (before, after) = (row.saturating_sub(1), (row + 1).min(rows - 1));
         let turning = (up(right, row) - up(left, row)) / columns as f64 - (along(col, after) - along(col, before)) / (after - before) as f64;
         turning / (cells[i][0] as f64 * cells[i][1] as f64) * PER_SECOND
@@ -165,7 +169,9 @@ mod tests {
         values[100 * 1799 + 100] = f32::NAN;
         let smooth = averaged(&grid, values.clone());
         // One cell in nine by nine.
-        assert!((smooth[500 * 1799 + 900] - 3.0).abs() < 1e-3 && (smooth[504 * 1799 + 896] - 3.0).abs() < 1e-3 && (smooth[505 * 1799 + 900] - 2.0).abs() < 1e-3);
+        assert!(
+            (smooth[500 * 1799 + 900] - 3.0).abs() < 1e-3 && (smooth[504 * 1799 + 896] - 3.0).abs() < 1e-3 && (smooth[505 * 1799 + 900] - 2.0).abs() < 1e-3
+        );
         assert!((smooth[0] - 2.0).abs() < 1e-5 && smooth[100 * 1799 + 100].is_nan() && (smooth[100 * 1799 + 101] - 2.0).abs() < 1e-5);
         let coarse = world();
         let values: Vec<f32> = (0..coarse.len()).map(|i| i as f32).collect();

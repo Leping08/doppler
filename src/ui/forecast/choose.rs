@@ -164,7 +164,8 @@ pub fn pick(s: &State, i: usize, model: &'static dyn Model, label: String, close
     let t = s.theme;
     let (on, can) = (i == s.forecast.model, s.forecast.can_choose(i));
     let across = s.forecast.is_split() && i == s.forecast.model_in(s.forecast.focus().across());
-    let help = if can { about_model(model) } else { format!("{} has nothing in common with {}", model.name(), model_in(s, s.forecast.focus().across()).name()) };
+    let help =
+        if can { about_model(model) } else { format!("{} has nothing in common with {}", model.name(), model_in(s, s.forecast.focus().across()).name()) };
     let cell = col()
         .key(model.id())
         .role("radio")

@@ -118,7 +118,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = s.theme;
     let mut root = el().w_full().h_full().fill(t.water()).on_layout(State::on_resize).child(compare::maps(s));
     // Coming back from the phone's Settings, say.
-    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| if focused { s.check_alerts() });
+    root = root.on_window_focus(|s: &mut State, focused, _: &mut Tx| {
+        if focused {
+            s.check_alerts()
+        }
+    });
     // The first frame comes before the screen's size is known, so there's nowhere to put anything yet.
     if s.window[0] == 0.0 {
         return root;

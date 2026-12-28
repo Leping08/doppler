@@ -71,15 +71,8 @@ fn timeline(s: &State) -> El {
     let folds = s.can(Command::Dealias) && Side::BOTH.iter().any(|&side| s.product_in(side).moment() == Moment::Velocity);
     let extras = [(folds, UNFOLD_W), (!s.national, TILT_W)].into_iter().filter(|e| e.0).map(|e| e.1 + GAP).sum::<f32>();
     let track = DOCK_W - 2.0 * DOCK_PAD - playing::W - time_w - 2.0 * GAP - extras;
-    let mut bar = row()
-        .key("timeline")
-        .w_full()
-        .h(28.0)
-        .gap(GAP)
-        .items_center()
-        .child(playing::buttons(s))
-        .child(scrubber(s, track))
-        .child(shown_time(s).w(time_w));
+    let mut bar =
+        row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(scrubber(s, track)).child(shown_time(s).w(time_w));
     if folds {
         bar = bar.child(switch(t, "unfold", "Dealias", "Correct velocities past the radar's limit", s.unfold, |s| s.unfold = !s.unfold).w(UNFOLD_W));
     }
@@ -221,7 +214,13 @@ fn products(s: &State) -> El {
                 .hover(t.tint(if on || !measured { 0.0 } else { 0.04 }))
                 .focusable(true)
                 .on_press(move |s: &mut State| s.choose(product))
-                .child(text(product.short_name()).font(CONTROL).color(if on { t.ink() } else if measured { t.soft() } else { t.soft().alpha(0.35) })),
+                .child(text(product.short_name()).font(CONTROL).color(if on {
+                    t.ink()
+                } else if measured {
+                    t.soft()
+                } else {
+                    t.soft().alpha(0.35)
+                })),
         );
     }
     group
@@ -240,14 +239,8 @@ pub fn legend(s: &State, product: Product, value: Option<f32>) -> El {
     }
     let mut scale = el().key("legend").inert().w(LEGEND_W).h(34.0).child(bar);
     for (at, tick) in product.ticks(s.units) {
-        scale = scale.child(
-            row()
-                .key(format!("tick-{tick}"))
-                .absolute(place(at) - 15.0, 20.0)
-                .w(30.0)
-                .justify_center()
-                .child(text(tick).font(TICK).color(t.soft())),
-        );
+        scale = scale
+            .child(row().key(format!("tick-{tick}")).absolute(place(at) - 15.0, 20.0).w(30.0).justify_center().child(text(tick).font(TICK).color(t.soft())));
     }
     if let Some(value) = value {
         let marker = el().w(3.0).h(16.0).radius(1.5).fill(t.ink()).outline(1.5, 0.0, t.surface());

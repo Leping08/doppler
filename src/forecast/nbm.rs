@@ -178,7 +178,8 @@ mod tests {
         assert_eq!((hours.len(), hours[0], hours[43]), (44, 6, 264));
         for hour in &hours {
             let from = hour - 6;
-            let list = format!("1:0:d=2026122612:APCP:surface:{}-{hour} hour acc fcst:\n2:9:d=2026122612:APCP:surface:{from}-{hour} hour acc fcst:\n", hour - 1);
+            let list =
+                format!("1:0:d=2026122612:APCP:surface:{}-{hour} hour acc fcst:\n2:9:d=2026122612:APCP:surface:{from}-{hour} hour acc fcst:\n", hour - 1);
             let found = Nbm.find(&list, RUN, Lead::hours(*hour), Field::Precipitation).unwrap_or_else(|e| panic!("{hour}: {e}"));
             assert_eq!((found.pieces[0].from, found.earlier), (9, (from > 0).then_some(Earlier::Rest(Lead::hours(from)))));
             assert!(from == 0 || hours.contains(&from), "{hour} goes back through {from}");

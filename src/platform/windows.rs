@@ -142,7 +142,12 @@ fn tray(app: AppHandle<State>) -> Result<Tray, TrayError> {
     for size in [20, 24, 32, 48] {
         icon = icon.with_representation(TrayIcon::from_png_resized(ICON, size)?);
     }
-    let menu = vec![TrayItem::action("open", "Open Doppler"), TrayItem::action("log", "Show the log file"), TrayItem::Separator, TrayItem::action("quit", "Quit Doppler")];
+    let menu = vec![
+        TrayItem::action("open", "Open Doppler"),
+        TrayItem::action("log", "Show the log file"),
+        TrayItem::Separator,
+        TrayItem::action("quit", "Quit Doppler"),
+    ];
     let tray = Tray::new(TraySpec::new(ID, "Doppler", icon).tooltip("Doppler").menu(menu), move |event| match event {
         TrayEvent::Activate { .. } => app.open(),
         TrayEvent::Menu(id) => match id.as_str() {
@@ -270,7 +275,9 @@ fn find() -> Result<Point, &'static str> {
         return Err(DENIED);
     }
     let (at_most_old, patience) = (Duration::from_secs(600), Duration::from_secs(20));
-    let found = Geolocator::new().and_then(|geolocator| geolocator.GetGeopositionAsyncWithAgeAndTimeout(at_most_old.into(), patience.into())?.join()).map_err(denied)?;
+    let found = Geolocator::new()
+        .and_then(|geolocator| geolocator.GetGeopositionAsyncWithAgeAndTimeout(at_most_old.into(), patience.into())?.join())
+        .map_err(denied)?;
     let coordinate = found.Coordinate().map_err(denied)?;
     // Without Wi-Fi it goes by the internet address, which can be a city or two away, and that's no place to watch for warnings.
     const NEAR_ENOUGH_M: f64 = 10_000.0;

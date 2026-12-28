@@ -1,8 +1,8 @@
 //! The map's shaders, and what each of their pipelines is given. `tools/shaders` reads this as well, to translate them for Windows.
 
 use rune_gpu::{
-    BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, Device, SamplerBindingType, ShaderModule, ShaderModuleDescriptor, ShaderSource, ShaderStages,
-    TextureSampleType, TextureViewDimension,
+    BindGroupLayoutEntry, BindingType, BufferBindingType, BufferSize, Device, SamplerBindingType, ShaderModule, ShaderModuleDescriptor, ShaderSource,
+    ShaderStages, TextureSampleType, TextureViewDimension,
 };
 
 pub struct Shader {
@@ -28,12 +28,8 @@ pub static GROUND: Shader = Shader {
     pipelines: &[("shape", 1), ("line", 1), ("flat", 1), ("photo", 2), ("roads", 2)],
 };
 /// The clouds between two pictures are given both, and how they moved.
-pub static CLOUDS: Shader = Shader {
-    name: "clouds",
-    source: include_str!("clouds.wgsl"),
-    groups: &[VIEW, SHEETS, SHEETS, MOVEMENT],
-    pipelines: &[("clouds", 2), ("between", 4)],
-};
+pub static CLOUDS: Shader =
+    Shader { name: "clouds", source: include_str!("clouds.wgsl"), groups: &[VIEW, SHEETS, SHEETS, MOVEMENT], pipelines: &[("clouds", 2), ("between", 4)] };
 pub static FORECAST: Shader = Shader { name: "forecast", source: include_str!("forecast.wgsl"), groups: &[VIEW, CELLS], pipelines: &[("forecast", 2)] };
 
 /// The most a drawing is told, in bytes.
@@ -49,7 +45,8 @@ pub const VIEW: &[BindGroupLayoutEntry] = &[BindGroupLayoutEntry {
 /// Bins, their colours, and their folds or a grid's index.
 const RADAR: &[BindGroupLayoutEntry] = &[texture(0, TextureSampleType::Uint), texture(1, EXACT), texture(2, TextureSampleType::Sint)];
 /// A photo, or the picture of roads.
-const PICTURE: &[BindGroupLayoutEntry] = &[texture(0, TextureSampleType::Float { filterable: true }), entry(1, BindingType::Sampler(SamplerBindingType::Filtering))];
+const PICTURE: &[BindGroupLayoutEntry] =
+    &[texture(0, TextureSampleType::Float { filterable: true }), entry(1, BindingType::Sampler(SamplerBindingType::Filtering))];
 /// Three sheets from each of two satellites, their colours, and where they lie.
 const SHEETS: &[BindGroupLayoutEntry] = &[
     texture(0, TextureSampleType::Uint),

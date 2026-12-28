@@ -133,7 +133,10 @@ pub fn notes(s: &State) -> Vec<(&'static str, Color)> {
     let t = s.theme;
     let mut notes = Vec::new();
     if s.places_unreadable {
-        notes.push(("Your saved places couldn\u{2019}t be read, so none are being watched. Adding one starts a new list and keeps the old file beside it.", t.amber()));
+        notes.push((
+            "Your saved places couldn\u{2019}t be read, so none are being watched. Adding one starts a new list and keeps the old file beside it.",
+            t.amber(),
+        ));
     } else if s.places.is_empty() {
         notes.push(("Save a place, such as home or a school, to be told when a warning covers it.", t.soft()));
     }
@@ -263,7 +266,10 @@ fn alert_note(s: &State) -> El {
             note = note.child(row().child(action(t, "fix-alerts", name, move |s| s.fix_alerts(remedy))));
         }
     }
-    let needs = format!("Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. {}", platform::TO_HEAR);
+    let needs = format!(
+        "Alerts cover every warning, and tornado and severe thunderstorm watches. Other watches and advisories aren\u{2019}t included. {}",
+        platform::TO_HEAR
+    );
     note.child(text(needs).font(SMALL).color(t.soft()).wrap().w_full())
 }
 
@@ -290,7 +296,12 @@ pub fn scene(s: &mut State) {
         parts: Vec::new(),
     };
     let places = [("Home", 48_000.0, 275.0), ("Lake house", 120_000.0, 140.0), ("Grandma and Grandpa\u{2019}s house", 95_000.0, 35.0)];
-    s.places = places.map(|(name, metres, bearing)| Place { zones: ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned).to_vec(), ..Place::new(name, at(metres, bearing)) }).to_vec();
+    s.places = places
+        .map(|(name, metres, bearing)| Place {
+            zones: ["OKC109", "OKZ025", "fire/OKZ025"].map(str::to_owned).to_vec(),
+            ..Place::new(name, at(metres, bearing))
+        })
+        .to_vec();
     s.location.at = Some(at(60_000.0, 200.0));
     s.warnings.stage(vec![warning]);
     s.staged = true;

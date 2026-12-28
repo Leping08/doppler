@@ -17,7 +17,7 @@ use crate::menus::Open;
 use crate::places::Place;
 use crate::units::Temperature;
 use crate::{State, zones};
-use feed::{Want, Ask, Update};
+use feed::{Ask, Update, Want};
 use read::{Day, Forecast, Nowhere, Period};
 
 /// The service makes a new one several times a day, so one from longer ago than this is old, whatever became of the next.

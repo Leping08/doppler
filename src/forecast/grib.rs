@@ -333,9 +333,8 @@ fn grid(section: Section<'_>) -> Result<(Grid, bool, bool)> {
 fn earth_m(section: Section<'_>) -> Result<f64> {
     match section.u8(14)? {
         0 => Ok(6_367_470.0),
-        1 => Ok(section.u32(16)? as f64 / 10f64.powi(section.u8(15)? as i32)).and_then(|radius: f64| {
-            if (6.3e6..6.5e6).contains(&radius) { Ok(radius) } else { Err("a GRIB2 grid on another planet".into()) }
-        }),
+        1 => Ok(section.u32(16)? as f64 / 10f64.powi(section.u8(15)? as i32))
+            .and_then(|radius: f64| if (6.3e6..6.5e6).contains(&radius) { Ok(radius) } else { Err("a GRIB2 grid on another planet".into()) }),
         6 => Ok(6_371_229.0),
         8 => Ok(6_371_200.0),
         other => Err(format!("can't read GRIB2 earth shape {other}").into()),
@@ -369,11 +368,8 @@ fn values(packing: Section<'_>, present: Option<&[u8]>, data: Section<'_>, cells
     if !fits || count > cells {
         return Err(format!("{count} GRIB2 values for {cells} cells").into());
     }
-    let scaling = Scaling {
-        reference: f32::from_be_bytes(packing.bytes(11)?) as f64,
-        step: 2f64.powi(packing.i16(15)?),
-        decimal: 10f64.powi(-packing.i16(17)?),
-    };
+    let scaling =
+        Scaling { reference: f32::from_be_bytes(packing.bytes(11)?) as f64, step: 2f64.powi(packing.i16(15)?), decimal: 10f64.powi(-packing.i16(17)?) };
     let (bits, data) = (packing.u8(19)? as u32, data.after(5)?);
     if bits > 32 {
         return Err(format!("GRIB2 values of {bits} bits").into());
@@ -453,7 +449,8 @@ fn complex(packing: Section<'_>, data: &[u8], count: usize, scaling: &Scaling, d
     }
     let groups = packing.u32(31)? as usize;
     let (least_width, width_bits) = (packing.u8(35)? as u32, packing.u8(36)? as u32);
-    let (least_length, length_step, last_length, length_bits) = (packing.u32(37)? as u64, packing.u8(41)? as u64, packing.u32(42)? as u64, packing.u8(46)? as u32);
+    let (least_length, length_step, last_length, length_bits) =
+        (packing.u32(37)? as u64, packing.u8(41)? as u64, packing.u32(42)? as u64, packing.u8(46)? as u32);
     if groups > count || width_bits > 32 || length_bits > 32 {
         return Err(format!("{groups} GRIB2 groups for {count} values").into());
     }
@@ -584,7 +581,9 @@ mod tests {
     fn small_grid() -> Vec<u8> {
         let mut body = vec![0; 67];
         let mut put = |octet: usize, value: u32| body[octet - 6..octet - 2].copy_from_slice(&value.to_be_bytes());
-        for (octet, value) in [(7, 12), (31, 4), (35, 3), (47, 40_000_000), (51, 260_000_000), (56, 38_000_000), (60, 263_000_000), (64, 1_000_000), (68, 1_000_000)] {
+        for (octet, value) in
+            [(7, 12), (31, 4), (35, 3), (47, 40_000_000), (51, 260_000_000), (56, 38_000_000), (60, 263_000_000), (64, 1_000_000), (68, 1_000_000)]
+        {
             put(octet, value);
         }
         section(3, &body)
@@ -707,7 +706,18 @@ mod tests {
     #[test]
     fn two_fields_may_share_a_message_and_a_bitmap() {
         let [five, seven] = plain(3);
-        let both = [start(), small_grid(), six_hours_on(), five.clone(), section(6, &[0, 0b0100_0001, 0b1000_0000]), seven.clone(), six_hours_on(), five, section(6, &[254]), seven];
+        let both = [
+            start(),
+            small_grid(),
+            six_hours_on(),
+            five.clone(),
+            section(6, &[0, 0b0100_0001, 0b1000_0000]),
+            seven.clone(),
+            six_hours_on(),
+            five,
+            section(6, &[254]),
+            seven,
+        ];
         let fields = read(&message(&both)).unwrap();
         assert_eq!((fields.len(), fields[0].values.len()), (2, 12));
         assert!(fields[0].values.iter().zip(&fields[1].values).all(|(a, b)| a.to_bits() == b.to_bits()));
@@ -779,8 +789,10 @@ mod tests {
     }
 
     /// The section that says what a message is, from files of NOAA's and ECMWF's of 26 and 27 December 2026.
-    const EAS_RAIN: &str = "0000004704000000090108c500880000000100000024010000000000ff00000000000006010000000000030000319c07ea0c1d0c00000100000000010201000000180100000000";
-    const EURO_GUSTS: &str = "000000470400000009021605ffa1000000010000000067000000000affffffffffff000003000000000fffffffffff07ea0c1b0c00000100000000020201000000180d000001c2";
+    const EAS_RAIN: &str =
+        "0000004704000000090108c500880000000100000024010000000000ff00000000000006010000000000030000319c07ea0c1d0c00000100000000010201000000180100000000";
+    const EURO_GUSTS: &str =
+        "000000470400000009021605ffa1000000010000000067000000000affffffffffff000003000000000fffffffffff07ea0c1b0c00000100000000020201000000180d000001c2";
     const EURO_SPREAD: &str = "000000240400000002030004ffa1000000010000001865ffffffffffffffffffffff0233";
     const REFS_SPREAD: &str = "0000002404000000020201040088000000010000003c67000000000aff00000000000406";
     const REFS_AVERAGE: &str = "0000002404000000020000040088000000010000003c670000000002ff00000000000106";

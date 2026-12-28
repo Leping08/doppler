@@ -109,12 +109,22 @@ pub fn card(s: &State) -> Option<El> {
         .child(spacer())
         .child(text(light(told.look.height)).font(sized(SMALL)).color(t.soft()));
     let line = |r: &Row| {
-        let name = row().w(68.0 * grown()).gap(6.0).items_center().child(text(r.name).font(sized(SMALL)).color(t.soft())).children(r.color.map(|c| dot(6.0, c)));
+        let name =
+            row().w(68.0 * grown()).gap(6.0).items_center().child(text(r.name).font(sized(SMALL)).color(t.soft())).children(r.color.map(|c| dot(6.0, c)));
         let bearing = r.bearing.map(|b| text(format!("{} {:.0}\u{b0}", geo::compass(b), b.round() % 360.0)).font(sized(SMALL)).color(t.soft()));
-        row().key(r.name).w_full().h(ROW_H * grown()).items_center().child(name).child(text(r.value.clone()).font(sized(SMALL)).color(t.ink())).child(spacer()).children(bearing)
+        row()
+            .key(r.name)
+            .w_full()
+            .h(ROW_H * grown())
+            .items_center()
+            .child(name)
+            .child(text(r.value.clone()).font(sized(SMALL)).color(t.ink()))
+            .child(spacer())
+            .children(bearing)
     };
     let label = format!("The sun at {}", if told.spot.middle { "the middle of the view" } else { &told.spot.name });
-    let words = col().role("group").label(label).w(W).h(card_h(&told)).px(PAD).pt(PAD - 3.0).child(head).children(told.rows.iter().map(line).collect::<Vec<_>>());
+    let words =
+        col().role("group").label(label).w(W).h(card_h(&told)).px(PAD).pt(PAD - 3.0).child(head).children(told.rows.iter().map(line).collect::<Vec<_>>());
     let card = solid(glass(t, words)).key("sun-card").on_wheel(|_: &mut State, _, _| true);
     Some(el().key("sun-place").absolute(left, top).frame_motion(Anim::INSTANT).child(card))
 }
@@ -131,7 +141,8 @@ pub fn marks(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
     let seen = (0.0..s.size[0]).contains(&x) && (0.0..s.size[1]).contains(&y);
     layer.children(seen.then(|| {
         taken.push([x - 14.0, y - 14.0, x + 14.0, y + 32.0]);
-        let mark = canvas(Shape::new().stroke_svg(SUN, 3.2, LineCap::Round, s.theme.surface()).stroke_svg(SUN, 1.4, LineCap::Round, s.theme.sunrise())).size(14.0, 14.0);
+        let mark = canvas(Shape::new().stroke_svg(SUN, 3.2, LineCap::Round, s.theme.surface()).stroke_svg(SUN, 1.4, LineCap::Round, s.theme.sunrise()))
+            .size(14.0, 14.0);
         let name = text("Sun overhead").font(NAMES).color(s.theme.ink()).text_stroke(1.6, s.theme.name_halo());
         col().key("overhead").absolute(x - 60.0, y - 7.0).w(120.0).gap(3.0).items_center().frame_motion(Anim::INSTANT).child(mark).child(name)
     }))
@@ -206,7 +217,8 @@ fn names(s: &State, sun: Sun, card: Option<[f32; 4]>, taken: &mut Vec<[f32; 4]>)
         let words = text(name).font(NAMES).color(t.ink());
         let pill = row().h(NAME_H).px(7.0).gap(5.0).items_center().radius(NAME_H / 2.0).fill(t.surface().alpha(0.82)).border(1.0, color.alpha(0.55));
         let pill = pill.child(west).child(words).child(east);
-        let place = row().key(name).absolute(room[0].round(), room[1].round()).w(NAME_W).justify_center().frame_motion(Anim::INSTANT).transition(Transition::none());
+        let place =
+            row().key(name).absolute(room[0].round(), room[1].round()).w(NAME_W).justify_center().frame_motion(Anim::INSTANT).transition(Transition::none());
         out.push(place.child(pill));
     }
     out

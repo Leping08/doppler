@@ -43,7 +43,12 @@ impl State {
             let winds = self.radar.scans.iter().filter_map(|s| s.sweeps[Moment::Velocity as usize].as_ref()?.wind);
             winds.max_by(|a, b| a.gates.total_cmp(&b.gates)).map(|w| Motion::Wind([w.east, w.north]))
         };
-        self.selected_warning().filter(|w| away(w).is_some_and(|m| m < NEAR_M)).and_then(|w| w.motion).map(Motion::Storm).or_else(|| near().map(Motion::Nearest)).or_else(wind)
+        self.selected_warning()
+            .filter(|w| away(w).is_some_and(|m| m < NEAR_M))
+            .and_then(|w| w.motion)
+            .map(Motion::Storm)
+            .or_else(|| near().map(Motion::Nearest))
+            .or_else(wind)
     }
 
     /// The motion taken off a product's velocities.
@@ -63,10 +68,12 @@ mod tests {
     fn storm_motion_comes_only_from_an_alert_that_has_one() {
         let mut s = State::new();
         s.site = geo::site("KJAX").unwrap();
-        let motion = |s: &State| s.storm_motion().map(|m| match m {
-            Motion::Storm(v) | Motion::Nearest(v) => v,
-            Motion::Cell(_) | Motion::Wind(_) => panic!("no radar data"),
-        });
+        let motion = |s: &State| {
+            s.storm_motion().map(|m| match m {
+                Motion::Storm(v) | Motion::Nearest(v) => v,
+                Motion::Cell(_) | Motion::Wind(_) => panic!("no radar data"),
+            })
+        };
         let all = alerts::examples();
         s.warnings.list = Arc::new(all.iter().filter(|w| w.motion.is_none()).cloned().collect());
         assert_eq!(s.warnings.list.len(), 4);

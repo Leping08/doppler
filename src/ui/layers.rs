@@ -61,7 +61,8 @@ fn layer_row(s: &State, layer: Layer) -> El {
 /// Shows a layer's own choices under it, and says which picture the clouds are.
 fn options_button(s: &State, layer: Layer) -> El {
     let (t, open) = (s.theme, has_options_open(s, layer));
-    let (name, spoken) = if layer == Layer::Satellite { (s.layers.clouds.name(), "Choose the cloud picture") } else { ("Options", "Sunrise and sunset options") };
+    let (name, spoken) =
+        if layer == Layer::Satellite { (s.layers.clouds.name(), "Choose the cloud picture") } else { ("Options", "Sunrise and sunset options") };
     row()
         .key("options")
         .role("button")

@@ -390,23 +390,30 @@ impl Follow for History {
 
 /// A scan from its files. Past the end of the lowest tilt's reflectivity, the longer look carries on.
 fn scan(cut: &Cut, near: &Radials, velocity: Option<&Radials>, long: Option<&Radials>) -> Scan {
-    let format = |r: &Radials, gates: usize| Format { rows: ROWS, gates, first_gate_m: GATE_M / 2.0, gate_m: GATE_M, scale: r.scale, offset: r.offset, interval: 0.0 };
-    let sweep = |moment, r: &Radials| Sweep::whole(moment, format(r, r.gates), r.elevation_deg, near.ms, r.radials.iter().map(|(at, codes)| (*at, codes.as_slice())));
-    let long = long.filter(|l| (l.scale, l.offset) == (near.scale, near.offset) && same_tilt(l.elevation_deg, near.elevation_deg) && l.gates * LONG_GATES > near.gates);
+    let format =
+        |r: &Radials, gates: usize| Format { rows: ROWS, gates, first_gate_m: GATE_M / 2.0, gate_m: GATE_M, scale: r.scale, offset: r.offset, interval: 0.0 };
+    let sweep =
+        |moment, r: &Radials| Sweep::whole(moment, format(r, r.gates), r.elevation_deg, near.ms, r.radials.iter().map(|(at, codes)| (*at, codes.as_slice())));
+    let long = long
+        .filter(|l| (l.scale, l.offset) == (near.scale, near.offset) && same_tilt(l.elevation_deg, near.elevation_deg) && l.gates * LONG_GATES > near.gates);
     let reflectivity = match long {
         None => sweep(Moment::Reflectivity, near),
         Some(long) => {
             let gates = long.gates * LONG_GATES;
             let (inner, outer) = (near.rows::<ROWS>(), long.rows::<ROWS>());
-            let joined: Vec<Radial> = inner.iter().zip(&outer).filter_map(|(inner, outer)| {
-                let (at, codes) = (*inner)?;
-                let mut codes = codes.clone();
-                codes.resize(gates, 0);
-                if let Some((_, beyond)) = outer {
-                    (near.gates..gates).for_each(|gate| codes[gate] = beyond[gate / LONG_GATES]);
-                }
-                Some((*at, codes))
-            }).collect();
+            let joined: Vec<Radial> = inner
+                .iter()
+                .zip(&outer)
+                .filter_map(|(inner, outer)| {
+                    let (at, codes) = (*inner)?;
+                    let mut codes = codes.clone();
+                    codes.resize(gates, 0);
+                    if let Some((_, beyond)) = outer {
+                        (near.gates..gates).for_each(|gate| codes[gate] = beyond[gate / LONG_GATES]);
+                    }
+                    Some((*at, codes))
+                })
+                .collect();
             Sweep::whole(Moment::Reflectivity, format(near, gates), near.elevation_deg, near.ms, joined.iter().map(|(at, codes)| (*at, codes.as_slice())))
         }
     };
@@ -699,7 +706,12 @@ mod tests {
             let whole = scans.iter().filter(|s| s.sweeps[..2].iter().all(|s| s.as_ref().is_some_and(|s| s.is_complete()))).count();
             let far = scans.iter().filter(|s| sweep(s, Moment::Reflectivity).format.gates > 592).count();
             let newest = scans.iter().map(|s| (now_ms() - s.start_ms) / 60_000).min();
-            Ok(format!("{} tilts {tilts:?}, {} scans, {whole} whole, {far} with the longer look, newest {newest:?} min, {took:.1} s, {:?}", site.id, scans.len(), came.map(|_| ()).map_err(|e| e.to_string())))
+            Ok(format!(
+                "{} tilts {tilts:?}, {} scans, {whole} whole, {far} with the longer look, newest {newest:?} min, {took:.1} s, {:?}",
+                site.id,
+                scans.len(),
+                came.map(|_| ()).map_err(|e| e.to_string())
+            ))
         };
         parallel(&sites, look).into_iter().for_each(|line: Result<String>| println!("{}", line.unwrap()));
     }

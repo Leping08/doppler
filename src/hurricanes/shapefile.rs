@@ -118,7 +118,8 @@ pub fn shapes(bytes: &[u8]) -> Result<Vec<Vec<Vec<[f64; 2]>>>> {
         let (parts, count) = (long(shape, 36)?, long(shape, 40)?);
         let starts = part(shape, 44, parts.checked_mul(4).ok_or(CUT_OFF)?)?;
         let points = part(shape, 44 + starts.len(), count.checked_mul(POINT).ok_or(CUT_OFF)?)?;
-        let points: Vec<[f64; 2]> = points.as_chunks::<POINT>().0.iter().map(|p| [0, 8].map(|i| f64::from_le_bytes(std::array::from_fn(|b| p[i + b])))).collect();
+        let points: Vec<[f64; 2]> =
+            points.as_chunks::<POINT>().0.iter().map(|p| [0, 8].map(|i| f64::from_le_bytes(std::array::from_fn(|b| p[i + b])))).collect();
         let mut starts: Vec<usize> = starts.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b) as usize).collect();
         starts.push(count);
         out.push(starts.windows(2).map(|w| points.get(w[0]..w[1]).map(<[_]>::to_vec).ok_or(CUT_OFF.into())).collect::<Result<_>>()?);

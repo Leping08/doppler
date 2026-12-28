@@ -8,9 +8,9 @@ use nexrad_data::volume::{File, Record};
 use nexrad_decode::messages::digital_radar_data::{self, GenericDataBlock};
 use nexrad_decode::messages::{Message, MessageContents};
 
+use crate::dealias;
 use crate::geo::EARTH_M;
 use crate::net::Result;
-use crate::dealias;
 use crate::palette::Moment;
 
 /// The 4/3-earth radius the standard beam height equation uses.
@@ -164,7 +164,11 @@ impl Sweep {
         }
         let det = ss * cc - sc * sc;
         // An even spread round the circle gives a quarter of n squared.
-        (n > 2000.0 && det > 0.06 * n * n).then(|| Wind { east: ((vs * cc - vc * sc) / det) as f32, north: ((vc * ss - vs * sc) / det) as f32, gates: n as f32 })
+        (n > 2000.0 && det > 0.06 * n * n).then(|| Wind {
+            east: ((vs * cc - vc * sc) / det) as f32,
+            north: ((vc * ss - vs * sc) / det) as f32,
+            gates: n as f32,
+        })
     }
 
     /// Whether its folds undo a wrap, which can be left as measured, rather than being part of the value.

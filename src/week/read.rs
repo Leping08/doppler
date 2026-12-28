@@ -341,7 +341,14 @@ fn without(words: &str, wind: bool, chance: bool) -> String {
         let speaks_of_wind = sentence.to_lowercase().contains("wind") && ["mph", "km/h"].iter().any(|unit| sentence.contains(unit));
         wind && speaks_of_wind || chance && sentence.starts_with("Chance of precipitation is")
     };
-    words.trim().trim_end_matches('.').split(". ").filter(|sentence| !sentence.is_empty() && !told(sentence)).map(|sentence| format!("{sentence}.")).collect::<Vec<_>>().join(" ")
+    words
+        .trim()
+        .trim_end_matches('.')
+        .split(". ")
+        .filter(|sentence| !sentence.is_empty() && !told(sentence))
+        .map(|sentence| format!("{sentence}."))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The periods that can be read, in order.
@@ -450,9 +457,13 @@ mod tests {
     fn a_real_forecast_becomes_seven_days_with_highs_and_lows() {
         let forecast = example::forecast();
         let days = forecast.days(example::now());
-        let expected = [("Sun 27", 44, 28), ("Mon 28", 45, 31), ("Tue 29", 44, 34), ("Wed 30", 47, 39), ("Thu 31", 50, 39), ("Fri 1", 51, 36), ("Sat 2", 42, 29)];
+        let expected =
+            [("Sun 27", 44, 28), ("Mon 28", 45, 31), ("Tue 29", 44, 34), ("Wed 30", 47, 39), ("Thu 31", 50, 39), ("Fri 1", 51, 36), ("Sat 2", 42, 29)];
         assert_eq!(told(&days), expected.map(|(date, high, low)| (date.to_owned(), Some(high), Some(low))));
-        assert_eq!(days.iter().map(|day| day.main().kind).collect::<Vec<_>>(), [Kind::Clear, Kind::MostlyCloudy, Kind::MostlyCloudy, Kind::Snow, Kind::Rain, Kind::Rain, Kind::Mixed]);
+        assert_eq!(
+            days.iter().map(|day| day.main().kind).collect::<Vec<_>>(),
+            [Kind::Clear, Kind::MostlyCloudy, Kind::MostlyCloudy, Kind::Snow, Kind::Rain, Kind::Rain, Kind::Mixed]
+        );
         assert_eq!(days.iter().map(|day| day.chance().unwrap()).collect::<Vec<_>>(), example::CHANCES);
         assert_eq!(forecast.made, time("2026-12-27T18:31:24Z"));
     }
@@ -468,7 +479,12 @@ mod tests {
 
     #[test]
     fn what_is_left_of_the_night_before_dawn_belongs_to_the_day_before() {
-        let forecast = made_of(&[("2026-12-28T02:00:00-07:00", false, 20), ("2026-12-28T06:00:00-07:00", true, 45), ("2026-12-28T18:00:00-07:00", false, 31), ("2026-12-29T06:00:00-07:00", true, 44)]);
+        let forecast = made_of(&[
+            ("2026-12-28T02:00:00-07:00", false, 20),
+            ("2026-12-28T06:00:00-07:00", true, 45),
+            ("2026-12-28T18:00:00-07:00", false, 31),
+            ("2026-12-29T06:00:00-07:00", true, 44),
+        ]);
         let days = forecast.days(time("2026-12-28T09:30:00Z"));
         assert_eq!(told(&days), [("Sun 27".into(), None, Some(20)), ("Mon 28".into(), Some(45), Some(31)), ("Tue 29".into(), Some(44), None)]);
     }
@@ -536,7 +552,11 @@ mod tests {
         assert_eq!(temperature(&read("50"), Some("F")), Some(10.0));
         assert_eq!(temperature(&read("10"), Some("C")), Some(10.0));
         assert_eq!(temperature(&read(r#"{"unitCode":"wmoUnit:degC","value":10}"#), None), Some(10.0));
-        assert!([temperature(&read("50"), None), temperature(&read("null"), Some("F")), temperature(&read(r#"{"unitCode":"wmoUnit:degC","value":null}"#), None)].iter().all(Option::is_none));
+        assert!(
+            [temperature(&read("50"), None), temperature(&read("null"), Some("F")), temperature(&read(r#"{"unitCode":"wmoUnit:degC","value":null}"#), None)]
+                .iter()
+                .all(Option::is_none)
+        );
 
         let near = |wind: Option<Wind>, least: f64, most: f64| wind.is_some_and(|wind| (wind.least - least).abs() < 0.01 && (wind.most - most).abs() < 0.01);
         assert!(near(speeds(&read(r#""5 to 10 mph""#)), 2.235, 4.470));
@@ -562,7 +582,13 @@ mod tests {
         let bare = r#"{"properties":{"generatedAt":"2026-12-27T18:31:24+00:00","periods":[{"startTime":"2026-12-28T06:00:00-07:00","endTime":"2026-12-28T18:00:00-07:00","isDaytime":true,"probabilityOfPrecipitation":{"value":null}}]}}"#;
         let half = forecast(bare.as_bytes(), None).unwrap().halves.remove(0);
         assert_eq!((half.temperature, half.chance, half.wind, half.kind), (None, None, None, Kind::Unknown));
-        for json in ["", "{}", r#"{"properties":{"updateTime":"2026-12-27T18:31:24+00:00","periods":[]}}"#, &bare.replace("generatedAt", "at"), &bare.replace("2026-12-28T18", "2026-12-28T01")] {
+        for json in [
+            "",
+            "{}",
+            r#"{"properties":{"updateTime":"2026-12-27T18:31:24+00:00","periods":[]}}"#,
+            &bare.replace("generatedAt", "at"),
+            &bare.replace("2026-12-28T18", "2026-12-28T01"),
+        ] {
             assert!(forecast(json.as_bytes(), None).is_err(), "{json}");
         }
         let period = bare.split_once("[").unwrap().1.trim_end_matches("]}}");

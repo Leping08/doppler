@@ -102,7 +102,13 @@ pub fn asks(s: &State) -> Option<El> {
         _ if s.sectioning().is_some() => "Cross-section",
         _ => "Sounding",
     };
-    let done = touch("done", "Put the tool away").px(16.0).radius(TOUCH / 2.0).fill(t.tint(0.1)).press(t.tint(0.1)).on_press(put_away).child(text(if s.is_picking() || s.is_picking_week() { "Cancel" } else { "Done" }).font(bar_font(14.5, 620.0)).color(t.ink()));
+    let done = touch("done", "Put the tool away")
+        .px(16.0)
+        .radius(TOUCH / 2.0)
+        .fill(t.tint(0.1))
+        .press(t.tint(0.1))
+        .on_press(put_away)
+        .child(text(if s.is_picking() || s.is_picking_week() { "Cancel" } else { "Done" }).font(bar_font(14.5, 620.0)).color(t.ink()));
     let words = text(notice.unwrap_or(name)).font(bar_font(14.5, 520.0)).color(t.ink()).wrap().shrink().min_w(0.0);
     let bar = row().role("status").pl(16.0).gap(12.0).min_h(TOUCH).max_w((s.window[0] - 2.0 * EDGE).min(440.0)).items_center().child(words).child(done);
     let left = if is_sideways(s) { tabs::RAIL_W + glass_now().pads[3] } else { 0.0 };

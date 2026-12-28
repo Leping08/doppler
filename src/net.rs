@@ -51,7 +51,11 @@ pub struct Client {
     name: &'static str,
 }
 
-const NAME: &str = if platform::IS_PHONE { concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (phone radar viewer)") } else { concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)") };
+const NAME: &str = if platform::IS_PHONE {
+    concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (phone radar viewer)")
+} else {
+    concat!("Doppler/", env!("CARGO_PKG_VERSION"), " (desktop radar viewer)")
+};
 
 /// Held while a request that others wait for is under way.
 struct Turn(bool);
@@ -136,7 +140,8 @@ impl Client {
         if last < from || last >= to_end {
             return Err(format!("a part of a file from {from} to {last}").into());
         }
-        let mut answer = self.agent.get(url).header("Range", format!("bytes={from}-{last}")).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
+        let mut answer =
+            self.agent.get(url).header("Range", format!("bytes={from}-{last}")).config().timeout_global(Some(Duration::from_secs(60))).build().call()?;
         let place = answer.headers().get("Content-Range").and_then(|v| v.to_str().ok()).unwrap_or_default();
         // A server may ignore the range and send the whole file.
         if answer.status().as_u16() != 206 || !place.starts_with(&format!("bytes {from}-")) {
@@ -294,7 +299,8 @@ mod tests {
         let url = format!("http://{}/", server.local_addr().unwrap());
         let heard = std::thread::spawn(move || {
             let (mut stream, _) = server.accept().unwrap();
-            let asked: Vec<String> = BufReader::new(stream.try_clone().unwrap()).lines().map(|line| line.unwrap().to_lowercase()).take_while(|line| !line.is_empty()).collect();
+            let asked: Vec<String> =
+                BufReader::new(stream.try_clone().unwrap()).lines().map(|line| line.unwrap().to_lowercase()).take_while(|line| !line.is_empty()).collect();
             let mut body = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
             body.write_all(b"warnings").unwrap();
             let body = body.finish().unwrap();

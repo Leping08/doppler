@@ -297,7 +297,8 @@ pub fn the_phones_own(s: &State) -> El {
     let black = Color::srgb(0x000000);
     let r = phone.corner;
     // What's outside a quarter circle, at each corner.
-    let curve: Vec<[f32; 2]> = (0..=16).map(|i| (i as f32 / 16.0 * std::f32::consts::FRAC_PI_2).sin_cos()).map(|(sin, cos)| [r - r * sin, r - r * cos]).collect();
+    let curve: Vec<[f32; 2]> =
+        (0..=16).map(|i| (i as f32 / 16.0 * std::f32::consts::FRAC_PI_2).sin_cos()).map(|(sin, cos)| [r - r * sin, r - r * cos]).collect();
     let corner = |x: f32, y: f32| {
         let flip = |p: [f32; 2]| [if x > 0.0 { r - p[0] } else { p[0] }, if y > 0.0 { r - p[1] } else { p[1] }];
         let outline: Vec<_> = std::iter::once([0.0, 0.0]).chain(curve.iter().copied()).map(flip).collect();
@@ -312,5 +313,8 @@ pub fn the_phones_own(s: &State) -> El {
         return marks.child(hole.absolute(middle - reach, h / 2.0 - reach));
     }
     let small = |words: &str| text(words.to_owned()).font(TextStyle::new(14.0, 600.0)).color(ink).text_stroke(1.4, s.theme.name_halo());
-    marks.child(hole.absolute(w / 2.0 - reach, middle - reach)).child(small("2:08").absolute(28.0, middle - 9.0)).child(small("5G  82%").absolute(w - 84.0, middle - 9.0))
+    marks
+        .child(hole.absolute(w / 2.0 - reach, middle - reach))
+        .child(small("2:08").absolute(28.0, middle - 9.0))
+        .child(small("5G  82%").absolute(w - 84.0, middle - 9.0))
 }

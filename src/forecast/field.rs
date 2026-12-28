@@ -624,7 +624,9 @@ impl Field {
         if self == Field::Rate {
             // Where some of its steps begin, in both units.
             let marks = [("0.01", "0.25"), ("0.05", "1.3"), ("0.1", "2.5"), ("0.2", "5"), ("0.5", "13")];
-            let mark = |(inches, mm): (&str, &str)| ((inches.parse::<f64>().unwrap_or_default() * MM_PER_INCH) as f32, if units.is_metric() { mm } else { inches }.to_owned());
+            let mark = |(inches, mm): (&str, &str)| {
+                ((inches.parse::<f64>().unwrap_or_default() * MM_PER_INCH) as f32, if units.is_metric() { mm } else { inches }.to_owned())
+            };
             return marks.map(mark).to_vec();
         }
         let whole = |marks: &[f32]| marks.iter().map(|mark| (*mark, mark.to_string())).collect();
@@ -635,7 +637,9 @@ impl Field {
             Field::Spread(spread) => return spread.ticks(units),
             Field::Chance(_) => return whole(&[10.0, 30.0, 50.0, 70.0, 90.0]),
             // To the half inch.
-            Field::Moisture if !units.is_metric() => return (1..=5).map(|half| ((half as f64 * MM_PER_INCH / 2.0) as f32, (half as f64 / 2.0).to_string())).collect(),
+            Field::Moisture if !units.is_metric() => {
+                return (1..=5).map(|half| ((half as f64 * MM_PER_INCH / 2.0) as f32, (half as f64 / 2.0).to_string())).collect();
+            }
             _ => {}
         }
         let Some((lo, hi)) = self.legend() else { return Vec::new() };
@@ -649,7 +653,14 @@ impl Field {
         let most = if to >= 1000.0 { 6.0 } else { 8.0 };
         let step = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0].into_iter().find(|step| (to - from) / step <= most).unwrap_or(5000.0);
         let marks = (1..).map(|i| ((from / step).floor() + i as f64) * step).take_while(|mark| *mark < to - step * 0.2);
-        marks.map(|mark| (lo + ((mark - from) / (to - from)) as f32 * (hi - lo), if self == Field::Cape { crate::units::thousands(mark as i64) } else { format!("{mark}") })).collect()
+        marks
+            .map(|mark| {
+                (
+                    lo + ((mark - from) / (to - from)) as f32 * (hi - lo),
+                    if self == Field::Cape { crate::units::thousands(mark as i64) } else { format!("{mark}") },
+                )
+            })
+            .collect()
     }
 
     /// A value as the user reads it.
@@ -710,14 +721,8 @@ fn smoke_number(value: f64) -> String {
 
 /// Where each of EPA's categories for fine particles begins, in micrograms per cubic metre, and its name: Table 2 in 40 CFR part
 /// 58, appendix G, as it has been since May 2024. They're for an average over 24 hours, and for particles of every kind.
-const EPA_STEPS: [(f64, &str); 6] = [
-    (0.0, "Good"),
-    (9.1, "Moderate"),
-    (35.5, "Unhealthy for sensitive groups"),
-    (55.5, "Unhealthy"),
-    (125.5, "Very unhealthy"),
-    (225.5, "Hazardous"),
-];
+const EPA_STEPS: [(f64, &str); 6] =
+    [(0.0, "Good"), (9.1, "Moderate"), (35.5, "Unhealthy for sensitive groups"), (55.5, "Unhealthy"), (125.5, "Very unhealthy"), (225.5, "Hazardous")];
 
 /// What EPA would call a 24-hour average of this much. It drops all but the first decimal before looking it up.
 pub fn epa_category(micrograms: f32) -> &'static str {
@@ -848,7 +853,19 @@ mod tests {
 
     #[test]
     fn what_a_model_leaves_out_and_calm_dry_weather_let_the_map_through() {
-        for (field, value) in [(Field::Radar, -10.0), (Field::Rate, 0.0), (Field::Rate, DRY_RATE * 0.99), (Field::Precipitation, 0.0), (Field::Snowfall, 0.0), (Field::Cape, 0.0), (Field::Helicity, 0.0), (Field::Smoke, 0.5), (Field::SmokeOverhead, 3.0), (Field::JetStream, 20.0), (Field::Spin, 0.0)] {
+        for (field, value) in [
+            (Field::Radar, -10.0),
+            (Field::Rate, 0.0),
+            (Field::Rate, DRY_RATE * 0.99),
+            (Field::Precipitation, 0.0),
+            (Field::Snowfall, 0.0),
+            (Field::Cape, 0.0),
+            (Field::Helicity, 0.0),
+            (Field::Smoke, 0.5),
+            (Field::SmokeOverhead, 3.0),
+            (Field::JetStream, 20.0),
+            (Field::Spin, 0.0),
+        ] {
             for kind in [None, Some(Kind::Snow), Some(Kind::Mix)] {
                 assert_eq!(field.color(value, kind)[3], 0, "{field:?}");
             }
@@ -880,7 +897,10 @@ mod tests {
                 assert_eq!(shown(steps[0] * 0.98, kind)[3], 0, "{field:?}");
                 for step in steps.windows(2) {
                     let [first, last] = [step[0], step[0] + (step[1] - step[0]) * 0.98].map(|value| shown(value, kind));
-                    assert!(first == last && first == field.color(step[0], Some(kind)) && first[3] > 60, "{field:?} {kind:?} from {step:?}: {first:?} {last:?}");
+                    assert!(
+                        first == last && first == field.color(step[0], Some(kind)) && first[3] > 60,
+                        "{field:?} {kind:?} from {step:?}: {first:?} {last:?}"
+                    );
                     let apart: u32 = first.iter().zip(shown(step[1], kind)).map(|(a, b)| a.abs_diff(b) as u32).sum();
                     // Snow and ice are as dark as they get near the top.
                     let darkest = kind != Kind::Rain && step[1] >= if field == Field::Radar { 55.0 } else { 12.7 };
@@ -951,7 +971,10 @@ mod tests {
         for (micrograms, name) in known {
             assert_eq!(epa_category(micrograms), name, "{micrograms}");
         }
-        assert_eq!([3.21, 42.4, 5219.0].map(|value| Field::Smoke.format(value, Units::default())), ["3.2 \u{b5}g/m\u{b3}", "42 \u{b5}g/m\u{b3}", "5,219 \u{b5}g/m\u{b3}"]);
+        assert_eq!(
+            [3.21, 42.4, 5219.0].map(|value| Field::Smoke.format(value, Units::default())),
+            ["3.2 \u{b5}g/m\u{b3}", "42 \u{b5}g/m\u{b3}", "5,219 \u{b5}g/m\u{b3}"]
+        );
     }
 
     #[test]
@@ -1113,7 +1136,12 @@ mod tests {
             let Field::Spread(spread) = field else { continue };
             let of = spread.of();
             for value in middles(field) {
-                let nearest = (0..=200).map(|i| of.color(of.on_legend(i as f32 / 200.0), None)).filter(|color| color[3] > 100).map(|color| apart(field.color(value, None), color)).min().unwrap();
+                let nearest = (0..=200)
+                    .map(|i| of.color(of.on_legend(i as f32 / 200.0), None))
+                    .filter(|color| color[3] > 100)
+                    .map(|color| apart(field.color(value, None), color))
+                    .min()
+                    .unwrap();
                 assert!(nearest > 12, "{field:?} {value} is {nearest} from {of:?}'s own");
             }
         }

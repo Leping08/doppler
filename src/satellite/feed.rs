@@ -123,7 +123,20 @@ impl Part {
 }
 
 fn run(asks: &Receiver<Ask>, (told, showing): (Arc<AtomicU64>, Arc<AtomicI64>), publish: impl Fn(Update)) {
-    let mut shelf = Shelf { connection: Connection::patient(), told, showing, files: HashMap::new(), listed: HashMap::new(), squares: Squares::default(), looked: None, held: Vec::new(), needed: Vec::new(), drifts: Vec::new(), bad: Vec::new(), lost: None };
+    let mut shelf = Shelf {
+        connection: Connection::patient(),
+        told,
+        showing,
+        files: HashMap::new(),
+        listed: HashMap::new(),
+        squares: Squares::default(),
+        looked: None,
+        held: Vec::new(),
+        needed: Vec::new(),
+        drifts: Vec::new(),
+        bad: Vec::new(),
+        lost: None,
+    };
     let mut ask = Ask::Off;
     loop {
         let mut pause = POLL;
@@ -347,11 +360,18 @@ impl Shelf {
         let rough = want.plan.starts_rough(want.times.len());
         let mut parts = Vec::new();
         for window in windows {
-            let urls = |grain: usize| goes::sources(kind, grain).into_iter().map(|source| hours(first, last).map(|hour| Ok((hour, goes::listing(window, source, hour)?))).collect()).collect::<Result<Vec<Vec<_>>>>();
+            let urls = |grain: usize| {
+                goes::sources(kind, grain)
+                    .into_iter()
+                    .map(|source| hours(first, last).map(|hour| Ok((hour, goes::listing(window, source, hour)?))).collect())
+                    .collect::<Result<Vec<Vec<_>>>>()
+            };
             parts.push((window, urls(window.grain)?, if rough { urls(goes::COARSE)? } else { Vec::new() }));
         }
         self.refresh(parts.iter().flat_map(|(_, files, rough)| files.iter().chain(rough)).flatten())?;
-        let read = |sources: Vec<Vec<(i64, String)>>| sources.iter().map(|urls| urls.iter().filter_map(|(_, url)| self.files.get(url)).flat_map(|f| f.2.iter().cloned()).collect()).collect();
+        let read = |sources: Vec<Vec<(i64, String)>>| {
+            sources.iter().map(|urls| urls.iter().filter_map(|(_, url)| self.files.get(url)).flat_map(|f| f.2.iter().cloned()).collect()).collect()
+        };
         Ok(Listed::Files(parts.into_iter().map(|(window, files, rough)| Part { window, files: read(files), rough: read(rough) }).collect()))
     }
 
@@ -386,7 +406,12 @@ impl Shelf {
                 let frame = plan.frame.ok_or("nowCOAST doesn't cover this")?;
                 for (&feed, times) in nowcoast::feeds(plan.kind).iter().zip(times) {
                     // Those that go together are taken a few minutes apart at most.
-                    let near = times.iter().copied().min_by_key(|t| (t - ms).abs()).filter(|t| (t - ms).abs() <= LATER_MS).ok_or("a part of the picture is missing")?;
+                    let near = times
+                        .iter()
+                        .copied()
+                        .min_by_key(|t| (t - ms).abs())
+                        .filter(|t| (t - ms).abs() <= LATER_MS)
+                        .ok_or("a part of the picture is missing")?;
                     sheets.push(nowcoast::fetch(&self.connection.client, frame, feed, near, sheets.is_empty())?);
                 }
                 Origin::NowCoast
@@ -533,7 +558,8 @@ mod tests {
         let next = plan(over(40.0, -80.0, 16.0));
         tidy(&mut held, &next, &[]);
         assert!(held.len() == 3 && held.iter().all(|p| p.plan == plans[2]));
-        let mut held: Vec<_> = (0..40).map(|m| Arc::new(Picture { ms: m * MINUTE, plan: next.clone(), origin: Origin::Files, rough: false, sheets: Vec::new() })).collect();
+        let mut held: Vec<_> =
+            (0..40).map(|m| Arc::new(Picture { ms: m * MINUTE, plan: next.clone(), origin: Origin::Files, rough: false, sheets: Vec::new() })).collect();
         tidy(&mut held, &next, &[0, MINUTE]);
         assert!(held.len() == MOST && held[1].ms == MINUTE, "what's needed stays, however old");
     }

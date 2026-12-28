@@ -144,7 +144,15 @@ fn elsewhere(s: &State) -> Option<El> {
         line = line.children(kind.map(|kind| block(t, kind, named(Some(kind), n), font(14.0, 0.0).size).h(28.0 * glass_now().words.min(1.4))));
     }
     let words = col().grow(1.0).shrink().min_w(0.0).gap(5.0).child(text("Elsewhere").font(font(13.5, 600.0)).color(t.soft())).child(line);
-    let row = touch("to-elsewhere", "Go to the tornado, severe thunderstorm and flash flood warnings elsewhere").w_full().justify_start().px(12.0).py(9.0).gap(8.0).radius(12.0).border(1.5, t.tint(0.16)).press(t.tint(0.09));
+    let row = touch("to-elsewhere", "Go to the tornado, severe thunderstorm and flash flood warnings elsewhere")
+        .w_full()
+        .justify_start()
+        .px(12.0)
+        .py(9.0)
+        .gap(8.0)
+        .radius(12.0)
+        .border(1.5, t.tint(0.16))
+        .press(t.tint(0.09));
     Some(row.on_press(|_: &mut State, tx: &mut Tx| tx.scroll_into_view(ELSEWHERE)).child(words).child(icon(parts::DOWN, t.soft())))
 }
 
@@ -184,18 +192,25 @@ pub fn list(s: &State) -> El {
     }
     if !parts.watches.is_empty() {
         let open = s.elsewhere_open;
-        list = list.child(fold(t, "watches", rgb(t.warning(parts.watches[0].kind)), panel::watches_heading(&parts.watches, &watched), open).on_press(move |s: &mut State| s.show_elsewhere(!open)));
+        list = list.child(
+            fold(t, "watches", rgb(t.warning(parts.watches[0].kind)), panel::watches_heading(&parts.watches, &watched), open)
+                .on_press(move |s: &mut State| s.show_elsewhere(!open)),
+        );
         for warning in parts.watches.iter().filter(|_| open) {
             list = list.child(one(s, warning, None));
         }
     }
-    for (name, groups) in [("Other warnings on land", &parts.land), ("Other warnings at sea", &parts.sea)].into_iter().filter(|(_, groups)| !groups.is_empty()) {
+    for (name, groups) in [("Other warnings on land", &parts.land), ("Other warnings at sea", &parts.sea)].into_iter().filter(|(_, groups)| !groups.is_empty())
+    {
         list = list.child(sheets::title(t, name));
         for group in groups {
             let open = !group.is_long() || s.open_groups.iter().any(|e| e == group.event);
             if group.is_long() {
                 let event = group.event.to_owned();
-                list = list.child(fold(t, group.event, rgb(t.warning(group.warnings[0].kind)), panel::group_heading(group), open).on_press(move |s: &mut State| s.show_group(&event, !open)));
+                list = list.child(
+                    fold(t, group.event, rgb(t.warning(group.warnings[0].kind)), panel::group_heading(group), open)
+                        .on_press(move |s: &mut State| s.show_group(&event, !open)),
+                );
             }
             for warning in group.warnings.iter().filter(|_| open) {
                 list = list.child(one(s, warning, None));
@@ -228,22 +243,30 @@ fn one(s: &State, w: &Warning, yours: Option<&panel::Yours>) -> El {
     let left = panel::remaining(part, &now);
     let solid = w.kind.is_urgent();
     let (ink, soft) = if solid { (Color::srgb(DARK_WORDS), Color::srgb(DARK_WORDS).alpha(0.82)) } else { (t.ink(), t.soft()) };
-    let head = row().w_full().gap(8.0).items_center().child(text(w.title()).font(font(16.0, 680.0)).color(ink).grow(1.0).shrink().min_w(0.0).wrap()).child(text(left.clone()).font(font(13.5, 580.0)).color(soft));
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(text(w.title()).font(font(16.0, 680.0)).color(ink).grow(1.0).shrink().min_w(0.0).wrap())
+        .child(text(left.clone()).font(font(13.5, 580.0)).color(soft));
     let mut body = col().grow(1.0).shrink().min_w(0.0).gap(1.0).child(head);
     if let Some(yours) = yours {
         body = body.child(text(yours.places.clone()).font(font(14.0, 640.0)).color(ink).w_full().truncate());
     }
     body = body.child(text(part.areas.clone()).font(font(13.5, 500.0)).color(soft).w_full().truncate());
-    let row = touch(format!("warning-{}", w.key), format!("{}{}, {}, {left}", w.title(), yours.map_or_else(String::new, |y| format!(" at {}", y.places)), part.areas))
-        .w_full()
-        .min_h(58.0)
-        .px(12.0)
-        .py(8.0)
-        .gap(12.0)
-        .radius(12.0)
-        .fill(if solid { color } else { t.tint(0.04) })
-        .press(t.tint(0.1))
-        .on_press(move |s: &mut State| s.select(&key));
+    let row = touch(
+        format!("warning-{}", w.key),
+        format!("{}{}, {}, {left}", w.title(), yours.map_or_else(String::new, |y| format!(" at {}", y.places)), part.areas),
+    )
+    .w_full()
+    .min_h(58.0)
+    .px(12.0)
+    .py(8.0)
+    .gap(12.0)
+    .radius(12.0)
+    .fill(if solid { color } else { t.tint(0.04) })
+    .press(t.tint(0.1))
+    .on_press(move |s: &mut State| s.select(&key));
     let stripe = (!solid).then(|| el().w(5.0).h(34.0).radius(2.5).fill(color));
     row.children(stripe).child(body)
 }
@@ -257,7 +280,10 @@ pub fn opened(s: &State, w: &Warning) -> El {
     let part = yours.map_or(w, |y| y.part);
     let color = rgb(t.warning(w.kind));
     let (fill, ink) = if w.kind.is_urgent() { (color, Color::srgb(DARK_WORDS)) } else { (color.alpha(0.2), t.ink()) };
-    let head = col().w_full().child(text(w.title()).font(font(18.0, 720.0)).color(ink).wrap().w_full()).child(text(panel::remaining(part, &now)).font(font(13.5, 580.0)).color(ink.alpha(0.88)));
+    let head = col()
+        .w_full()
+        .child(text(w.title()).font(font(18.0, 720.0)).color(ink).wrap().w_full())
+        .child(text(panel::remaining(part, &now)).font(font(13.5, 580.0)).color(ink.alpha(0.88)));
     let mut body = col().w_full().gap(8.0).child(row().w_full().px(14.0).py(10.0).radius(12.0).fill(fill).child(head));
     let words = |words: String, size: f32, weight: f32, color: Color| text(words).font(font(size, weight)).color(color).wrap().w_full().px(4.0);
     if let Some(yours) = yours {
@@ -290,7 +316,11 @@ pub fn how_many(s: &State) -> String {
 }
 
 pub fn back(t: Theme) -> El {
-    touch("back-to-list", "Back to the list of warnings").radius(TOUCH / 2.0).press(t.tint(0.1)).on_press(|s: &mut State| s.selected = None).child(icon(BACK, t.ink()))
+    touch("back-to-list", "Back to the list of warnings")
+        .radius(TOUCH / 2.0)
+        .press(t.tint(0.1))
+        .on_press(|s: &mut State| s.selected = None)
+        .child(icon(BACK, t.ink()))
 }
 
 /// Whether a warning that stands out covers a saved place.
@@ -310,7 +340,14 @@ pub fn at_a_place(s: &State, width: f32) -> Option<El> {
         format!("{} \u{b7} {}", yours.places, panel::remaining(yours.part, &jiff::Zoned::now())),
         dark.alpha(0.85),
     );
-    let bar = touch("at-a-place", format!("{} at {}. Read it", yours.warning.title(), yours.places)).w(width).justify_start().pl(14.0).pr(6.0).py(4.0).gap(6.0).on_press(move |s: &mut State| s.select(&key));
+    let bar = touch("at-a-place", format!("{} at {}. Read it", yours.warning.title(), yours.places))
+        .w(width)
+        .justify_start()
+        .pl(14.0)
+        .pr(6.0)
+        .py(4.0)
+        .gap(6.0)
+        .on_press(move |s: &mut State| s.select(&key));
     let bar = bar.child(words.grow(1.0)).child(icon(parts::ONWARD, dark));
     Some(glass(t, bar).fill(rgb(t.warning(yours.warning.kind))).radius(14.0))
 }

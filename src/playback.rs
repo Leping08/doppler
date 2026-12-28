@@ -309,9 +309,8 @@ impl State {
         self.show_frame(next);
         // From when it was due, or a screen's own beat would slow the loop down.
         let since = if self.now - due < LATE_SECONDS { due } else { self.now };
-        self.playback.next_frame = ending.after(next, count, way).map(|(after, _)| {
-            since + if next + 1 >= count { LOOP_REST_SECONDS } else { self.stay(&times, next, after) }
-        });
+        self.playback.next_frame =
+            ending.after(next, count, way).map(|(after, _)| since + if next + 1 >= count { LOOP_REST_SECONDS } else { self.stay(&times, next, after) });
         true
     }
 
@@ -365,11 +364,13 @@ mod tests {
     }
 
     fn turns(s: &mut State, count: usize) -> Vec<usize> {
-        (0..count).map(|_| {
-            s.now += LOOP_REST_SECONDS;
-            s.play_loop();
-            s.frame_index()
-        }).collect()
+        (0..count)
+            .map(|_| {
+                s.now += LOOP_REST_SECONDS;
+                s.play_loop();
+                s.frame_index()
+            })
+            .collect()
     }
 
     #[test]

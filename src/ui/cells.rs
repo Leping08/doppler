@@ -38,7 +38,12 @@ pub fn names(s: &State, taken: &mut Vec<[f32; 4]>) -> El {
         let Some(place) = sides.into_iter().find(|side| !taken.iter().any(|t| overlap(*side, *t))) else { continue };
         taken.push(place);
         let turning = cell.rotation().map_or("", |r| if r.tornado { ", tornado signature" } else { ", rotation" });
-        let name = text(cell.id.clone()).label(format!("Storm cell {}{turning}", cell.id)).key(format!("cell-{}", cell.id)).font(NAMES).color(t.ink()).text_stroke(2.0, t.name_halo());
+        let name = text(cell.id.clone())
+            .label(format!("Storm cell {}{turning}", cell.id))
+            .key(format!("cell-{}", cell.id))
+            .font(NAMES)
+            .color(t.ink())
+            .text_stroke(2.0, t.name_halo());
         let name = name.absolute((place[0] + 2.0).round(), (y - 8.0).round());
         layer = layer.child(name.frame_motion(Anim::INSTANT).transition(Transition::none()));
     }
@@ -115,14 +120,21 @@ fn about(s: &State, cell: &Cell, checked: bool) -> Vec<(String, bool)> {
         None => "Movement not known".to_owned(),
     };
     let mut lines = vec![(movement, false)];
-    lines.extend(cell.echo.map(|(dbz, up)| (format!("Strongest echo {}, {} above the radar", Product::Reflectivity.format(dbz, s.units), s.units.height(up)), false)));
+    lines.extend(
+        cell.echo.map(|(dbz, up)| (format!("Strongest echo {}, {} above the radar", Product::Reflectivity.format(dbz, s.units), s.units.height(up)), false)),
+    );
     match cell.rotation() {
         Some(rotation) => {
-            let found = if rotation.tornado { "Tornado signature detected by the radar\u{2019}s algorithm" } else { "Rotation flagged by the radar\u{2019}s algorithm" };
+            let found = if rotation.tornado {
+                "Tornado signature detected by the radar\u{2019}s algorithm"
+            } else {
+                "Rotation flagged by the radar\u{2019}s algorithm"
+            };
             lines.push((found.to_owned(), true));
             let rank = |r: &Rotation| {
                 let (metres, bearing) = geo::distance_bearing(cell.at, r.at);
-                let place = if metres > APART_M { format!(", {} {} of the mark", s.units.rough_distance(metres), geo::compass(bearing)) } else { String::new() };
+                let place =
+                    if metres > APART_M { format!(", {} {} of the mark", s.units.rough_distance(metres), geo::compass(bearing)) } else { String::new() };
                 format!("{} of 25{place}", r.rank)
             };
             // A signature comes first even when a plain rotation outranks it.

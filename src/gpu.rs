@@ -22,11 +22,10 @@ use rune_gpu::util::DeviceExt;
 use rune_gpu::{
     BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingResource, BlendState, Buffer, BufferUsages,
     ColorTargetState, ColorWrites, Device, Extent3d, FragmentState, IndexFormat, PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue,
-    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages, TextureView, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
+    RenderPass, RenderPipeline, RenderPipelineDescriptor, ShaderModule, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages, TextureView, VertexAttribute, VertexBufferLayout, VertexFormat, VertexState, VertexStepMode,
 };
 
-use crate::{State, platform};
 use crate::alerts::{Kind, Warning};
 use crate::basemap::{self, Cell, Layer};
 use crate::compare::Side;
@@ -40,6 +39,7 @@ use crate::section::STEEPEST;
 use crate::sweep::Sweep;
 use crate::theme::Theme;
 use crate::track::{Track, middle};
+use crate::{State, platform};
 use views::Views;
 
 /// The effect slot the map paints, or its left half, and the one for its right half.
@@ -188,7 +188,15 @@ impl Engine {
         }
     }
 
-    fn prepare(&mut self, device: &Device, queue: &Queue, sweeps: [Option<&Arc<Sweep>>; 2], grid: Option<&Arc<Grid>>, rain: Option<&Arc<Grid>>, warnings: &Arc<Vec<Warning>>) {
+    fn prepare(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        sweeps: [Option<&Arc<Sweep>>; 2],
+        grid: Option<&Arc<Grid>>,
+        rain: Option<&Arc<Grid>>,
+        warnings: &Arc<Vec<Warning>>,
+    ) {
         // One nothing else holds has been replaced, or has left the loop.
         self.sweeps.retain(|s| Arc::strong_count(&s.sweep) > 1);
         for sweep in sweeps.into_iter().flatten() {
@@ -198,7 +206,8 @@ impl Engine {
             }
             let f = sweep.format;
             let folds = if sweep.folds.is_empty() { (1, [0].as_slice()) } else { (f.gates, sweep.folds.as_slice()) };
-            let group = self.upload(device, queue, &Product::table_of(sweep.moment), (f.gates, &sweep.codes), (folds.0, TextureFormat::R8Sint, cast_slice(folds.1)));
+            let group =
+                self.upload(device, queue, &Product::table_of(sweep.moment), (f.gates, &sweep.codes), (folds.0, TextureFormat::R8Sint, cast_slice(folds.1)));
             self.sweeps.push(SweepTexture { sweep: sweep.clone(), group });
         }
         self.grids.retain(|g| Arc::strong_count(&g.grid) > 1);
@@ -223,11 +232,12 @@ impl Engine {
     /// Bins and what the shader needs to colour them: codes, and their folds or a grid's index, each with its width.
     fn upload(&self, device: &Device, queue: &Queue, colors: &[[u8; 4]; 256], codes: (usize, &[u8]), folds: (usize, TextureFormat, &[u8])) -> BindGroup {
         let texture = |label, format: TextureFormat, width: usize, bytes: &[u8]| -> TextureView {
-            let row = width * match format {
-                TextureFormat::Rgba8Unorm => 4,
-                TextureFormat::R16Sint => 2,
-                _ => 1,
-            };
+            let row = width
+                * match format {
+                    TextureFormat::Rgba8Unorm => 4,
+                    TextureFormat::R16Sint => 2,
+                    _ => 1,
+                };
             let height = bytes.len() / row;
             let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 };
             let descriptor = TextureDescriptor {
@@ -351,11 +361,8 @@ impl Engine {
         self.ground.lay_roads(pass, format, place, lines.over * laid);
 
         let half = [base.slot[2] / base.scale / 2.0, base.slot[3] / base.scale / 2.0];
-        let visible: Vec<&Cell> = self
-            .cells
-            .iter()
-            .filter(|c| (0..2).all(|i| c.max[i] >= base.center[i] - half[i] && c.min[i] <= base.center[i] + half[i]))
-            .collect();
+        let visible: Vec<&Cell> =
+            self.cells.iter().filter(|c| (0..2).all(|i| c.max[i] >= base.center[i] - half[i] && c.min[i] <= base.center[i] + half[i])).collect();
         let mut layer = |layer: Layer, mut stroke: Stroke| {
             // Streets come with finer roads and shores of their own, and borders once they're close.
             stroke.color[3] *= 1.0 - if matches!(layer, Layer::Road | Layer::Coast) { streets } else { borders };
@@ -498,7 +505,12 @@ impl Engine {
             a: [scene.opacity, if scene.smooth { widest_step(sweep) } else { 0.0 }],
             b: [lat.sin() as f32, lat.cos() as f32, lat.tan().asinh().exp() as f32, sweep.elevation_deg.to_radians()],
             c: [f.rows as f32, f.gates as f32, f.first_gate_m, f.gate_m],
-            d: [(1.0 / (base.scale as f64 * camera.center.per_metre())) as f32, RANGE_M as f32, if scene.unfold || !sweep.wraps() { f.interval } else { 0.0 }, sweep.moment.range_folds() as u32 as f32],
+            d: [
+                (1.0 / (base.scale as f64 * camera.center.per_metre())) as f32,
+                RANGE_M as f32,
+                if scene.unfold || !sweep.wraps() { f.interval } else { 0.0 },
+                sweep.moment.range_folds() as u32 as f32,
+            ],
             e: [per_code, -f.offset * per_code - lo * 255.0 / (hi - lo), east, north],
             ink: opaque(scene.theme.paint().ink),
             ..base
@@ -573,7 +585,8 @@ impl Pen<'_> {
         // What the shift comes to goes in the small part of the centre, which keeps it exact close up.
         let [x, y, z, w] = self.base.e;
         let small = [self.base.center[0] - at[0] + x, self.base.center[1] - at[1] + y, z, w];
-        Pen { pipelines: self.pipelines, views: self.views, base: View { center: anchor, e: small, ..self.base }, density: self.density }.pick(pass, &Stroke { width, color, round: true });
+        Pen { pipelines: self.pipelines, views: self.views, base: View { center: anchor, e: small, ..self.base }, density: self.density }
+            .pick(pass, &Stroke { width, color, round: true });
         pass.draw(0..4, 0..1);
     }
 
@@ -867,7 +880,8 @@ impl Compositor<State> for Map {
         }
         engine.others = others::Others::prepare(engine.others.take(), f.device, &state.warnings.drawn, state.chosen_other().map(|w| &w.area));
         // It says where a storm will be in the next hour, which a forecast further ahead would seem to agree or argue with.
-        engine.path = state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
+        engine.path =
+            state.selected_warning().filter(|_| !state.forecast.on).and_then(|w| Some(Path::new(f.device, w.track.as_ref()?, w.expires, state.camera.scale())));
         engine.couplet = state.rotation_report().map(|(at, _)| Couplet::new(f.device, at, state.couplet()));
         engine.ground.load(f.device, f.queue, &state.tiles, state.detailed_ground());
         f.prepare_ui();

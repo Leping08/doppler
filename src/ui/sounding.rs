@@ -5,8 +5,8 @@ use jiff::Zoned;
 
 use super::*;
 use crate::forecast::MODELS;
-use crate::recovery::now_ms;
 use crate::forecast::field::Field;
+use crate::recovery::now_ms;
 use crate::sounding::example::{self, Example};
 use crate::sounding::profile::{Freezing, Lift, Profile, speed_from};
 use crate::sounding::skewt::{Chart, PRESSURES};
@@ -96,15 +96,7 @@ fn content(s: &State, [w, most]: [f32; 2]) -> El {
     // The diagram has what the rest leaves, within reason.
     let rest = LEGEND_H + 4.0 + lines as f32 * 34.0 + WINDS_H;
     let diagram_h = (most - tall - rest - PAD).clamp(164.0, 330.0).min((most - tall - LEGEND_H - 34.0).max(150.0)).floor();
-    let body = col()
-        .key("sounding-body")
-        .w(w)
-        .shrink()
-        .min_h(0.0)
-        .px(PAD)
-        .pb(PAD)
-        .scroll(ScrollSpec::default())
-        .children(parts(s, shown, [inner, diagram_h]));
+    let body = col().key("sounding-body").w(w).shrink().min_h(0.0).px(PAD).pb(PAD).scroll(ScrollSpec::default()).children(parts(s, shown, [inner, diagram_h]));
     col().w(w).max_h(most).child(head).child(body)
 }
 
@@ -113,7 +105,12 @@ pub fn says(s: &State, now: &Zoned) -> Vec<(String, TextStyle, Color, &'static s
     let t = s.theme;
     let mut says = Vec::new();
     if let Some(shown) = s.soundings.on.as_ref().and_then(|on| on.shown.as_ref()) {
-        says.push((format!("{} forecast for {}", shown.choice.ask.maker.name(), forecast::when(shown.choice.ask.valid_ms(), now)), STRONG, t.ink(), "sounding-from"));
+        says.push((
+            format!("{} forecast for {}", shown.choice.ask.maker.name(), forecast::when(shown.choice.ask.valid_ms(), now)),
+            STRONG,
+            t.ink(),
+            "sounding-from",
+        ));
         says.push((cell(s, shown, now), SMALL, t.soft(), "sounding-cell"));
         says.extend(reasons(s, shown, now).into_iter().zip(["sounding-why", "sounding-run"]).map(|(words, key)| (words, SMALL, t.soft(), key)));
     }
@@ -127,7 +124,13 @@ pub fn parts(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> Vec<El> {
     let mut parts = vec![diagram(s, shown, [w, h]), legend(s, shown, [w, h])];
     parts.extend(lines(s.units, profile, shown.lift.as_ref()).into_iter().map(|line| line_row(t, line)));
     parts.push(winds(s, profile, w));
-    parts.push(text(press("Click elsewhere on the map to move it", "Tap elsewhere on the map to move it")).key("sounding-hint").font(sized(TICK)).color(t.soft()).pt(6.0));
+    parts.push(
+        text(press("Click elsewhere on the map to move it", "Tap elsewhere on the map to move it"))
+            .key("sounding-hint")
+            .font(sized(TICK))
+            .color(t.soft())
+            .pt(6.0),
+    );
     parts
 }
 
@@ -178,7 +181,9 @@ fn reasons(s: &State, shown: &Shown, now: &Zoned) -> Vec<String> {
         // Every forecast in it has air of its own, and an average of them is no air there could be.
         _ if many => reasons.push(format!("This is one forecast, the {maker}, and not the many that {map} puts together on the map")),
         Other::No => {}
-        Other::Parent if map == "HRRR" => reasons.push("The HRRR on the map is read at only a few heights, so this is from the RAP, the coarser model it starts from".to_owned()),
+        Other::Parent if map == "HRRR" => {
+            reasons.push("The HRRR on the map is read at only a few heights, so this is from the RAP, the coarser model it starts from".to_owned())
+        }
         Other::Parent => reasons.push(format!("The {map} on the map is read at only a few heights, so this is from the coarser RAP")),
         Other::FewHeights => reasons.push(format!("The {map} on the map has too few heights for this, so it\u{2019}s from the {maker}")),
         Other::OffRap => reasons.push(format!("This spot is outside the RAP\u{2019}s area, so it\u{2019}s from the {maker}")),
@@ -190,7 +195,9 @@ fn reasons(s: &State, shown: &Shown, now: &Zoned) -> Vec<String> {
     match choice.older {
         Older::No => {}
         // An older run's files are more likely gone than still to come.
-        Older::NotOut => reasons.push(format!("The {maker} doesn\u{2019}t have this hour from the {run}{}", if s.forecast.chosen_run().is_some() { "" } else { " yet" })),
+        Older::NotOut => {
+            reasons.push(format!("The {maker} doesn\u{2019}t have this hour from the {run}{}", if s.forecast.chosen_run().is_some() { "" } else { " yet" }))
+        }
         Older::TooShort => reasons.push(format!("In the {maker}, the {run} stops short of this hour")),
     }
     reasons
@@ -223,7 +230,9 @@ fn standing(s: &State, now: &Zoned) -> Option<(String, bool)> {
         Status::Loading => (format!("Loading the air above this spot for {wanted}"), false),
         Status::NotOut => (format!("{wanted} isn\u{2019}t out yet{still}"), true),
         Status::Damaged => (format!("NOAA\u{2019}s file for {wanted} couldn\u{2019}t be read{still}"), true),
-        Status::Nothing => (press("The model has nothing for this spot. Click somewhere else", "The model has nothing for this spot. Tap somewhere else").to_owned(), true),
+        Status::Nothing => {
+            (press("The model has nothing for this spot. Click somewhere else", "The model has nothing for this spot. Tap somewhere else").to_owned(), true)
+        }
         Status::Offline => (format!("{}{still}", forecast::trouble(s).trim_end_matches('.')), true),
         Status::ShutOut => (format!("NOAA\u{2019}s server is busy and turned this away. Trying again in five minutes{still}"), true),
         Status::NoHour => ("Waiting for the forecast".to_owned(), false),
@@ -338,17 +347,35 @@ fn diagram(s: &State, shown: &Shown, [w, h]: [f32; 2]) -> El {
     area = area.child(picture);
     for up_m in heights(s.units) {
         let Some(y) = profile.hpa_at(up_m).filter(|hpa| *hpa > 104.0).map(|hpa| chart.y(hpa)) else { continue };
-        area = area.child(row().absolute(0.0, y - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown()).items_center().justify_end().child(tick(s.units.height(up_m), t.soft())));
+        area = area.child(
+            row()
+                .absolute(0.0, y - 7.0 * grown())
+                .w(heights_w() - 6.0)
+                .h(14.0 * grown())
+                .items_center()
+                .justify_end()
+                .child(tick(s.units.height(up_m), t.soft())),
+        );
     }
     // Low ground leaves the first height too close for both.
     let clear = profile.hpa_at(heights(s.units)[0]).is_none_or(|hpa| ground_y - chart.y(hpa) > 12.0 * grown());
     if clear {
-        area = area.child(row().absolute(0.0, ground_y - 7.0 * grown()).w(heights_w() - 6.0).h(14.0 * grown()).items_center().justify_end().child(tick("Ground".to_owned(), t.soft())));
+        area = area.child(
+            row()
+                .absolute(0.0, ground_y - 7.0 * grown())
+                .w(heights_w() - 6.0)
+                .h(14.0 * grown())
+                .items_center()
+                .justify_end()
+                .child(tick("Ground".to_owned(), t.soft())),
+        );
     }
     for (temp, [low, _]) in isotherms.iter().filter(|(temp, _)| temp % 20 == 0) {
         if (8.0..plot[0] - 8.0).contains(&low[0]) {
             let color = if *temp == 0 { t.accent() } else { t.soft() };
-            area = area.child(row().absolute(heights_w() + low[0] - 22.0, plot[1] + 2.0).w(44.0).justify_center().child(tick(s.units.temperature(*temp as f64), color)));
+            area = area.child(
+                row().absolute(heights_w() + low[0] - 22.0, plot[1] + 2.0).w(44.0).justify_center().child(tick(s.units.temperature(*temp as f64), color)),
+            );
         }
     }
     area.child(barbs(s, profile, &chart, plot[1]).absolute(heights_w() + plot[0], 0.0))
@@ -405,7 +432,11 @@ fn barbs(s: &State, profile: &Profile, chart: &Chart, h: f32) -> El {
             shape = shape.fill(flag.map(place).to_vec(), color);
         }
     }
-    el().key("sounding-barbs").w(BARBS_W).h(h).help("The wind at each height. A staff points to where it blows from: a long stroke is 10 knots, a short one 5, a flag 50").child(canvas(shape).size(BARBS_W, h).inert())
+    el().key("sounding-barbs")
+        .w(BARBS_W)
+        .h(h)
+        .help("The wind at each height. A staff points to where it blows from: a long stroke is 10 knots, a short one 5, a flag 50")
+        .child(canvas(shape).size(BARBS_W, h).inert())
 }
 
 /// What the lines are, or while the pointer is over them, what they say there.
@@ -457,7 +488,13 @@ struct Line {
 }
 
 fn line_row(t: Theme, line: Line) -> El {
-    let top = row().w_full().gap(8.0).items_center().child(text(line.name).font(sized(SMALL)).color(t.soft())).child(spacer()).child(text(line.value).font(sized(STRONG)).color(t.ink()));
+    let top = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(text(line.name).font(sized(SMALL)).color(t.soft()))
+        .child(spacer())
+        .child(text(line.value).font(sized(STRONG)).color(t.ink()));
     col().key(line.name).w_full().py(2.0).gap(1.0).child(top).child(text(line.detail).font(sized(TICK)).color(t.soft()).wrap().w_full())
 }
 
@@ -488,7 +525,12 @@ fn freezing(units: Units, profile: &Profile) -> Line {
         }
         Freezing::WarmLayer { from_m, to_m, warmest_c, .. } => {
             let below = if ground_c <= 0.0 { "freezing air at the ground" } else { "a freezing layer" };
-            let detail = format!("Warm nose of {} from {} to {}, over {below}. Snow melts in it and may freeze again", units.temperature(warmest_c), units.height(from_m), units.height(to_m));
+            let detail = format!(
+                "Warm nose of {} from {} to {}, over {below}. Snow melts in it and may freeze again",
+                units.temperature(warmest_c),
+                units.height(from_m),
+                units.height(to_m)
+            );
             line("Warm layer aloft".to_owned(), detail)
         }
     }
@@ -516,7 +558,11 @@ fn cap(units: Units, lift: &Lift) -> Line {
         _ => "A strong cap",
     };
     let free = lift.free.map_or_else(String::new, |[free, _]| format!(" \u{b7} rises freely from {}", units.height(free.up_m)));
-    Line { name: "What holds it back", value: value.to_owned(), detail: format!("CIN {:.0} J/kg \u{b7} cloud base {}{free}", lift.cap, units.height(lift.cloud.up_m)) }
+    Line {
+        name: "What holds it back",
+        value: value.to_owned(),
+        detail: format!("CIN {:.0} J/kg \u{b7} cloud base {}{free}", lift.cap, units.height(lift.cloud.up_m)),
+    }
 }
 
 /// How the wind changes from the ground to 6 km up, and which way it turns in the lowest 3.
@@ -552,7 +598,8 @@ fn turning(units: Units, profile: &Profile) -> Option<Line> {
 fn winds(s: &State, profile: &Profile, inner: f32) -> El {
     const SIZE: f32 = 92.0;
     let (t, units) = (s.theme, s.units);
-    let marks: Vec<(f64, [f64; 2])> = std::iter::once(0.0).chain(heights(units).into_iter().take(4)).filter_map(|up_m| Some((up_m, profile.wind_at(up_m)?))).collect();
+    let marks: Vec<(f64, [f64; 2])> =
+        std::iter::once(0.0).chain(heights(units).into_iter().take(4)).filter_map(|up_m| Some((up_m, profile.wind_at(up_m)?))).collect();
     if marks.is_empty() {
         return el();
     }
@@ -569,7 +616,8 @@ fn winds(s: &State, profile: &Profile, inner: f32) -> El {
         if radius > fastest {
             break;
         }
-        let circle: Vec<[f32; 2]> = (0..=48).map(|i| (i as f64 / 48.0 * std::f64::consts::TAU).sin_cos()).map(|(sin, cos)| place([sin * radius, cos * radius])).collect();
+        let circle: Vec<[f32; 2]> =
+            (0..=48).map(|i| (i as f64 / 48.0 * std::f64::consts::TAU).sin_cos()).map(|(sin, cos)| place([sin * radius, cos * radius])).collect();
         shape = shape.stroke(circle, 0.8, t.tint(0.16));
     }
     let half = SIZE / 2.0;
@@ -590,7 +638,15 @@ fn winds(s: &State, profile: &Profile, inner: f32) -> El {
     for (i, (up_m, wind)) in marks.iter().enumerate().rev() {
         let name = if *up_m == 0.0 { "At the ground".to_owned() } else { units.height(*up_m) };
         list = list.child(
-            row().w_full().h(17.0 * grown()).gap(7.0).items_center().child(dot(6.0, color(i))).child(text(name).font(sized(SMALL)).color(t.soft())).child(spacer()).child(text(blowing(units, *wind)).font(sized(SMALL)).color(t.ink())),
+            row()
+                .w_full()
+                .h(17.0 * grown())
+                .gap(7.0)
+                .items_center()
+                .child(dot(6.0, color(i)))
+                .child(text(name).font(sized(SMALL)).color(t.soft()))
+                .child(spacer())
+                .child(text(blowing(units, *wind)).font(sized(SMALL)).color(t.ink())),
         );
     }
     col().key("sounding-winds").w(inner).pt(6.0).gap(5.0).child(rule(t)).child(row().w_full().gap(14.0).items_center().child(graph).child(list))
@@ -637,7 +693,7 @@ pub fn scene_live(s: &mut State, model: &str, hours: i64) {
 mod tests {
     use super::*;
     use crate::forecast::{HOUR_MS, Run};
-    use crate::sounding::source::{Want, Choice, Maker};
+    use crate::sounding::source::{Choice, Maker, Want};
 
     const HIGH_PLAINS: &str = "2026-12-26T09:20[America/Denver]";
 
@@ -689,7 +745,10 @@ mod tests {
 
     #[test]
     fn an_older_run_never_stands_in_unsaid() {
-        for (older, words) in [(Older::NotOut, ["The RAP doesn\u{2019}t have this hour from the ", " run on the map yet"]), (Older::TooShort, ["In the RAP, the ", " run on the map stops short of this hour"])] {
+        for (older, words) in [
+            (Older::NotOut, ["The RAP doesn\u{2019}t have this hour from the ", " run on the map yet"]),
+            (Older::TooShort, ["In the RAP, the ", " run on the map stops short of this hour"]),
+        ] {
             let said = why(|choice| choice.older = older);
             assert!(said.len() == 2 && said[1].starts_with(words[0]) && said[1].ends_with(words[1]), "{said:?}");
         }
@@ -741,7 +800,16 @@ mod tests {
         };
         let stormy = read(Example::Stormy, Units::default());
         let said: Vec<&str> = stormy.iter().map(|line| line.0.as_str()).collect();
-        assert_eq!(said, ["Freezing: Above 11,900 ft", "Storm energy: Extreme", "What holds it back: A weak cap", "Wind: Turns clockwise, much stronger aloft", "Moisture: 1.1 in if it all fell"]);
+        assert_eq!(
+            said,
+            [
+                "Freezing: Above 11,900 ft",
+                "Storm energy: Extreme",
+                "What holds it back: A weak cap",
+                "Wind: Turns clockwise, much stronger aloft",
+                "Moisture: 1.1 in if it all fell"
+            ]
+        );
         assert!(stormy[1].1.starts_with("Most-unstable CAPE 4,") && stormy[2].1.starts_with("CIN 39 J/kg"), "{stormy:?}");
         let capped = read(Example::Capped, scenes::METRIC);
         assert_eq!((capped[1].0.as_str(), capped[2].0.as_str()), ("Storm energy: Strong", "What holds it back: A strong cap"));

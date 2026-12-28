@@ -11,9 +11,9 @@ use rune::{NetworkKind, NetworkStatus, PowerEvent, Tx};
 
 use crate::feed::Want;
 use crate::layers::Layer;
-use crate::polling::Show;
 use crate::net::Client;
 use crate::palette::Moment;
+use crate::polling::Show;
 use crate::sweep::{Format, Scan, Sweep};
 use crate::{Link, State, alerts, limits, platform, rainfall};
 
@@ -341,7 +341,12 @@ pub fn outage(s: &mut State) {
     }
     sweep.newest_ms = last;
     let sweep = std::sync::Arc::new(sweep);
-    let scan = |back: i64| Scan { id: ((9 - back) as u64, 0), tilt: s.radar.tilt, start_ms: last - back * 5 * 60_000, sweeps: [Some(sweep.clone()), None, None, None, None] };
+    let scan = |back: i64| Scan {
+        id: ((9 - back) as u64, 0),
+        tilt: s.radar.tilt,
+        start_ms: last - back * 5 * 60_000,
+        sweeps: [Some(sweep.clone()), None, None, None, None],
+    };
     s.radar.scans = (0..9).rev().map(scan).collect();
     s.radar.tilts = vec![s.radar.tilt];
     let (lat, lon, ends) = (s.site.at.lat(), s.site.at.lon(), jiff::Timestamp::from_millisecond(now_ms() + 9 * 60_000).unwrap_or_default());
