@@ -57,7 +57,7 @@ impl Drift {
         }
         let flow = |(i, main): (usize, &Sheet)| {
             // Infrared says how the clouds move by night, and helps by day.
-            let pair = |layer: Layer| nth(from, layer, i).zip(nth(to, layer, i)).filter(|(a, b)| a.ground == b.ground);
+            let pair = |layer: Layer| from.sheet(layer, i).zip(to.sheet(layer, i)).filter(|(a, b)| a.ground == b.ground);
             let stacks: Vec<[Stack; 2]> =
                 [Layer::Main, Layer::Tops].into_iter().filter_map(pair).map(|(a, b)| [a, b].map(|sheet| Stack::new(sheet, main.ground))).collect();
             // One still coarse may have none that the other does.
@@ -95,10 +95,6 @@ fn blend(moves: &[[f32; 2]], cols: usize, rows: usize, [x, y]: [f32; 2]) -> [f32
 
 fn mains(p: &Picture) -> impl Iterator<Item = &Sheet> {
     p.sheets.iter().filter(|s| s.layer == Layer::Main)
-}
-
-fn nth(p: &Picture, layer: Layer, i: usize) -> Option<&Sheet> {
-    p.sheets.iter().filter(|s| s.layer == layer).nth(i)
 }
 
 /// Whether two pictures show the same ground from the same satellites, so that one can turn into the other.
@@ -287,7 +283,7 @@ impl Field {
                 *at = to.map(|v| v * held);
             }
         }
-        self.moves = self.is_settled(&said);
+        self.moves = self.untorn(&said);
         let trusted = parallel(&shares, |share| {
             Ok((share.start * cols..share.end * cols).map(|i| trust(pairs, size, middle(i), self.moves[i])).collect::<Vec<[f32; 2]>>())
         });
@@ -326,7 +322,7 @@ impl Field {
     }
 
     /// The same without any that stand out from all those around them, so that nothing tears.
-    fn is_settled(&self, said: &[Said]) -> Vec<[f32; 2]> {
+    fn untorn(&self, said: &[Said]) -> Vec<[f32; 2]> {
         let middle = |i: usize, way: usize| {
             let mut near: Vec<f32> = self.near(i).map(|(n, _)| self.moves[n][way]).collect();
             near.sort_unstable_by(f32::total_cmp);

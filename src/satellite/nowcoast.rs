@@ -53,81 +53,82 @@ impl Feed {
             Feed::Visible => Scale::Light,
         }
     }
-}
 
-fn layer(feed: Feed) -> &'static str {
-    match feed {
-        Feed::Infrared => "goes_longwave_imagery",
-        Feed::Vapor => "goes_water_vapor_imagery",
-        Feed::Visible => "goes_visible_imagery",
+    /// What the service calls it.
+    fn name(self) -> &'static str {
+        match self {
+            Feed::Infrared => "goes_longwave_imagery",
+            Feed::Vapor => "goes_water_vapor_imagery",
+            Feed::Visible => "goes_visible_imagery",
+        }
     }
-}
 
-fn service(feed: Feed) -> String {
-    format!("https://nowcoast.noaa.gov/geoserver/satellite/{}/ows?service=WMS&version=1.3.0", layer(feed))
+    fn service(self) -> String {
+        format!("https://nowcoast.noaa.gov/geoserver/satellite/{}/ows?service=WMS&version=1.3.0", self.name())
+    }
+
+    /// What the service's greys measure, from comparing its pictures with the files they were made from on
+    /// 26 December 2026: degrees Celsius, or the share of an overhead sun's light sent back. Its water
+    /// vapor is channel 8, which sees a little higher than channel 9, and is black where that's driest.
+    fn greys(self) -> &'static [(f32, f32)] {
+        match self {
+            Feed::Infrared => &[
+                (0.0, 44.0),
+                (66.0, 20.9),
+                (82.0, 15.3),
+                (98.0, 9.3),
+                (114.0, 2.9),
+                (130.0, -3.2),
+                (146.0, -10.7),
+                (162.0, -19.3),
+                (178.0, -28.5),
+                (194.0, -38.5),
+                (225.0, -60.0),
+                (255.0, -84.0),
+            ],
+            Feed::Vapor => &[
+                (0.0, -9.9),
+                (18.0, -14.3),
+                (34.0, -16.9),
+                (50.0, -19.5),
+                (66.0, -21.4),
+                (82.0, -23.3),
+                (98.0, -27.1),
+                (114.0, -31.3),
+                (130.0, -37.0),
+                (146.0, -44.8),
+                (200.0, -66.0),
+                (255.0, -88.0),
+            ],
+            Feed::Visible => &[
+                (0.0, 0.0),
+                (34.0, 0.029),
+                (50.0, 0.066),
+                (66.0, 0.107),
+                (82.0, 0.156),
+                (98.0, 0.209),
+                (114.0, 0.264),
+                (130.0, 0.327),
+                (146.0, 0.387),
+                (162.0, 0.449),
+                (178.0, 0.505),
+                (255.0, 0.95),
+            ],
+        }
+    }
+
+    fn measured(self, grey: u8) -> f32 {
+        let (greys, grey) = (self.greys(), grey as f32);
+        let next = greys.partition_point(|g| g.0 <= grey).clamp(1, greys.len() - 1);
+        let ((a, low), (b, high)) = (greys[next - 1], greys[next]);
+        low + (high - low) * (grey - a) / (b - a)
+    }
 }
 
 /// The finest pixel worth asking for, and how far from its centre a picture reaches at least, in
 /// metres. Up close more ground costs little.
 fn grain(kind: Kind) -> (f64, f64) {
     if kind.needs_sun() { (600.0, 200_000.0) } else { (1500.0, 500_000.0) }
-}
-
-/// What the service's greys measure, from comparing its pictures with the files they were made from on
-/// 26 December 2026: degrees Celsius, or the share of an overhead sun's light sent back. Its water
-/// vapor is channel 8, which sees a little higher than channel 9, and is black where that's driest.
-fn greys(feed: Feed) -> &'static [(f32, f32)] {
-    match feed {
-        Feed::Infrared => &[
-            (0.0, 44.0),
-            (66.0, 20.9),
-            (82.0, 15.3),
-            (98.0, 9.3),
-            (114.0, 2.9),
-            (130.0, -3.2),
-            (146.0, -10.7),
-            (162.0, -19.3),
-            (178.0, -28.5),
-            (194.0, -38.5),
-            (225.0, -60.0),
-            (255.0, -84.0),
-        ],
-        Feed::Vapor => &[
-            (0.0, -9.9),
-            (18.0, -14.3),
-            (34.0, -16.9),
-            (50.0, -19.5),
-            (66.0, -21.4),
-            (82.0, -23.3),
-            (98.0, -27.1),
-            (114.0, -31.3),
-            (130.0, -37.0),
-            (146.0, -44.8),
-            (200.0, -66.0),
-            (255.0, -88.0),
-        ],
-        Feed::Visible => &[
-            (0.0, 0.0),
-            (34.0, 0.029),
-            (50.0, 0.066),
-            (66.0, 0.107),
-            (82.0, 0.156),
-            (98.0, 0.209),
-            (114.0, 0.264),
-            (130.0, 0.327),
-            (146.0, 0.387),
-            (162.0, 0.449),
-            (178.0, 0.505),
-            (255.0, 0.95),
-        ],
-    }
-}
-
-fn measured(feed: Feed, grey: u8) -> f32 {
-    let (greys, grey) = (greys(feed), grey as f32);
-    let next = greys.partition_point(|g| g.0 <= grey).clamp(1, greys.len() - 1);
-    let ((a, low), (b, high)) = (greys[next - 1], greys[next]);
-    low + (high - low) * (grey - a) / (b - a)
 }
 
 /// The ground a picture covers, and its pixels across and down.
@@ -177,7 +178,7 @@ impl Frame {
         let [north, south] = [self.area.min.y, self.area.max.y].map(|y| (1.0 - y * 2.0) * HALF_WORLD_M);
         // As the service lists it: one written any other way counts as a near miss.
         let time = jiff::Timestamp::from_millisecond(ms)?.strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
-        let (service, layer, cols, rows) = (service(feed), layer(feed), self.cols, self.rows);
+        let (service, layer, cols, rows) = (feed.service(), feed.name(), self.cols, self.rows);
         Ok(format!(
             "{service}&request=GetMap&layers={layer}&styles=&crs=EPSG:3857&format=image/png&transparent=true\
              &width={cols}&height={rows}&bbox={west:.0},{south:.0},{east:.0},{north:.0}&time={time}"
@@ -187,16 +188,15 @@ impl Frame {
 
 /// The times the service has pictures from, oldest first.
 pub fn list(client: &Client, feed: Feed) -> Result<Vec<i64>> {
-    let (_, body) = client.answer(&format!("{}&request=GetCapabilities", service(feed)), MOST_LISTING_BYTES)?;
+    let (_, body) = client.answer(&format!("{}&request=GetCapabilities", feed.service()), MOST_LISTING_BYTES)?;
     times(&String::from_utf8(body)?)
 }
 
-/// `first` says it's what the picture mostly shows, and not infrared to go with that.
-pub fn fetch(client: &Client, frame: Frame, feed: Feed, ms: i64, first: bool) -> Result<Sheet> {
+pub fn fetch(client: &Client, frame: Frame, feed: Feed, ms: i64, layer: Layer) -> Result<Sheet> {
     let (headers, body) = client.answer(&frame.url(feed, ms)?, MOST_PICTURE_BYTES)?;
     let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default();
     check(ms, header("content-type"), header("warning"), &body)?;
-    Ok(Sheet::new(if first { Layer::Main } else { Layer::Tops }, Ground::Map(frame), decode(&body, frame, feed, ms)?))
+    Ok(Sheet::new(layer, Ground::Map(frame), decode(&body, frame, feed, ms)?))
 }
 
 /// The times in the service's description of itself, oldest first.
@@ -230,19 +230,8 @@ fn check(ms: i64, content_type: &str, warning: &str, body: &[u8]) -> Result<()> 
 }
 
 fn decode(png: &[u8], frame: Frame, feed: Feed, ms: i64) -> Result<Codes> {
-    const MOST_GREY_OFF: u8 = 8;
-    let mut decoder = png::Decoder::new_with_limits(Cursor::new(png), png::Limits { bytes: 32 << 20 });
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    // Before anything is set aside for its pixels.
-    let info = decoder.read_header_info()?;
-    if (info.width as usize, info.height as usize) != (frame.cols, frame.rows) {
-        return Err("the picture is the wrong size".into());
-    }
-    let mut reader = decoder.read_info()?;
-    let samples = reader.output_color_type().0.samples();
-    let mut pixels = vec![0; reader.output_buffer_size().ok_or("the picture is too big")?];
-    reader.next_frame(&mut pixels)?;
-    let values: [f32; 256] = std::array::from_fn(|grey| measured(feed, grey as u8));
+    let (pixels, samples) = unpack(png, frame)?;
+    let values: [f32; 256] = std::array::from_fn(|grey| feed.measured(grey as u8));
     let Area { min, max } = frame.area;
     let light = Sunlight::over(ms, |x, y| {
         let p = Point { x: min.x + (max.x - min.x) * x, y: min.y + (max.y - min.y) * y };
@@ -251,24 +240,12 @@ fn decode(png: &[u8], frame: Frame, feed: Feed, ms: i64) -> Result<Codes> {
     let share = |i: usize, count: usize| (i as f32 + 0.5) / count as f32;
     let mut codes = Vec::with_capacity(frame.cols * frame.rows);
     for (i, pixel) in pixels.chunks_exact(samples).enumerate() {
-        let (grey, alpha) = match *pixel {
-            [grey] => (grey, 255),
-            [grey, alpha] => (grey, alpha),
-            [r, g, b, ref rest @ ..] => {
-                let (low, high) = (r.min(g).min(b), r.max(g).max(b));
-                let alpha = rest.first().copied().unwrap_or(255);
-                if alpha > 0 && high - low > MOST_GREY_OFF {
-                    return Err("the picture is in colour, so its greys can't be trusted".into());
-                }
-                (g, alpha)
-            }
-            _ => return Err("the picture has no pixels".into()),
-        };
+        let (grey, alpha) = grey_and_alpha(pixel)?;
         let value = values[grey as usize];
         codes.push(match feed {
             _ if alpha < 128 => NO_DATA,
             Feed::Visible => light.code(value, share(i % frame.cols, frame.cols), share(i / frame.cols, frame.rows)).unwrap_or(DARK),
-            _ => feed.scale().code(value),
+            Feed::Infrared | Feed::Vapor => feed.scale().code(value),
         });
     }
     if codes.len() != frame.cols * frame.rows {
@@ -278,6 +255,38 @@ fn decode(png: &[u8], frame: Frame, feed: Feed, ms: i64) -> Result<Codes> {
         return Err("the picture is blank".into());
     }
     Ok(if feed == Feed::Visible { Codes::Bytes(codes.into_iter().map(|c| c as u8).collect()) } else { Codes::Deep(codes) })
+}
+
+/// A picture's bytes, and how many each pixel has.
+fn unpack(png: &[u8], frame: Frame) -> Result<(Vec<u8>, usize)> {
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(png), png::Limits { bytes: 32 << 20 });
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    // Before anything is set aside for its pixels.
+    let info = decoder.read_header_info()?;
+    if (info.width as usize, info.height as usize) != (frame.cols, frame.rows) {
+        return Err("the picture is the wrong size".into());
+    }
+    let mut reader = decoder.read_info()?;
+    let mut pixels = vec![0; reader.output_buffer_size().ok_or("the picture is too big")?];
+    reader.next_frame(&mut pixels)?;
+    Ok((pixels, reader.output_color_type().0.samples()))
+}
+
+fn grey_and_alpha(pixel: &[u8]) -> Result<(u8, u8)> {
+    const MOST_GREY_OFF: u8 = 8;
+    match *pixel {
+        [grey] => Ok((grey, 255)),
+        [grey, alpha] => Ok((grey, alpha)),
+        [r, g, b, ref rest @ ..] => {
+            let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+            let alpha = rest.first().copied().unwrap_or(255);
+            if alpha > 0 && high - low > MOST_GREY_OFF {
+                return Err("the picture is in colour, so its greys can't be trusted".into());
+            }
+            Ok((g, alpha))
+        }
+        [] => Err("the picture has no pixels".into()),
+    }
 }
 
 #[cfg(test)]
@@ -378,7 +387,7 @@ mod tests {
         let [warm, cold, gap, coldest] = [0, 1, 2, 3].map(|i| codes.get(i));
         assert!(warm > DARK && warm < cold && cold < coldest, "black is warm, not missing");
         assert_eq!(gap, NO_DATA);
-        assert_eq!(cold, Scale::Tops.code(measured(Feed::Infrared, 200)));
+        assert_eq!(cold, Scale::Tops.code(Feed::Infrared.measured(200)));
     }
 
     #[test]

@@ -248,10 +248,21 @@ impl<F: Fn(u64, usize) -> Result<Vec<u8>>> File<F> {
         Ok(values)
     }
 
-    /// Hands each object in a heap to `see`, by way of the index of their names.
+    /// Hands each object in a heap to `see`, by way of the index of their names, until it says it's seen enough.
     fn search(&mut self, heap: u64, index: u64, mut see: impl FnMut(&[u8]) -> Result<bool>) -> Result<()> {
-        const MOST: usize = 4096;
         let heap = self.heap(heap)?;
+        for id in self.ids(index)? {
+            let object = self.object(&heap, &id)?;
+            if see(&object)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// What an index of names has for each: where its object is in the heap.
+    fn ids(&mut self, index: u64) -> Result<Vec<Vec<u8>>> {
+        const MOST: usize = 4096;
         let head = self.bytes(index, 34)?;
         let mut b = Bytes(&head);
         b.sign(b"BTHD\0")?;
@@ -294,13 +305,7 @@ impl<F: Fn(u64, usize) -> Result<Vec<u8>>> File<F> {
             b.take(2)?;
             gather(&mut b, count)?;
         }
-        for id in ids {
-            let object = self.object(&heap, &id)?;
-            if see(&object)? {
-                break;
-            }
-        }
-        Ok(())
+        Ok(ids)
     }
 
     fn heap(&mut self, at: u64) -> Result<Heap> {
@@ -440,9 +445,10 @@ impl Grid {
         }
         // Every low byte comes before every high one, which packs better.
         let (low, high) = raw.split_at(count);
-        Ok(match self.shuffled {
-            true => low.iter().zip(high).map(|(&l, &h)| u16::from_le_bytes([l, h])).collect(),
-            false => raw.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect(),
+        Ok(if self.shuffled {
+            low.iter().zip(high).map(|(&l, &h)| u16::from_le_bytes([l, h])).collect()
+        } else {
+            raw.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
         })
     }
 }

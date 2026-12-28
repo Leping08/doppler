@@ -55,12 +55,15 @@ impl State {
     }
 
     pub fn cloud_history(&self) -> History {
-        match () {
-            _ if self.has_cloud_hour() => History::Complete,
-            _ if self.satellite.failing || !self.is_online() => History::Failed,
-            _ if self.wants_cloud_hour() => History::Loading,
+        if self.has_cloud_hour() {
+            History::Complete
+        } else if self.satellite.failing || !self.is_online() {
+            History::Failed
+        } else if self.wants_cloud_hour() {
+            History::Loading
+        } else {
             // Nothing is on its way until someone looks at the past.
-            _ => History::Complete,
+            History::Complete
         }
     }
 
