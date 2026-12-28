@@ -287,7 +287,7 @@ fn pace(s: &State) -> El {
         }))
     });
     let newest = (!s.forecast.on).then(|| {
-        group(t).child(line(t, "newest", "Back to now", None, !s.at_newest()).on_press(|s: &mut State| {
+        group(t).child(line(t, "newest", "Back to now", None, !s.is_at_newest()).on_press(|s: &mut State| {
             s.show_newest();
             s.close_menu();
         }))
@@ -387,7 +387,7 @@ fn solidity(s: &State) -> El {
 
 fn tools(s: &State) -> El {
     let t = s.theme;
-    let brings_back = s.radar_hidden().then(|| "Shows the radar".to_owned());
+    let brings_back = s.is_radar_hidden().then(|| "Shows the radar".to_owned());
     let tool = |command: Command, about: &str| {
         let can = s.can(command) && (command != Command::Compare || is_sideways(s));
         let about = match command {

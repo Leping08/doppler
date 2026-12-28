@@ -178,7 +178,7 @@ impl State {
     /// same ID isn't taken for it. A past time can still show it.
     pub fn forget_lost_cell(&mut self) {
         let kept = |id: &String| self.cells.volumes.last().is_none_or(|v| v.cells.iter().any(|c| c.id == *id));
-        if self.at_newest() && !self.cells.selected.as_ref().is_none_or(kept) {
+        if self.is_at_newest() && !self.cells.selected.as_ref().is_none_or(kept) {
             self.cells.selected = None;
         }
     }
@@ -200,7 +200,7 @@ impl State {
             return Some(Showing::Loading);
         }
         let volumes = &self.cells.volumes;
-        Some(match self.shown_ms().filter(|_| !self.at_newest()) {
+        Some(match self.shown_ms().filter(|_| !self.is_at_newest()) {
             Some(shown) => match volumes.iter().rfind(|v| v.ms <= shown + SLACK_MS).filter(|v| shown - v.ms < GAP_MS) {
                 Some(volume) => Showing::Volume(volume),
                 None if !self.cells.complete && self.cells.link != Some(Link::Offline) => Showing::Loading,
@@ -222,8 +222,8 @@ impl State {
     }
 
     /// The cells on show are the newest there are, and old.
-    pub fn cells_are_old(&self, volume: &Volume) -> bool {
-        self.at_newest() && now_ms() - volume.ms > OLD_MS
+    pub fn are_cells_old(&self, volume: &Volume) -> bool {
+        self.is_at_newest() && now_ms() - volume.ms > OLD_MS
     }
 
     pub fn selected_cell(&self) -> Option<&Cell> {
@@ -232,7 +232,7 @@ impl State {
     }
 
     /// Whether every cell is loaded, or known not to be coming.
-    pub fn cells_settled(&self) -> bool {
+    pub fn is_cells_settled(&self) -> bool {
         !self.layers.cells || self.is_satellite_view() || self.national || self.staged || self.cells.complete || self.cells.link == Some(Link::Offline)
     }
 

@@ -198,7 +198,7 @@ pub struct Layer {
 impl State {
     /// The time the sun is shown for: now, or that of a past scan or a forecast while one is on show.
     pub fn sun_ms(&self) -> i64 {
-        let past = self.shown_ms().filter(|_| !self.at_newest());
+        let past = self.shown_ms().filter(|_| !self.is_at_newest());
         self.sun.staged_ms.or(self.forecast_ms()).or(past).unwrap_or_else(now_ms)
     }
 
@@ -257,7 +257,7 @@ impl State {
     pub fn find_sun_zone(&mut self) {
         const NEAR_M: f64 = 25_000.0;
         let still = self.sun.camera.replace(self.camera) == Some(self.camera);
-        if rune::is_headless() || !still || !self.online() {
+        if rune::is_headless() || !still || !self.is_online() {
             return;
         }
         // The line and the night don't need it.

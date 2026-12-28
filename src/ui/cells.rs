@@ -149,8 +149,8 @@ pub fn note(s: &State) -> Option<(String, bool)> {
 /// The note, and whether it's a warning.
 fn note_words(s: &State, showing: &Showing) -> (String, bool) {
     match showing {
-        Showing::Volume(v) if v.cells.is_empty() => (format!("No storm cells found by the radar at {}", clock(v.ms)), s.cells_are_old(v)),
-        Showing::Volume(v) if v.checked => (format!("Storm cells from {}", clock(v.ms)), s.cells_are_old(v)),
+        Showing::Volume(v) if v.cells.is_empty() => (format!("No storm cells found by the radar at {}", clock(v.ms)), s.are_cells_old(v)),
+        Showing::Volume(v) if v.checked => (format!("Storm cells from {}", clock(v.ms)), s.are_cells_old(v)),
         Showing::Volume(v) => (format!("Storm cells from {}. Rotation data unavailable", clock(v.ms)), true),
         Showing::Loading => ("Loading storm cells".to_owned(), false),
         Showing::Unavailable(None) => ("Storm cells unavailable. Trying again.".to_owned(), true),

@@ -637,7 +637,7 @@ pub fn scene_live(s: &mut State, model: &str, hours: i64) {
 mod tests {
     use super::*;
     use crate::forecast::{HOUR_MS, Run};
-    use crate::sounding::source::{Ask, Choice, Maker};
+    use crate::sounding::source::{Want, Choice, Maker};
 
     const HIGH_PLAINS: &str = "2026-12-26T09:20[America/Denver]";
 
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn asks_and_hours_agree_in_the_scenes() {
         let (s, _) = staged(|_| {});
-        let ask: Ask = s.soundings.on.as_ref().unwrap().shown.as_ref().unwrap().choice.ask;
+        let ask: Want = s.soundings.on.as_ref().unwrap().shown.as_ref().unwrap().choice.ask;
         assert_eq!((Some(ask.valid_ms()), ask.valid_ms() % HOUR_MS), (s.forecast_ms(), 0));
     }
 }

@@ -57,7 +57,7 @@ impl State {
     pub fn cloud_history(&self) -> History {
         match () {
             _ if self.has_cloud_hour() => History::Complete,
-            _ if self.satellite.failing || !self.online() => History::Failed,
+            _ if self.satellite.failing || !self.is_online() => History::Failed,
             _ if self.wants_cloud_hour() => History::Loading,
             // Nothing is on its way until someone looks at the past.
             _ => History::Complete,
@@ -91,14 +91,14 @@ impl State {
 
     /// Playing waits for something to play. A loop that goes through only once waits for all of it.
     pub fn awaits_clouds(&self) -> bool {
-        let once = self.playback.pace.ending == Ending::Stop && self.at_newest();
+        let once = self.playback.pace.ending == Ending::Stop && self.is_at_newest();
         self.clouds_lead() && self.cloud_history() == History::Loading && (once || self.cloud_times().len() < 2)
     }
 
     /// Where the timeline ends, given the newest picture that's here. While the hour loads around a past time on show, newer
     /// ones are still to come.
     pub fn cloud_end(&self, newest: i64) -> i64 {
-        let whole = self.at_newest() || self.is_playing() || self.has_cloud_hour();
+        let whole = self.is_at_newest() || self.is_playing() || self.has_cloud_hour();
         if !self.clouds_lead() || whole { newest } else { newest.max(now_ms() - 2 * STEP_MS) }
     }
 
@@ -244,7 +244,7 @@ mod tests {
         assert!(matches!(s.satellite_status(), Some(Status::Shown { between: true, .. })));
         assert!(crate::ui::about_clouds(&s).0.contains("stimated between pictures"));
         // At the end they rest on the newest picture, and don't run back through the hour to start over.
-        while !s.at_newest() {
+        while !s.is_at_newest() {
             s.now = s.playback.next_frame.unwrap();
             s.play_loop();
         }
@@ -311,7 +311,7 @@ mod tests {
     fn a_loop_that_rocks_glides_back_as_it_came() {
         let (mut s, first) = playing();
         s.playback.pace.ending = Ending::Rock;
-        while !s.at_newest() {
+        while !s.is_at_newest() {
             s.now = s.playback.next_frame.unwrap();
             s.play_loop();
         }
@@ -340,7 +340,7 @@ mod tests {
             if ending == Ending::Stop {
                 assert!(s.frame_index() < 3, "it waited, so as to go through all of it");
                 (0..13).for_each(|_| wait(&mut s));
-                assert!(!s.is_playing() && s.at_newest());
+                assert!(!s.is_playing() && s.is_at_newest());
             }
         }
     }

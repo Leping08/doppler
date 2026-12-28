@@ -268,7 +268,7 @@ impl State {
     pub fn slice(&self, size: [usize; 2]) -> Option<Arc<Slice>> {
         let section = self.sectioning()?;
         let (from, to) = section.line.from.zip(section.line.to)?;
-        let shown = if self.at_newest() { None } else { self.scan() };
+        let shown = if self.is_at_newest() { None } else { self.scan() };
         let sweeps = choose(&self.radar.scans, shown, self.product.moment());
         let view = View { from, to, product: self.product, unfold: self.unfold, smooth: self.smooth, motion: self.motion_removed(self.product), theme: self.theme, size };
         let mut last = section.last.borrow_mut();

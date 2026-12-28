@@ -137,7 +137,7 @@ fn shown_time(s: &State) -> El {
     let t = s.theme;
     let Some(ms) = s.shown_ms() else { return el() };
     let time = jiff::Timestamp::from_millisecond(ms).unwrap_or_default();
-    let (color, note) = match (s.at_newest(), s.is_live()) {
+    let (color, note) = match (s.is_at_newest(), s.is_live()) {
         (true, true) => (t.live(), s.age().filter(|_| is_narrow(s)).map_or_else(|| "Live".to_owned(), |age| format!("Live \u{b7} {}", ago(age)))),
         (true, false) => (t.amber(), s.age().map_or_else(|| "Latest".to_owned(), ago)),
         (false, _) => (t.amber(), ago((jiff::Timestamp::now().as_second() - time.as_second()).max(0))),
@@ -158,7 +158,7 @@ pub fn time_button(s: &State, ms: i64, note: String, color: Color, what: &str) -
         .gap(8.0)
         .items_center()
         .radius(8.0)
-        .hover(t.tint(if s.at_newest() { 0.0 } else { 0.05 }))
+        .hover(t.tint(if s.is_at_newest() { 0.0 } else { 0.05 }))
         .focusable(true)
         .on_press(State::show_newest)
         .child(text(clock).font(CLOCK).color(t.ink()))
@@ -279,7 +279,7 @@ pub fn probe(s: &State, product: Product) -> Option<Probe> {
 pub fn beam_m(s: &State, at: geo::Point) -> Option<f64> {
     let metres = geo::distance_bearing(s.site.at, at).0;
     // Either half's will do: they're scanned at the same tilt.
-    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && !s.radar_hidden() && metres < RANGE_M)?;
+    let sweep = s.sweep().or(s.sweep_in(s.focus().across())).filter(|_| !s.national && !s.is_radar_hidden() && metres < RANGE_M)?;
     Some(sweep.beam_height_m(metres) + s.site.elevation_m as f64)
 }
 
@@ -296,7 +296,7 @@ pub fn nearest_city(at: geo::Point) -> &'static geo::Place {
 }
 
 fn readout(s: &State) -> El {
-    let unsure = s.product == Product::StormRelative && motion_unknown(s);
+    let unsure = s.product == Product::StormRelative && is_motion_unknown(s);
     let t = s.theme;
     let echo = |v: Option<f32>| v.map_or_else(|| "No echo".to_owned(), |v| s.shown_product().format(v, s.units));
     let (value, detail) = match (probe(s, s.product), s.sweep()) {
@@ -319,7 +319,7 @@ fn readout(s: &State) -> El {
 }
 
 /// A product on show takes off the storm's motion, and there's none to take: it's plain velocity.
-pub fn motion_unknown(s: &State) -> bool {
+pub fn is_motion_unknown(s: &State) -> bool {
     !s.national && s.products().contains(&Product::StormRelative) && s.storm_motion().is_none()
 }
 

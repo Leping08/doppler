@@ -330,7 +330,7 @@ pub struct Hurricanes {
 
 impl Hurricanes {
     /// The list has answered, or won't soon.
-    pub fn settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.heard_ms.is_some() || self.failed
     }
 
@@ -393,7 +393,7 @@ impl State {
 
     /// `None` while the layer is off.
     pub fn hurricane_news(&self) -> Option<News> {
-        self.layers.hurricanes.then(|| self.hurricanes.news(self.online() || self.hurricanes.staged && !self.hurricanes.failed, now_ms()))
+        self.layers.hurricanes.then(|| self.hurricanes.news(self.is_online() || self.hurricanes.staged && !self.hurricanes.failed, now_ms()))
     }
 
     pub fn select_hurricane(&mut self, id: String) {
@@ -412,7 +412,7 @@ impl State {
     /// Runs the feed only while the storms are on the map and someone may be looking.
     pub fn tend_hurricanes(&mut self) {
         self.hurricanes.tell(match self.layers.hurricanes {
-            true if self.resting() => Show::Paused,
+            true if self.is_resting() => Show::Paused,
             on => Show::of(on),
         });
     }

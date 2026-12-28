@@ -85,7 +85,7 @@ fn made(s: &State, told: &Told) -> Option<(String, bool)> {
     let is_today = halves.made.to_zoned(there.time_zone().clone()).date() == there.date();
     let when = format!("made {}{}{zone}", if is_today { "at " } else { "" }, units::clock(halves.made, &there));
     Some(match () {
-        _ if told.on.trouble == Some(Trouble::Offline) || !s.online() && s.week.staged.is_none() => (format!("Can\u{2019}t update this forecast. It was {when}."), true),
+        _ if told.on.trouble == Some(Trouble::Offline) || !s.is_online() && s.week.staged.is_none() => (format!("Can\u{2019}t update this forecast. It was {when}."), true),
         _ if told.on.is_old(told.now) => (format!("This is an old forecast, {when}."), true),
         _ => (format!("National Weather Service, {when}"), false),
     })
@@ -104,7 +104,7 @@ fn instead(s: &State, told: &Told) -> Option<(&'static str, bool)> {
         Some(Trouble::Nowhere(Nowhere::AtSea)) => ("There\u{2019}s no seven-day forecast out at sea.", false),
         Some(Trouble::Nowhere(Nowhere::Missing)) => ("The National Weather Service has no forecast for this spot.", false),
         Some(Trouble::Offline) => ("Can\u{2019}t reach the National Weather Service. Trying again.", true),
-        None if !s.online() && s.week.staged.is_none() => ("You\u{2019}re offline. This will load when you\u{2019}re back.", true),
+        None if !s.is_online() && s.week.staged.is_none() => ("You\u{2019}re offline. This will load when you\u{2019}re back.", true),
         None if told.on.halves.is_some() => ("This forecast has run out. Waiting for a new one.", true),
         None => ("Getting the forecast", false),
     })

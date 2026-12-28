@@ -73,7 +73,7 @@ fn showing(s: &State) -> El {
         .h(34.0)
         .px(3.0)
         .items_center()
-        .child(choice("Radar", !s.radar_hidden(), t.tint(0.13), t.ink(), State::show_radar))
+        .child(choice("Radar", !s.is_radar_hidden(), t.tint(0.13), t.ink(), State::show_radar))
         .child(choice("Satellite", s.is_satellite_view(), t.tint(0.13), t.ink(), State::show_satellite))
         .child(choice("Rainfall", raining, t.tint(0.13), t.ink(), State::show_last_rainfall))
         .child(choice("Forecast", s.forecast.on, t.forecast(), Color::srgb(0xffffff), State::show_forecast));
@@ -88,7 +88,7 @@ fn site_button(s: &State) -> El {
     let (color, status) = match (s.shown_link(), s.age()) {
         (Link::Connecting, None) => (Color::srgb(0x7c8698), "Connecting".to_owned()),
         (Link::Connecting, _) => (t.amber(), format!("{}{last}", if narrow { "Retrying" } else { "Reconnecting" })),
-        (Link::Offline, _) => (t.amber(), format!("{}{last}", if s.online() { "No signal" } else { "Offline" })),
+        (Link::Offline, _) => (t.amber(), format!("{}{last}", if s.is_online() { "No signal" } else { "Offline" })),
         (Link::Live, Some(age)) if s.is_live() => (t.live(), ago(age)),
         (Link::Live, age) => (t.amber(), age.map_or_else(|| if narrow { "No echoes" } else { "No echoes yet" }.to_owned(), ago)),
     };

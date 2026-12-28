@@ -162,7 +162,7 @@ pub enum Trouble {
 }
 
 impl Fires {
-    pub fn settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.failed || self.heard_ms.is_some() && self.outlines != Outlines::Loading
     }
 
@@ -711,7 +711,7 @@ mod tests {
     fn the_example_has_fires_of_every_size() {
         let mut fires = Fires::default();
         fires.stage();
-        assert!(fires.list.len() >= 4 && !fires.burned.is_empty() && fires.settled());
+        assert!(fires.list.len() >= 4 && !fires.burned.is_empty() && fires.is_settled());
         assert!(fires.list.iter().any(|fire| fires.burned_by(fire).is_none()));
     }
 }

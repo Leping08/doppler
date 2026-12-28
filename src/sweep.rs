@@ -179,7 +179,7 @@ impl Sweep {
         (self.codes[at] as f32 + folds * f.interval - f.offset) / f.scale
     }
 
-    pub fn complete(&self) -> bool {
+    pub fn is_complete(&self) -> bool {
         self.row_ms.iter().all(|&ms| ms > 0)
     }
 

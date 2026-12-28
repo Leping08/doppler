@@ -93,7 +93,7 @@ impl State {
                     self.mosaics.link = Link::Live;
                 }
                 self.mosaics.history = if complete { History::Complete } else { History::Loading };
-                let kept = self.mosaic().filter(|m| self.holding() && pictures.first().is_some_and(|first| m.ms < first.ms)).cloned();
+                let kept = self.mosaic().filter(|m| self.is_holding() && pictures.first().is_some_and(|first| m.ms < first.ms)).cloned();
                 self.mosaics.list = kept.into_iter().chain(pictures).collect();
             }
             Update::Offline => {

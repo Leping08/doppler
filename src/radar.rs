@@ -149,13 +149,13 @@ impl State {
     }
 
     /// Its first echoes are still coming into view.
-    pub fn radar_fading(&self) -> bool {
+    pub fn is_radar_fading(&self) -> bool {
         self.radar.shown_at.is_some_and(|at| self.now - at <= FADE_SECONDS + 0.05)
     }
 
     /// The scan on show has all that this radar measures.
-    pub fn radar_settled(&self) -> bool {
-        let whole = |scan: &Scan, m: Moment| scan.sweeps[m as usize].as_ref().is_some_and(|sweep| sweep.complete());
+    pub fn is_radar_settled(&self) -> bool {
+        let whole = |scan: &Scan, m: Moment| scan.sweeps[m as usize].as_ref().is_some_and(|sweep| sweep.is_complete());
         self.scan().is_some_and(|scan| Product::ALL.map(Product::moment).into_iter().filter(|&m| self.site.measures(m)).all(|m| whole(scan, m)))
     }
 
@@ -242,7 +242,7 @@ impl State {
     }
 
     fn prune(&mut self) {
-        let held = self.playback.held.and_then(|at| self.frames().find(|s| s.start_ms >= at)).filter(|_| self.holding()).map(|s| s.id);
+        let held = self.playback.held.and_then(|at| self.frames().find(|s| s.start_ms >= at)).filter(|_| self.is_holding()).map(|s| s.id);
         self.radar.prune(held);
     }
 
@@ -311,7 +311,7 @@ mod tests {
         hear(&mut s, vec![scan(155, 0.5)]);
         assert_eq!(shown(&s), 100);
         s.step(9);
-        assert!(s.at_newest() && shown(&s) == 155);
+        assert!(s.is_at_newest() && shown(&s) == 155);
     }
 
     #[test]

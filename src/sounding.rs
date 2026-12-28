@@ -20,9 +20,9 @@ use crate::forecast::view::Forecast;
 use crate::geo::Point;
 use crate::recovery::now_ms;
 use block::{Block, Column};
-use feed::{Gone, Tell, Update};
+use feed::{Gone, Ask, Update};
 use profile::Lift;
-use source::{Ask, Choice, choices};
+use source::{Want, Choice, choices};
 
 /// Patches kept, of about a third of a megabyte each.
 const MOST_HELD: usize = 24;
@@ -97,23 +97,23 @@ enum Line {
 pub struct Soundings {
     pub on: Option<Sounding>,
     /// The newest last.
-    held: Vec<(Ask, Arc<Block>)>,
+    held: Vec<(Want, Arc<Block>)>,
     /// Files that can't be had, and when to try them again.
-    gone: Vec<(Ask, Gone, i64)>,
+    gone: Vec<(Want, Gone, i64)>,
     line: Line,
-    feed: Option<Sender<Tell>>,
+    feed: Option<Sender<Ask>>,
     /// What the feed was last told to fetch.
-    told: Option<Ask>,
+    told: Option<Want>,
     /// A snapshot's made-up profile stands in for the feed's.
     staged: bool,
 }
 
 impl Soundings {
-    fn tell(&mut self, ask: Option<Ask>) {
+    fn tell(&mut self, ask: Option<Want>) {
         if self.told != ask {
             self.told = ask;
             if let Some(feed) = &self.feed {
-                feed.send(Tell::Want(ask)).ok();
+                feed.send(Ask::Show(ask)).ok();
             }
         }
     }
@@ -195,7 +195,7 @@ impl State {
     }
 
     fn sounding_wants(&mut self, now_ms: i64) -> (Fetch, Status) {
-        let (online, looking, playing) = (self.online(), self.in_sight(), self.forecast.is_playing());
+        let (online, looking, playing) = (self.is_online(), self.is_in_sight(), self.forecast.is_playing());
         let step = self.forecast.step(now_ms);
         let Some(on) = &mut self.soundings.on else { return (Fetch::Nothing, Status::Unplaced) };
         let Some(at) = on.at else { return (Fetch::Nothing, Status::Unplaced) };
@@ -261,12 +261,12 @@ impl State {
 
     pub fn sounding_again(&self) {
         if let Some(feed) = &self.soundings.feed {
-            feed.send(Tell::Again).ok();
+            feed.send(Ask::Again).ok();
         }
     }
 
     /// There's nothing more to wait for.
-    pub fn sounding_settled(&self) -> bool {
+    pub fn is_sounding_settled(&self) -> bool {
         self.soundings.on.is_none() || !matches!(self.sounding_status(), Status::Loading | Status::NoHour)
     }
 
@@ -290,7 +290,7 @@ fn side_of(on: &Sounding, forecast: &Forecast) -> Side {
 }
 
 enum Fetch {
-    Now(Ask),
+    Now(Want),
     /// Whatever is under way goes on, and nothing else starts.
     AsBefore,
     Nothing,
@@ -319,7 +319,7 @@ mod tests {
     }
 
     /// The HRRR's run of three hours ago, whose next hours are out, and what the feed is told.
-    fn over_a_forecast() -> (State, Receiver<Tell>, i64) {
+    fn over_a_forecast() -> (State, Receiver<Ask>, i64) {
         let mut s = State::new();
         let now = now_ms();
         let run = Run::new(now.div_euclid(HOUR_MS) * HOUR_MS - 3 * HOUR_MS);
@@ -330,10 +330,10 @@ mod tests {
         (s, tells, now)
     }
 
-    fn asked(tells: &Receiver<Tell>) -> Vec<Option<u16>> {
+    fn asked(tells: &Receiver<Ask>) -> Vec<Option<u16>> {
         tells.try_iter().map(|tell| match tell {
-            Tell::Want(ask) => ask.map(|ask| ask.hour),
-            Tell::Again => panic!("nothing was lost"),
+            Ask::Show(ask) => ask.map(|ask| ask.hour),
+            Ask::Again => panic!("nothing was lost"),
         }).collect()
     }
 
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(asked(&tells), [Some(4), Some(5)]);
         // What's kept has its limit.
         for hour in 0..60 {
-            let ask = Ask { maker: Maker::Gfs, run: Run::new(0), hour, corner: [0, 0] };
+            let ask = Want { maker: Maker::Gfs, run: Run::new(0), hour, corner: [0, 0] };
             s.soundings.hear(Update::Here(ask, Arc::new(Block::made_up([0, 0], &Example::Icy.profile()))), now);
         }
         assert_eq!(s.soundings.held.len(), MOST_HELD);
@@ -440,9 +440,9 @@ mod tests {
             assert!(s.soundings.on.is_none() && s.soundings.held.is_empty() && s.soundings.told.is_none(), "{i}");
             assert_eq!(asked(&tells), [None], "{i}");
             // One that was already on its way.
-            let ask = Ask { maker: Maker::Rap, run: Run::new(0), hour: 1, corner: [40, -90] };
+            let ask = Want { maker: Maker::Rap, run: Run::new(0), hour: 1, corner: [40, -90] };
             s.hear_sounding(Update::Here(ask, Arc::new(Block::made_up([40, -90], &Example::Icy.profile()))));
-            assert!(s.soundings.held.is_empty() && s.sounding_settled(), "{i}");
+            assert!(s.soundings.held.is_empty() && s.is_sounding_settled(), "{i}");
         }
     }
 
@@ -508,7 +508,7 @@ mod tests {
     }
 
     /// The same with the runs before it out too, and one of them on show.
-    fn over_an_older_run(back: i64) -> (State, Receiver<Tell>, i64, i64) {
+    fn over_an_older_run(back: i64) -> (State, Receiver<Ask>, i64, i64) {
         let (mut s, tells, now) = over_a_forecast();
         let newest = s.forecast.newest(Side::Left).unwrap().ms;
         let runs = (0..12).map(|back| Run::new(newest - back * HOUR_MS)).map(|run| crate::forecast::feed::Listed { run, leads: MODELS[0].leads(run) });

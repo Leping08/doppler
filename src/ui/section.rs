@@ -296,14 +296,14 @@ pub fn notes(s: &State, slice: &Slice) -> Vec<(String, Color)> {
     let has_come = |scan: &Scan| scan.sweeps[s.product.moment() as usize].as_ref().is_some_and(|sweep| reached(sweep));
     let come = s.radar.tilts.iter().filter(|t| s.radar.scans.iter().any(|scan| same_tilt(scan.tilt, **t) && has_come(scan))).count();
     let count = match s.radar.tilts.len() {
-        all if s.at_newest() && all > come => format!("{come} of {all} tilts so far"),
+        all if s.is_at_newest() && all > come => format!("{come} of {all} tilts so far"),
         // Steep beams pass over what's far off.
-        all if s.at_newest() && all > slice.tilts && !slice.left_out => format!("{} of {all} tilts reach this line", slice.tilts),
+        all if s.is_at_newest() && all > slice.tilts && !slice.left_out => format!("{} of {all} tilts reach this line", slice.tilts),
         _ => format!("{} tilt{}", slice.tilts, if slice.tilts == 1 { "" } else { "s" }),
     };
-    let old = !s.at_newest() || !s.is_live();
+    let old = !s.is_at_newest() || !s.is_live();
     notes.push((format!("Scanned {when} \u{b7} {count}"), if old { t.amber() } else { t.soft() }));
-    if !s.at_newest() {
+    if !s.is_at_newest() {
         notes.push((format!("Only the {:.1}\u{b0} tilt keeps its past scans. Go back to live for the rest", s.radar.tilt), t.amber()));
     }
     if slice.left_out {

@@ -106,7 +106,7 @@ impl State {
     /// to be on its way. Under rainfall or a forecast, which may have halves of its own, they wait for
     /// the echoes.
     pub fn is_split(&self) -> bool {
-        self.forecast.is_split() || self.compare.is_some() && !self.radar_hidden() && !(self.national && self.mosaics.wanted)
+        self.forecast.is_split() || self.compare.is_some() && !self.is_radar_hidden() && !(self.national && self.mosaics.wanted)
     }
 
     /// The product in each half, left first. They're the same without a split.

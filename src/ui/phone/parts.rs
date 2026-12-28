@@ -90,7 +90,7 @@ pub fn whence(s: &State) -> Option<El> {
     let (color, status) = match (s.shown_link(), s.age()) {
         (Link::Connecting, None) => (t.soft(), "Connecting".to_owned()),
         (Link::Connecting, _) => (t.amber(), "Reconnecting".to_owned()),
-        (Link::Offline, _) => (t.amber(), if s.online() { "No signal" } else { "Offline" }.to_owned()),
+        (Link::Offline, _) => (t.amber(), if s.is_online() { "No signal" } else { "Offline" }.to_owned()),
         (Link::Live, Some(age)) => (if s.is_live() { t.live() } else { t.amber() }, format!("Scan {}", ago(age))),
         (Link::Live, None) => (t.amber(), "No echoes yet".to_owned()),
     };
@@ -261,7 +261,7 @@ pub fn time_words(s: &State) -> (String, String, Color) {
     };
     let Some(ms) = shown else { return ("\u{2013}".into(), "Waiting".into(), t.soft()) };
     let age = (now_ms() - ms).max(0) / 1000;
-    let (note, color) = match (s.at_newest(), s.is_live()) {
+    let (note, color) = match (s.is_at_newest(), s.is_live()) {
         (true, true) if !s.is_satellite_view() => ("Live".to_owned(), t.live()),
         (true, _) if s.is_satellite_view() && age < 30 * 60 => ("Newest".to_owned(), t.live()),
         _ => (ago(age), t.amber()),

@@ -280,7 +280,7 @@ mod tests {
         assert_eq!(s.shown_ms(), Some(103 * 60_000), "its own time until the past is in");
         s.hear_radar(s.site, feed::Update::Past(vec![scan(82), scan(92)]));
         assert_eq!(s.shown_ms(), Some(92 * 60_000));
-        assert!(!s.at_newest() && s.product == Product::Reflectivity);
+        assert!(!s.is_at_newest() && s.product == Product::Reflectivity);
     }
 
     #[test]

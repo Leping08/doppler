@@ -612,7 +612,7 @@ impl State {
 
     /// Nothing is known of the servers of models that weren't on show.
     fn await_forecast(&mut self) {
-        let link = if self.online() { Link::Connecting } else { Link::Offline };
+        let link = if self.is_online() { Link::Connecting } else { Link::Offline };
         for model in (0..MODELS.len()).filter(|model| !self.forecast.following.contains(model)) {
             self.forecast.links[model] = link;
         }
@@ -815,7 +815,7 @@ impl State {
         let now = now_ms();
         self.forecast.tidy(now);
         // A snapshot's made-up pictures stand in for the feed's.
-        let looking = self.forecast.on && self.in_sight() && self.online() && !self.staged;
+        let looking = self.forecast.on && self.is_in_sight() && self.is_online() && !self.staged;
         self.steer_runs(looking);
         let following: Vec<usize> = if looking { self.forecast.models().collect() } else { Vec::new() };
         let wanted = if looking { self.forecast.to_fetch(now, self.playback.pace) } else { Vec::new() };
@@ -839,7 +839,7 @@ impl State {
     }
 
     /// There's nothing more to wait for.
-    pub fn forecast_settled(&self) -> bool {
+    pub fn is_forecast_settled(&self) -> bool {
         let is_busy = (self.forecast.older.is_waiting() || self.forecast.older.is_looking()) && self.forecast.link_in(Side::Left) != Link::Offline;
         !self.forecast.on || !is_busy && self.forecast.sides().iter().all(|side| self.forecast.status_in(*side, now_ms()) != Status::Loading)
     }
@@ -1281,7 +1281,7 @@ mod tests {
         (s.size, s.playback.at) = ([1280.0, 820.0], Some(5));
         let camera = s.camera;
         press(&mut s, Key::Text("f".into()));
-        assert!(s.forecast.on && s.at_newest() && s.is_on(Command::Forecast) == Some(true));
+        assert!(s.forecast.on && s.is_at_newest() && s.is_on(Command::Forecast) == Some(true));
         let first = s.forecast.model;
         press(&mut s, Key::Text("k".into()));
         assert_eq!(s.forecast.model, first + 1);

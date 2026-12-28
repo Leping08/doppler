@@ -24,33 +24,33 @@ const RECHECK_MS: i64 = 3600 * 1000;
 
 /// A spot, and the units its words should be in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Ask {
+pub struct Want {
     /// As [`zones::coordinates`] writes it.
     pub at: String,
     pub celsius: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Tell {
+pub enum Ask {
     /// Whose week to fetch and keep up to date. `None` when no one is looking.
-    Want(Option<Ask>),
+    Show(Option<Want>),
     /// The network is back.
     Again,
 }
 
 #[derive(Debug)]
 pub enum Update {
-    Halves(Ask, Arc<Forecast>),
-    Hours(Ask, Arc<Vec<Period>>),
-    Nowhere(Ask, Nowhere),
+    Halves(Want, Arc<Forecast>),
+    Hours(Want, Arc<Vec<Period>>),
+    Nowhere(Want, Nowhere),
     /// Everything about it is as new as it can be.
-    Current(Ask),
+    Current(Want),
     /// The last try failed, and there'll be another.
-    Offline(Ask),
+    Offline(Want),
 }
 
-pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Tell> {
-    threads::listen("week", move |tells| run(&tells, publish))
+pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Ask> {
+    threads::listen("week", move |asks| run(&asks, publish))
 }
 
 /// Something fetched, and the time it was asked for and is good until.
@@ -76,7 +76,7 @@ impl<T> Kept<T> {
 /// All that's been fetched for one ask.
 #[derive(Serialize, Deserialize)]
 pub struct Shelf {
-    pub ask: Ask,
+    pub ask: Want,
     pub spot: Option<Kept<Spot>>,
     pub halves: Option<Kept<Arc<Forecast>>>,
     pub hours: Option<Kept<Arc<Vec<Period>>>>,
@@ -91,7 +91,7 @@ enum Step {
 }
 
 impl Shelf {
-    pub fn new(ask: Ask) -> Self {
+    pub fn new(ask: Want) -> Self {
         Self { ask, spot: None, halves: None, hours: None }
     }
 
@@ -187,7 +187,7 @@ fn in_units(link: &str, celsius: bool) -> String {
 }
 
 /// The shelf for an ask, made if there's none, as the last of them. The one unused for longest makes room for it.
-fn shelf(shelves: &mut Vec<Shelf>, ask: &Ask) -> usize {
+fn shelf(shelves: &mut Vec<Shelf>, ask: &Want) -> usize {
     let shelf = match shelves.iter().position(|shelf| shelf.ask == *ask) {
         Some(at) => shelves.remove(at),
         None => Shelf::new(ask.clone()),
@@ -197,10 +197,10 @@ fn shelf(shelves: &mut Vec<Shelf>, ask: &Ask) -> usize {
     shelves.len() - 1
 }
 
-fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
+fn run(asks: &Receiver<Ask>, publish: impl Fn(Update)) {
     let mut connection = Connection::new();
     let mut shelves: Vec<Shelf> = Vec::new();
-    let mut wanted: Option<Ask> = None;
+    let mut wanted: Option<Want> = None;
     loop {
         let mut wait = None;
         if let Some(ask) = &wanted {
@@ -225,18 +225,18 @@ fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
                 },
             });
         }
-        match connection.wait(tells, wait) {
+        match connection.wait(asks, wait) {
             Woke::Asked(asked) => {
-                for tell in asked {
-                    match tell {
-                        Tell::Want(ask) => {
+                for ask in asked {
+                    match ask {
+                        Ask::Show(ask) => {
                             if let Some(ask) = &ask {
                                 let at = shelf(&mut shelves, ask);
                                 shelves[at].tell(&publish);
                             }
                             wanted = ask;
                         }
-                        Tell::Again => connection.reconnect(),
+                        Ask::Again => connection.reconnect(),
                     }
                 }
             }
@@ -254,8 +254,8 @@ mod tests {
 
     const HOUR_MS: i64 = 3600 * 1000;
 
-    fn norman() -> Ask {
-        Ask { at: "35.1800,-97.4400".into(), celsius: false }
+    fn norman() -> Want {
+        Want { at: "35.1800,-97.4400".into(), celsius: false }
     }
 
     fn links() -> Links {
@@ -306,7 +306,7 @@ mod tests {
     #[test]
     fn a_place_looked_at_again_keeps_its_answers_and_the_oldest_makes_room() {
         let mut shelves = Vec::new();
-        let ask = |n: usize| Ask { at: n.to_string(), celsius: false };
+        let ask = |n: usize| Want { at: n.to_string(), celsius: false };
         for n in 0..limits::HERE.weeks {
             shelf(&mut shelves, &ask(n));
         }
@@ -315,7 +315,7 @@ mod tests {
         assert!(shelves[at].halves.is_some());
         shelf(&mut shelves, &ask(99));
         assert!(shelves.len() == limits::HERE.weeks && shelves.iter().any(|shelf| shelf.ask == ask(0)) && !shelves.iter().any(|shelf| shelf.ask == ask(1)));
-        let at = shelf(&mut shelves, &Ask { celsius: true, ..ask(0) });
+        let at = shelf(&mut shelves, &Want { celsius: true, ..ask(0) });
         assert!(shelves[at].halves.is_none(), "its words are in other units");
     }
 
@@ -325,8 +325,8 @@ mod tests {
         let (tx, updates) = mpsc::channel();
         let feed = start(move |update| tx.send(update).unwrap());
         let heard = |at: &str| {
-            let ask = Ask { at: at.into(), celsius: true };
-            feed.send(Tell::Want(Some(ask.clone()))).unwrap();
+            let ask = Want { at: at.into(), celsius: true };
+            feed.send(Ask::Show(Some(ask.clone()))).unwrap();
             let (mut halves, mut hours) = (0, 0);
             loop {
                 match updates.recv_timeout(Duration::from_secs(60)).unwrap() {

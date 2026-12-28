@@ -120,7 +120,7 @@ pub fn toggle(s: &State, command: Command, note: Option<&'static str>) -> El {
 
 fn tools(s: &State) -> El {
     // A tool that reads the radar brings it back.
-    let reads_radar = s.radar_hidden().then_some("Shows the radar");
+    let reads_radar = s.is_radar_hidden().then_some("Shows the radar");
     let far_out = (!s.can(Command::Section)).then_some("Zoom in to use");
     let tool = |command: Command, note| {
         toggle(s, command, note).on_press(move |s: &mut State, tx: &mut Tx| {

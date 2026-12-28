@@ -176,7 +176,7 @@ impl Kept {
     }
 
     /// Whether to save, asked about once a second: only for a change that has held since last time.
-    fn settled(&mut self, now: Prefs) -> bool {
+    fn is_settled(&mut self, now: Prefs) -> bool {
         if now == self.saved {
             self.changing = None;
             return false;
@@ -218,7 +218,7 @@ impl State {
     /// Saves any change that has settled. The map can move for a while, so this waits for it to stop.
     pub fn keep_prefs(&mut self) {
         let now = self.prefs();
-        if self.kept.settled(now) {
+        if self.kept.is_settled(now) {
             self.save_prefs();
         }
     }
@@ -353,9 +353,9 @@ mod tests {
 
     #[test]
     fn settings_from_older_versions_open_where_they_say() {
-        assert!(!opened(r#"{"layers": {"cells": true}}"#).radar_hidden(), "from before the satellite had a view");
+        assert!(!opened(r#"{"layers": {"cells": true}}"#).is_radar_hidden(), "from before the satellite had a view");
         let s = opened(r#"{"layers": {"satellite": true, "clouds": "visible"}}"#);
-        assert!(!s.radar_hidden() && s.layers.satellite && s.layers.clouds == crate::satellite::kind::Kind::Visible, "clouds under the radar stay there");
+        assert!(!s.is_radar_hidden() && s.layers.satellite && s.layers.clouds == crate::satellite::kind::Kind::Visible, "clouds under the radar stay there");
         // The radar could be turned off by itself, with or without clouds.
         for clouds in [false, true] {
             let mut s = opened(&format!(r#"{{"layers": {{"radar": false, "satellite": {clouds}}}}}"#));
@@ -499,14 +499,14 @@ mod tests {
     fn a_change_is_saved_once_it_settles() {
         let mut kept = Kept { saved: Prefs::default(), changing: None, unreadable: false, failed: false };
         let moved = |tilt: f32| Prefs { tilt, ..Prefs::default() };
-        assert!(!kept.settled(moved(1.0)));
-        assert!(!kept.settled(moved(2.0)), "still going");
-        assert!(kept.settled(moved(2.0)));
+        assert!(!kept.is_settled(moved(1.0)));
+        assert!(!kept.is_settled(moved(2.0)), "still going");
+        assert!(kept.is_settled(moved(2.0)));
         kept.saved = moved(2.0);
-        assert!(!kept.settled(moved(2.0)));
-        assert!(!kept.settled(moved(3.0)));
-        assert!(!kept.settled(moved(2.0)), "it went back");
-        assert!(!kept.settled(moved(3.0)));
+        assert!(!kept.is_settled(moved(2.0)));
+        assert!(!kept.is_settled(moved(3.0)));
+        assert!(!kept.is_settled(moved(2.0)), "it went back");
+        assert!(!kept.is_settled(moved(3.0)));
     }
 
     #[test]

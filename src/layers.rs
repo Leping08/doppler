@@ -212,11 +212,11 @@ impl State {
     /// There's nothing more of it to wait for, for a snapshot.
     pub fn is_layer_settled(&self, layer: Layer) -> bool {
         match layer {
-            Layer::Cells => self.cells_settled(),
-            Layer::Satellite => self.satellite_settled(),
-            Layer::Stations => !self.layers.stations || self.stations.settled(),
-            Layer::Fires => !self.layers.fires || self.fires.settled(),
-            Layer::Hurricanes => !self.layers.hurricanes || self.hurricanes.settled(),
+            Layer::Cells => self.is_cells_settled(),
+            Layer::Satellite => self.is_satellite_settled(),
+            Layer::Stations => !self.layers.stations || self.stations.is_settled(),
+            Layer::Fires => !self.layers.fires || self.fires.is_settled(),
+            Layer::Hurricanes => !self.layers.hurricanes || self.hurricanes.is_settled(),
             Layer::Warnings | Layer::Sun | Layer::SunCard | Layer::SunRing | Layer::Names | Layer::Values => true,
         }
     }

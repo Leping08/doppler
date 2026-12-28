@@ -509,7 +509,7 @@ impl State {
         let turned = self.play_loop() | self.play_on();
         let resting = self.rest_clouds();
         self.notice = self.notice.filter(|n| now < n.1);
-        let fading = self.radar_fading() || self.tiles_fading();
+        let fading = self.is_radar_fading() || self.is_tiles_fading();
         if moving || refitted || turned {
             tx.instant();
         }
@@ -660,15 +660,15 @@ fn main() {
         .on_open_url(|s: &mut State, link: &str, _: &mut Tx| s.hear_link(link))
         .settle_ready(Duration::from_secs(20), |s: &State| {
             // Without a network there is nothing to wait for.
-            !s.online()
+            !s.is_online()
                 || s.warnings.link() == Link::Live
-                    && (!s.layers.radar || (!s.national || !s.mosaics.list.is_empty()) && s.radar_settled())
+                    && (!s.layers.radar || (!s.national || !s.mosaics.list.is_empty()) && s.is_radar_settled())
                     && Layer::ALL.into_iter().all(|layer| s.is_layer_settled(layer))
-                    && s.rainfall.settled()
-                    && s.forecast_settled()
-                    && s.sounding_settled()
-                    && s.week_settled()
-                    && s.tiles_settled()
+                    && s.rainfall.is_settled()
+                    && s.is_forecast_settled()
+                    && s.is_sounding_settled()
+                    && s.is_week_settled()
+                    && s.is_tiles_settled()
         });
     // Edit and Window. `menu` adds the rest.
     let app = if platform::HAS_MENU_BAR { app.standard_menus() } else { app };

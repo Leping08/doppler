@@ -353,11 +353,11 @@ impl State {
         }
         tiles.trim(MOST_BYTES);
         wanted.retain(|k| !tiles.held.contains_key(k));
-        if self.machine.resting() {
+        if self.machine.is_resting() {
             wanted.clear();
         }
         if let Some(feed) = &tiles.feed {
-            feed.set_online(self.machine.online());
+            feed.set_online(self.machine.is_online());
             if wanted != tiles.asked {
                 feed.want(&wanted);
                 tiles.asked = wanted;
@@ -366,7 +366,7 @@ impl State {
     }
 
     /// Photos that came a moment ago are still fading in.
-    pub fn tiles_fading(&self) -> bool {
+    pub fn is_tiles_fading(&self) -> bool {
         let fading = |k: &Key| k.0 != Source::Streets && self.tiles.tile(*k).is_some_and(|(_, landed)| self.now - landed < FADE_SECONDS + 0.05);
         !rune::is_headless() && self.tiles.view.iter().any(fading)
     }
@@ -376,15 +376,15 @@ impl State {
     }
 
     /// Every tile in view is here, or can't be had.
-    pub fn tiles_settled(&self) -> bool {
+    pub fn is_tiles_settled(&self) -> bool {
         self.tiles.feed.is_some() && !self.tiles.view.is_empty() && Source::ALL.into_iter().all(|s| self.tiles.failing.contains(&s) || !self.tiles.lacks(s)) || self.tiles.view.is_empty() && self.size[0] > 0.0
     }
 
     /// Why the map is short of detail, if it is and more isn't on its way.
     pub fn tiles_trouble(&self) -> Option<&'static str> {
-        let short = |s: Source| self.tiles.lacks(s) && (!self.online() || self.tiles.failing.contains(&s));
+        let short = |s: Source| self.tiles.lacks(s) && (!self.is_online() || self.tiles.failing.contains(&s));
         let (photos, streets) = (short(Source::Photos), short(Source::Streets));
-        match self.online() {
+        match self.is_online() {
             false if photos => Some("Satellite map incomplete while offline"),
             false if streets => Some("Streets incomplete while offline"),
             true if photos => Some("Satellite map unavailable. Trying again."),

@@ -84,7 +84,7 @@ const MARGIN: f64 = 0.25;
 
 /// One hour of a run over one patch: what NOAA is asked for, and what's kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Ask {
+pub struct Want {
     pub maker: Maker,
     pub run: Run,
     pub hour: u16,
@@ -92,7 +92,7 @@ pub struct Ask {
     pub corner: [i32; 2],
 }
 
-impl Ask {
+impl Want {
     pub fn valid_ms(&self) -> i64 {
         self.run.at(Lead::hours(self.hour))
     }
@@ -154,7 +154,7 @@ pub enum Older {
 /// One place a sounding could come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Choice {
-    pub ask: Ask,
+    pub ask: Want,
     pub other: Other,
     pub older: Older,
 }
@@ -200,7 +200,7 @@ pub fn choices(map: &str, run: Option<Run>, ms: i64, at: Point, now_ms: i64) -> 
             _ => Other::NoRap,
         };
         let out = reaching.into_iter().filter(|(run, hour)| run.ms + maker.ready_minutes(*hour) * 60_000 <= now_ms).take(TRIES);
-        choices.extend(out.map(|(run, hour)| Choice { ask: Ask { maker, run, hour: hour as u16, corner }, other, older: if Some(run) == same { Older::No } else { older } }));
+        choices.extend(out.map(|(run, hour)| Choice { ask: Want { maker, run, hour: hour as u16, corner }, other, older: if Some(run) == same { Older::No } else { older } }));
     }
     choices
 }

@@ -550,7 +550,7 @@ mod tests {
         assert_eq!((scan.id, scan.tilt), ((20261226145911, 1), 1.0));
         for moment in [Moment::Reflectivity, Moment::Velocity] {
             let sweep = sweep(&scan, moment);
-            assert!(sweep.complete() && sweep.codes.iter().any(|&c| c > 1));
+            assert!(sweep.is_complete() && sweep.codes.iter().any(|&c| c > 1));
         }
         assert!(sweep(&scan, Moment::Velocity).folds.is_empty());
     }
@@ -696,7 +696,7 @@ mod tests {
             let heard = std::mem::take(&mut *heard.lock().unwrap());
             let tilts = heard.iter().find_map(|u| if let Update::Tilts(t) = u { Some(t.clone()) } else { None });
             let scans = scans(heard);
-            let whole = scans.iter().filter(|s| s.sweeps[..2].iter().all(|s| s.as_ref().is_some_and(|s| s.complete()))).count();
+            let whole = scans.iter().filter(|s| s.sweeps[..2].iter().all(|s| s.as_ref().is_some_and(|s| s.is_complete()))).count();
             let far = scans.iter().filter(|s| sweep(s, Moment::Reflectivity).format.gates > 592).count();
             let newest = scans.iter().map(|s| (now_ms() - s.start_ms) / 60_000).min();
             Ok(format!("{} tilts {tilts:?}, {} scans, {whole} whole, {far} with the longer look, newest {newest:?} min, {took:.1} s, {:?}", site.id, scans.len(), came.map(|_| ()).map_err(|e| e.to_string())))

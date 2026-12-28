@@ -135,7 +135,7 @@ impl Rainfall {
     }
 
     /// There's nothing more to wait for.
-    pub fn settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.shown.is_none() || self.link != Link::Connecting
     }
 
@@ -199,7 +199,7 @@ impl State {
 
     /// Has the feed follow what's on show.
     pub fn ask_rainfall(&mut self) {
-        self.rainfall.link = if self.online() { Link::Connecting } else { Link::Offline };
+        self.rainfall.link = if self.is_online() { Link::Connecting } else { Link::Offline };
         self.rainfall.tell(Ask::Show(self.rainfall.shown));
     }
 
@@ -654,7 +654,7 @@ mod tests {
         (s.playback.at, s.playback.next_frame, s.rotation) = (Some(5), Some(1.0), Some(Meter::default()));
         let (camera, site) = (s.camera, s.site.id);
         s.run(Command::Rainfall(Period::Day), &mut tx);
-        assert!(s.at_newest() && !s.is_playing() && s.metering().is_none());
+        assert!(s.is_at_newest() && !s.is_playing() && s.metering().is_none());
         assert_eq!(s.is_on(Command::Show(Product::Velocity)), Some(false));
         for radar in [Command::Play, Command::StepBack, Command::HigherTilt] {
             assert!(!s.can(radar), "{radar:?} would act out of sight");
@@ -700,7 +700,7 @@ mod tests {
         s.open_site(crate::geo::site("KFWS").unwrap());
         assert!(s.rainfall.shown.is_some());
         s.hide_rainfall();
-        assert!(s.at_newest() && !s.is_playing());
+        assert!(s.is_at_newest() && !s.is_playing());
     }
 
     #[test]
@@ -738,7 +738,7 @@ mod tests {
         s.rainfall.hear(Update::Totals(Period::Day, vec![total(Period::Day, vec![1], 1)]));
         assert!(s.rainfall.link == Link::Connecting && s.rainfall.total().is_none());
         s.rainfall.hear(Update::Totals(Period::TwoDays, vec![total(Period::TwoDays, vec![1], 1)]));
-        assert!(s.rainfall.settled() && s.rainfall.total().is_some());
+        assert!(s.rainfall.is_settled() && s.rainfall.total().is_some());
         s.rainfall.totals[0].end_ms -= GONE_MS;
         assert!(s.rainfall.total().is_none(), "a day-old total goes away");
     }

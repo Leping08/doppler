@@ -78,7 +78,7 @@ fn model_in(s: &State, side: Side) -> &'static dyn Model {
 }
 
 pub fn trouble(s: &State) -> &'static str {
-    if s.online() { "Can\u{2019}t connect. Trying again." } else { "Offline" }
+    if s.is_online() { "Can\u{2019}t connect. Trying again." } else { "Offline" }
 }
 
 /// All the strip says, and whether it's bad news.
@@ -662,7 +662,7 @@ fn missing(s: &State, side: Side, now: &Zoned) -> Option<(String, bool)> {
 pub fn map_notes(s: &State) -> Vec<String> {
     let Some(ms) = s.forecast_ms().filter(|_| s.forecast.on) else { return Vec::new() };
     let then = when(ms, &Zoned::now());
-    let outlined: Vec<&Warning> = s.warnings.list.iter().filter(|w| s.is_on_map(w) && in_sight(s, w)).collect();
+    let outlined: Vec<&Warning> = s.warnings.list.iter().filter(|w| s.is_on_map(w) && is_in_sight(s, w)).collect();
     let old = outlined.iter().filter(|w| !s.warnings.is_live(w.kind)).filter_map(|w| s.warnings.heard(w.kind.source()).at_ms).min();
     let warned = (!outlined.is_empty()).then(|| match old {
         None => format!("Outlined warnings are as of now, not {then}"),

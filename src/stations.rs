@@ -122,7 +122,7 @@ impl Stations {
     }
 
     /// There are readings, or there won't be soon.
-    pub fn settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         self.heard_ms.is_some() || self.failed
     }
 

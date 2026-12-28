@@ -179,27 +179,27 @@ impl Machine {
     }
 
     /// The system says there is a network.
-    pub fn online(&self) -> bool {
+    pub fn is_online(&self) -> bool {
         self.network.online
     }
 
     /// The window has been out of sight long enough for the feeds to rest.
-    pub fn resting(&self) -> bool {
+    pub fn is_resting(&self) -> bool {
         self.resting
     }
 }
 
 impl State {
-    pub fn online(&self) -> bool {
-        self.machine.online()
+    pub fn is_online(&self) -> bool {
+        self.machine.is_online()
     }
 
-    pub fn resting(&self) -> bool {
-        self.machine.resting()
+    pub fn is_resting(&self) -> bool {
+        self.machine.is_resting()
     }
 
     /// Someone may be looking at the window.
-    pub fn in_sight(&self) -> bool {
+    pub fn is_in_sight(&self) -> bool {
         self.machine.visible && !self.machine.resting
     }
 
@@ -371,9 +371,9 @@ mod tests {
         s.playback.at = Some(5);
         s.show_rainfall(rainfall::Period::Day);
         s.hold_frame();
-        assert!(s.at_newest() && s.holding());
+        assert!(s.is_at_newest() && s.is_holding());
         s.hide_rainfall();
-        assert!(s.playback.at == Some(5) && s.holding());
+        assert!(s.playback.at == Some(5) && s.is_holding());
     }
 
     #[test]
@@ -443,9 +443,9 @@ mod tests {
 
         s.set_links(Link::Live);
         s.on_network(NONE, &mut Tx::default());
-        assert!(!s.online() && s.links().all(|l| *l == Link::Offline));
+        assert!(!s.is_online() && s.links().all(|l| *l == Link::Offline));
         s.on_network(WIFI, &mut Tx::default());
-        assert!(s.online() && s.links().all(|l| *l == Link::Connecting));
+        assert!(s.is_online() && s.links().all(|l| *l == Link::Connecting));
     }
 
     #[test]

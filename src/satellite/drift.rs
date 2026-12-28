@@ -286,7 +286,7 @@ impl Field {
                 *at = to.map(|v| v * held);
             }
         }
-        self.moves = self.settled(&said);
+        self.moves = self.is_settled(&said);
         let trusted = parallel(&shares, |share| Ok((share.start * cols..share.end * cols).map(|i| trust(pairs, size, middle(i), self.moves[i])).collect::<Vec<[f32; 2]>>()));
         let trusted: Vec<[f32; 2]> = trusted.into_iter().flatten().flatten().collect();
         if trusted.len() == self.moves.len() {
@@ -322,7 +322,7 @@ impl Field {
     }
 
     /// The same without any that stand out from all those around them, so that nothing tears.
-    fn settled(&self, said: &[Said]) -> Vec<[f32; 2]> {
+    fn is_settled(&self, said: &[Said]) -> Vec<[f32; 2]> {
         let middle = |i: usize, way: usize| {
             let mut near: Vec<f32> = self.near(i).map(|(n, _)| self.moves[n][way]).collect();
             near.sort_unstable_by(f32::total_cmp);

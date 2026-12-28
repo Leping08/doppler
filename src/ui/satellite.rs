@@ -88,7 +88,7 @@ fn taken(s: &State) -> Option<El> {
     const OLD_SECONDS: i64 = 30 * 60;
     let Some(Status::Shown { ms, .. }) = s.satellite_status() else { return None };
     let age = (crate::recovery::now_ms() - ms).max(0) / 1000;
-    let color = if s.at_newest() && age < OLD_SECONDS { s.theme.soft() } else { s.theme.amber() };
+    let color = if s.is_at_newest() && age < OLD_SECONDS { s.theme.soft() } else { s.theme.amber() };
     Some(dock::time_button(s, ms, ago(age), color, "picture"))
 }
 
@@ -96,8 +96,8 @@ fn taken(s: &State) -> Option<El> {
 pub fn about(s: &State) -> (String, bool) {
     let kind = s.layers.clouds;
     match s.satellite_status() {
-        Some(Status::Shown { .. }) if !s.online() => ("Offline. These are the last that came.".to_owned(), true),
-        Some(Status::Shown { .. }) if s.clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
+        Some(Status::Shown { .. }) if !s.is_online() => ("Offline. These are the last that came.".to_owned(), true),
+        Some(Status::Shown { .. }) if s.are_clouds_failing() => ("Newer pictures unavailable. Trying again.".to_owned(), true),
         Some(Status::Shown { dark: Dark::All, .. }) if !kind.has_night() => ("Too dark for visible clouds. Infrared shows them at night.".to_owned(), true),
         Some(Status::Shown { partial, dark, origin, between, .. }) => {
             let remarks = between.then_some("Estimated between pictures").into_iter().chain(remarks(kind, partial, dark, origin)).collect::<Vec<_>>().join(" \u{b7} ");

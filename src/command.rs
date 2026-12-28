@@ -302,7 +302,7 @@ impl State {
     /// Whether a command that turns something on has. `None` for one that only does something.
     pub fn is_on(&self, command: Command) -> Option<bool> {
         Some(match command {
-            Command::Show(product) => !self.radar_hidden() && self.shown_product() == product,
+            Command::Show(product) => !self.is_radar_hidden() && self.shown_product() == product,
             Command::Rainfall(period) => self.rainfall.shown == Some(period),
             Command::Forecast => self.forecast.on,
             Command::Play => self.is_playing() || self.forecast.is_playing(),
@@ -342,7 +342,7 @@ impl State {
             Command::NewestRun => self.forecast.chosen_run().is_some(),
             // The radar and its loop are out of sight.
             Command::Play | Command::StepBack | Command::StepForward | Command::NextRadar | Command::PreviousRadar if self.is_replaced() => false,
-            Command::HigherTilt | Command::LowerTilt if self.radar_hidden() => false,
+            Command::HigherTilt | Command::LowerTilt if self.is_radar_hidden() => false,
             Command::HigherTilt => !self.national && self.tilt_index().is_some_and(|i| i + 1 < self.radar.tilts.len()),
             Command::LowerTilt => !self.national && self.tilt_index().is_some_and(|i| i > 0),
             Command::Play if self.is_playing() => true,

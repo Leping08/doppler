@@ -87,7 +87,7 @@ pub fn lateness(s: &State, side: Side) -> Option<String> {
     }
     let Some(scan) = s.scan() else { return Some("Waiting for radar".to_owned()) };
     match s.sweep_in(side) {
-        None if s.at_newest() => Some("Not in this scan yet".to_owned()),
+        None if s.is_at_newest() => Some("Not in this scan yet".to_owned()),
         None => Some("Not in this scan".to_owned()),
         Some(sweep) if sweep.newest_ms < scan.start_ms => Some(format!("Still from {}", clock(sweep.newest_ms))),
         Some(_) => None,
@@ -145,7 +145,7 @@ pub fn readout(s: &State) -> El {
         }
     };
     let both = Side::BOTH.map(value).join(" \u{b7} ");
-    let unsure = dock::motion_unknown(s);
+    let unsure = dock::is_motion_unknown(s);
     let detail = match probes.iter().flatten().next() {
         Some(_) if unsure => dock::about(s, Product::StormRelative),
         Some(p) => dock::whereabouts(s, p),

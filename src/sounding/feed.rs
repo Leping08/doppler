@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use super::block::Block;
-use super::source::Ask;
+use super::source::Want;
 use crate::net::Result;
 use crate::recovery::{Connection, Woke};
 use crate::threads;
@@ -21,9 +21,9 @@ const SHUT_OUT: Duration = Duration::from_secs(5 * 60);
 const MOST_BYTES: u64 = 2 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Tell {
+pub enum Ask {
     /// What to fetch. `None` ends whatever is under way.
-    Want(Option<Ask>),
+    Show(Option<Want>),
     /// The network is back.
     Again,
 }
@@ -38,16 +38,16 @@ pub enum Gone {
 
 #[derive(Debug)]
 pub enum Update {
-    Here(Ask, Arc<Block>),
-    Gone(Ask, Gone),
+    Here(Want, Arc<Block>),
+    Gone(Want, Gone),
     /// NOAA can't be reached, and will be tried again.
     Offline,
     /// It answers, but isn't taking requests from here for a while.
     ShutOut,
 }
 
-pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Tell> {
-    threads::listen("soundings", move |tells| run(&tells, publish))
+pub fn start(publish: impl Fn(Update) + Send + 'static) -> Sender<Ask> {
+    threads::listen("soundings", move |asks| run(&asks, publish))
 }
 
 /// What a reply comes to.
@@ -58,7 +58,7 @@ enum Reply {
 }
 
 /// Makes sense of a status and what came with it.
-fn hear(ask: &Ask, status: u16, body: &[u8]) -> Result<Reply> {
+fn hear(ask: &Want, status: u16, body: &[u8]) -> Result<Reply> {
     // NOMADS turns down a file that's yet to come with the same status as someone it has shut out. Only the page says which.
     let says = |words: &str| String::from_utf8_lossy(body).contains(words);
     Ok(match status {
@@ -76,9 +76,9 @@ fn hear(ask: &Ask, status: u16, body: &[u8]) -> Result<Reply> {
     })
 }
 
-fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
+fn run(asks: &Receiver<Ask>, publish: impl Fn(Update)) {
     let mut connection = Connection::unnamed();
-    let mut wanted: Option<Ask> = None;
+    let mut wanted: Option<Want> = None;
     let mut last: Option<Instant> = None;
     // A failure puts off the next try, whatever is asked for by then.
     let (mut put_off, mut shut_out) = (Instant::now(), Instant::now());
@@ -91,8 +91,8 @@ fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
             // One that's no longer the latest wanted still comes in, since most of the wait is over and it may be wanted again.
             // Closing the panel ends it.
             let reply = connection.client.reply_while(&ask.url(), MOST_BYTES, || {
-                heard.extend(tells.try_iter());
-                !heard.contains(&Tell::Want(None))
+                heard.extend(asks.try_iter());
+                !heard.contains(&Ask::Show(None))
             });
             match reply.and_then(|reply| reply.map(|(status, body)| hear(&ask, status, &body)).transpose()) {
                 Ok(Some(Reply::ShutOut)) => {
@@ -116,17 +116,17 @@ fn run(tells: &Receiver<Tell>, publish: impl Fn(Update)) {
                 }
             }
         } else {
-            match connection.wait(tells, wanted.map(|_| left)) {
-                Woke::Asked(tells) => heard = tells,
-                Woke::Slept => heard = vec![Tell::Again],
+            match connection.wait(asks, wanted.map(|_| left)) {
+                Woke::Asked(asks) => heard = asks,
+                Woke::Slept => heard = vec![Ask::Again],
                 Woke::Due => {}
                 Woke::Quit => return,
             }
         }
-        for tell in heard {
-            match tell {
-                Tell::Want(ask) => wanted = ask,
-                Tell::Again => {
+        for ask in heard {
+            match ask {
+                Ask::Show(ask) => wanted = ask,
+                Ask::Again => {
                     connection.reconnect();
                     put_off = Instant::now();
                 }
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_file_still_to_come_is_told_from_being_shut_out() {
-        let ask = Ask { maker: Maker::Rap, run: Run::new(0), hour: 3, corner: [34, -98] };
+        let ask = Want { maker: Maker::Rap, run: Run::new(0), hour: 3, corner: [34, -98] };
         let heard = |status, body: &str| match hear(&ask, status, body.as_bytes()) {
             Ok(Reply::Here(_)) => "here",
             Ok(Reply::Gone(Gone::Missing)) => "missing",

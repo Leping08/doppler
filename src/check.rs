@@ -150,7 +150,7 @@ fn begin(s: &mut State, now: f64) {
 }
 
 fn finish_step(s: &State) {
-    let loaded = s.radar_settled() && s.tiles_settled() || !STEPS[with(|c| c.step)].2;
+    let loaded = s.is_radar_settled() && s.is_tiles_settled() || !STEPS[with(|c| c.step)].2;
     with(|c| {
         let drawing = std::mem::take(&mut c.drawing);
         c.report += &format!("{}, drawing takes {}", timing(&mut c.frames), timing_of(drawing));

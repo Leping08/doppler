@@ -852,7 +852,7 @@ impl Compositor<State> for Map {
         let (_, engine) = self.engine.as_mut().expect("made above");
         let state = &f.rt.state;
         let fade = state.national_opacity();
-        let hidden = state.radar_hidden();
+        let hidden = state.is_radar_hidden();
         let rain = state.rainfall.total().map(|t| &t.grid);
         let grid = state.mosaic().filter(|_| fade > 0.0 && !hidden).map(|m| detail(m, (state.camera.scale() * DENSITY) as f32).clone());
         engine.clouds.prepare(f.device, f.queue, state.shown_clouds(), state.theme);

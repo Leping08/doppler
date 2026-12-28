@@ -503,7 +503,7 @@ impl State {
     }
 
     /// The layer is on. Over a forecast it stays hidden: no satellite has seen the hours to come.
-    pub fn clouds_wanted(&self) -> bool {
+    pub fn wants_clouds(&self) -> bool {
         self.is_satellite_view() || self.layers.satellite && !self.forecast.on
     }
 
@@ -514,7 +514,7 @@ impl State {
 
     /// The time they say how old they are at: the scan's, or now for the newest by themselves.
     fn clouds_due_ms(&self) -> i64 {
-        if self.clouds_lead() && self.at_newest() { now_ms() } else { self.clouds_ms() }
+        if self.clouds_lead() && self.is_at_newest() { now_ms() } else { self.clouds_ms() }
     }
 
     fn satellite_plan(&self) -> Option<&Plan> {
@@ -525,7 +525,7 @@ impl State {
     }
 
     /// The feed can't fetch any more for now, though what it had may still show.
-    pub fn clouds_failing(&self) -> bool {
+    pub fn are_clouds_failing(&self) -> bool {
         self.satellite.failing
     }
 
@@ -561,7 +561,7 @@ impl State {
             self.satellite.set_off = self.satellite.set_off.filter(|(_, since)| self.now - since < REST_SECONDS);
             self.satellite.rest = Some((self.played_ms(), None));
             // With the radar, they move on with its scans.
-            return (self.gliding_ms().is_some() || self.satellite.set_off.is_some()) && self.in_sight();
+            return (self.gliding_ms().is_some() || self.satellite.set_off.is_some()) && self.is_in_sight();
         }
         let Some((from, since)) = self.satellite.rest else { return false };
         let since = since.unwrap_or(self.now);
@@ -573,7 +573,7 @@ impl State {
 
     /// The real picture nearest to what's on show.
     fn clouds(&self) -> Option<&Arc<Picture>> {
-        if !self.clouds_wanted() {
+        if !self.wants_clouds() {
             return None;
         }
         choose(&self.satellite.pictures, self.layers.clouds, self.clouds_ms(), Area::of(self.camera, self.size), self.satellite_plan())
@@ -589,7 +589,7 @@ impl State {
         /// While more may come, a picture can miss some of the view. Once all has, a gap is there to
         /// stay, and looks like clear sky.
         const MOST_MISSING: [f32; 2] = [0.15, 0.02];
-        if !self.clouds_wanted() {
+        if !self.wants_clouds() {
             return None;
         }
         let view = Area::of(self.camera, self.size);
@@ -608,18 +608,18 @@ impl State {
         }
         Some(match () {
             _ if view.meet(*COVERAGE).is_none() && !goes::sees(view) => Status::Beyond,
-            _ if !self.online() => Status::Offline,
+            _ if !self.is_online() => Status::Offline,
             _ if self.satellite.failing => Status::Failing,
-            _ if self.holds_cloud_hour() && !self.at_newest() => Status::Held,
+            _ if self.holds_cloud_hour() && !self.is_at_newest() => Status::Held,
             _ if done => Status::NoneThen,
             _ => Status::Loading,
         })
     }
 
     /// There's nothing more to wait for, for a snapshot.
-    pub fn satellite_settled(&self) -> bool {
+    pub fn is_satellite_settled(&self) -> bool {
         // A box may have a fresher picture, once it's known where they are.
-        let looked = self.satellite.boxes.is_some() || !self.at_newest();
+        let looked = self.satellite.boxes.is_some() || !self.is_at_newest();
         let final_one = |p: &Arc<Picture>| self.satellite_plan() == Some(&p.plan) && !p.rough && (looked || p.origin == Origin::NowCoast);
         let current = self.staged || self.clouds().is_none_or(final_one);
         current && !matches!(self.satellite_status(), Some(Status::Loading | Status::Failing))
@@ -636,9 +636,9 @@ impl State {
         if self.satellite.view.is_none_or(|(c, s, _)| (c, s) != (camera, size)) {
             self.satellite.view = Some((camera, size, now));
             // An hour of every view on the way would be a lot to ask for.
-            self.satellite.looks_back &= !self.at_newest() || self.is_playing();
+            self.satellite.looks_back &= !self.is_at_newest() || self.is_playing();
             // Another view is another hour to fetch, but not in the middle of a loop.
-            self.satellite.allowed &= self.satellite.looks_back || !self.at_newest() || self.is_playing();
+            self.satellite.allowed &= self.satellite.looks_back || !self.is_at_newest() || self.is_playing();
         }
         let ask = self.satellite_ask();
         if ask == self.satellite.asked {
@@ -653,17 +653,17 @@ impl State {
     }
 
     fn satellite_ask(&mut self) -> Ask {
-        if !self.clouds_wanted() {
+        if !self.wants_clouds() {
             // Behind rainfall or a forecast they wait, to be back at once.
             return if self.layers.radar { Ask::Off } else { Ask::Paused };
         }
-        if self.resting() || !self.online() || self.size[0] == 0.0 {
+        if self.is_resting() || !self.is_online() || self.size[0] == 0.0 {
             return Ask::Paused;
         }
         let settled = self.satellite.view.is_some_and(|(.., since)| self.now - since >= SETTLE_SECONDS);
         // The past is fetched once someone looks at it.
-        let looping = !self.at_newest() || self.is_playing() || self.satellite.looks_back;
-        if looping && self.holds_cloud_hour() && !self.at_newest() {
+        let looping = !self.is_at_newest() || self.is_playing() || self.satellite.looks_back;
+        if looping && self.holds_cloud_hour() && !self.is_at_newest() {
             return Ask::Paused;
         }
         let looping = looping && !self.holds_cloud_hour();
@@ -1052,9 +1052,9 @@ pub mod tests {
         let mut rough = Arc::into_inner(filled(98, &plan, 90)).unwrap();
         rough.rough = true;
         s.hear_satellite(Update::Pictures(vec![Arc::new(rough)], None));
-        assert!(matches!(s.satellite_status(), Some(Status::Shown { .. })) && !s.satellite_settled());
+        assert!(matches!(s.satellite_status(), Some(Status::Shown { .. })) && !s.is_satellite_settled());
         s.hear_satellite(Update::Pictures(vec![filled(98, &plan, 90)], None));
-        assert!(s.satellite_settled());
+        assert!(s.is_satellite_settled());
         assert!(plan.starts_rough(13), "an hour's worth");
         assert!(!self::plan(norman()).starts_rough(13), "infrared has no finer pixels to wait for");
     }
@@ -1063,7 +1063,7 @@ pub mod tests {
     fn a_box_over_the_view_is_used_once_found_and_let_go_when_it_moves() {
         let mut s = watching();
         s.satellite.pictures = vec![picture(98, &wanted(&s).unwrap().plan)];
-        assert!(!s.satellite_settled(), "there may be a fresher one");
+        assert!(!s.is_satellite_settled(), "there may be a fresher one");
         s.camera = over(35.3, -97.3, 18.0);
         s.now += 1.0;
         s.steer_satellite();

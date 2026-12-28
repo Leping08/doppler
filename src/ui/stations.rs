@@ -77,7 +77,7 @@ struct Plot<'a> {
 
 /// The time the map shows.
 fn shown_at(s: &State, now_ms: i64) -> i64 {
-    s.shown_ms().filter(|_| !s.at_newest()).unwrap_or(now_ms)
+    s.shown_ms().filter(|_| !s.is_at_newest()).unwrap_or(now_ms)
 }
 
 /// The stations with room at this zoom that are no further than `margin` out of view.

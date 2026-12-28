@@ -708,7 +708,7 @@ mod tests {
         s.notifications.clicked = Some(key.clone());
         s.open_clicked();
         assert_eq!(s.selected, Some(key));
-        assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.at_newest() && !s.radar_hidden());
+        assert!(s.rainfall.shown.is_none() && s.section.is_none() && s.is_at_newest() && !s.is_radar_hidden());
     }
 
     fn cabin() -> Place {

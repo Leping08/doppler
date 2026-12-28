@@ -32,7 +32,7 @@ use crate::places::{self, Place};
 use crate::recovery::now_ms;
 use crate::theme::Theme;
 use crate::units::Units;
-use crate::week::feed::{Ask as Spot, Shelf};
+use crate::week::feed::{Want as Spot, Shelf};
 use crate::week::read::{Day, Forecast, Nowhere, Period, Spot as Found};
 use crate::week::{OLD_HOURS, Of, On};
 use crate::{State, files, prefs, ui, zones};
@@ -58,7 +58,7 @@ pub enum Kind {
 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
-enum Ask {
+enum Want {
     /// The saved places, to pick one from.
     Places,
     /// Fetch what these widgets show.
@@ -103,9 +103,9 @@ impl Drawn {
 /// Answers `Widgets.kt`, which waits for it on a thread of its own.
 pub fn answer(ask: &[u8]) -> Vec<u8> {
     match serde_json::from_slice(ask) {
-        Ok(Ask::Places) => serde_json::to_vec(&saved_places()).expect("places are plain data"),
-        Ok(Ask::Renew { widgets }) => vec![renew(&widgets).into()],
-        Ok(Ask::Draw { widget, size, words, dark, density, is_blank }) => {
+        Ok(Want::Places) => serde_json::to_vec(&saved_places()).expect("places are plain data"),
+        Ok(Want::Renew { widgets }) => vec![renew(&widgets).into()],
+        Ok(Want::Draw { widget, size, words, dark, density, is_blank }) => {
             let theme = if dark { Theme::Dark } else { Theme::Light };
             let look = Look { size: size.map(|side| side.clamp(40.0, 2000.0)), words: words.clamp(0.8, MOST_WORDS), theme, density };
             draw(&widget, &look, is_blank).bytes()

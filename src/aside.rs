@@ -43,7 +43,7 @@ impl State {
     }
 
     /// Something else is on the map in place of the radar.
-    pub fn radar_hidden(&self) -> bool {
+    pub fn is_radar_hidden(&self) -> bool {
         !self.layers.radar || self.is_replaced()
     }
 
@@ -97,7 +97,7 @@ impl State {
         self.layers.radar = radar;
         if radar {
             self.hold_frame();
-            let link = if self.online() { Link::Connecting } else { Link::Offline };
+            let link = if self.is_online() { Link::Connecting } else { Link::Offline };
             (self.radar.link, self.mosaics.link) = (link, link);
             if self.radar.scans.is_empty() { self.ask() } else { self.tell_radar(Want::Newest) }
         } else {
@@ -106,13 +106,13 @@ impl State {
             self.tell_radar(Want::Nothing);
         }
         self.tell_national(Show::of(self.mosaics.wanted));
-        self.follow_cells(self.resting());
+        self.follow_cells(self.is_resting());
         self.steer_satellite();
     }
 
     /// Makes way for a tool that reads the radar, in place of any put aside.
     pub fn show_radar_for_tool(&mut self) {
-        if self.radar_hidden() {
+        if self.is_radar_hidden() {
             self.end_tools();
             self.show_radar();
         }
@@ -135,12 +135,12 @@ mod tests {
         s.playback.at = Some(5);
         s.show_rainfall(Period::Day);
         s.show_forecast();
-        assert!(s.at_newest() && s.forecast.on && s.rainfall.shown.is_none(), "only one of them shows");
+        assert!(s.is_at_newest() && s.forecast.on && s.rainfall.shown.is_none(), "only one of them shows");
         s.show_rainfall(Period::Day);
         assert!(!s.forecast.on);
         s.show_forecast();
         s.hide_forecast();
-        assert!(s.playback.at == Some(5) && !s.radar_hidden());
+        assert!(s.playback.at == Some(5) && !s.is_radar_hidden());
     }
 
     #[test]
@@ -148,7 +148,7 @@ mod tests {
         let mut s = State::new();
         s.show_forecast();
         s.toggle_rotation();
-        assert!(!s.radar_hidden() && s.metering().is_some());
+        assert!(!s.is_radar_hidden() && s.metering().is_some());
         s.show_forecast();
         assert!(s.metering().is_none());
         s.choose(crate::palette::Product::Velocity);
@@ -164,7 +164,7 @@ mod tests {
 
     /// Which of the views at the top is chosen. Only one ever is.
     fn chosen(s: &State) -> &'static str {
-        let views = [("Radar", !s.radar_hidden()), ("Satellite", s.is_satellite_view()), ("Rainfall", s.rainfall.shown.is_some()), ("Forecast", s.forecast.on)];
+        let views = [("Radar", !s.is_radar_hidden()), ("Satellite", s.is_satellite_view()), ("Rainfall", s.rainfall.shown.is_some()), ("Forecast", s.forecast.on)];
         let on: Vec<_> = views.into_iter().filter(|view| view.1).map(|view| view.0).collect();
         assert_eq!(on.len(), 1, "{on:?}");
         on[0]
@@ -300,7 +300,7 @@ mod tests {
         s.show_satellite();
         assert_eq!(s.playback.at, Some(5));
         s.show_rainfall(Period::Day);
-        assert!(s.at_newest(), "rainfall has no loop");
+        assert!(s.is_at_newest(), "rainfall has no loop");
         s.show_live();
         assert_eq!(s.playback.at, Some(5));
         s.show_radar();

@@ -2,7 +2,7 @@
 
 use super::block::Column;
 use super::profile::{Level, Profile};
-use super::source::{Ask, Choice, Maker, Older, Other};
+use super::source::{Want, Choice, Maker, Older, Other};
 use crate::forecast::Run;
 use crate::geo::{Point, destination};
 use crate::stations::KNOT;
@@ -114,5 +114,5 @@ impl Example {
 
 /// As if it were from the RAP for the HRRR's run on the map.
 pub fn choice(run: Run, hour: u16) -> Choice {
-    Choice { ask: Ask { maker: Maker::Rap, run, hour, corner: [0, 0] }, other: Other::Parent, older: Older::No }
+    Choice { ask: Want { maker: Maker::Rap, run, hour, corner: [0, 0] }, other: Other::Parent, older: Older::No }
 }

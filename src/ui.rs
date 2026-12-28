@@ -419,7 +419,7 @@ fn labels(s: &State, side: Side) -> El {
     // However many marks there are, towns get their share.
     let marks = pins..taken.len();
     let most = marks.end + MOST;
-    let alerts: Vec<&Warning> = s.warnings.list.iter().filter(|w| w.kind.is_urgent() && in_sight(s, w)).collect();
+    let alerts: Vec<&Warning> = s.warnings.list.iter().filter(|w| w.kind.is_urgent() && is_in_sight(s, w)).collect();
     // Smaller towns earn a name as the map gets closer.
     let least = (2.6e6 / ((s.camera.zoom - 12.6) * 1.9).exp2()) as u32;
     for (i, place) in PLACES.iter().enumerate().take_while(|(_, p)| p.population >= least) {
@@ -473,7 +473,7 @@ fn dodge(room: [f32; 4], marks: Range<usize>, taken: &[[f32; 4]], stays: impl Fn
 }
 
 /// Whether any of a warning's shape may be on the map.
-fn in_sight(s: &State, w: &Warning) -> bool {
+fn is_in_sight(s: &State, w: &Warning) -> bool {
     let on_screen = |p| s.camera.project(p, s.size);
     w.bounds().is_some_and(|(lo, hi)| {
         let ([x0, y0], [x1, y1]) = (on_screen(lo), on_screen(hi));
