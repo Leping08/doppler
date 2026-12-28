@@ -182,12 +182,14 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `feed/history.rs` fetches the past hour at one tilt, newest first, for both kinds of radar.
 - `level3.rs` lists, names and opens an airport's files, and the storm cells'.
 - `forecast.rs` says what every weather model has to provide, with a guide to adding one at the top.
-  `forecast/field.rs` holds what they can show, in units and colours they share. `forecast/grib.rs` reads
+  `forecast/field.rs` holds what they can show, in units they share, and `forecast/field/colors.rs` their colours. `forecast/grib.rs` reads
   their GRIB2 files, `forecast/grid.rs` places their cells on the map, and `forecast/picture.rs` puts a field's
-  parts together.
+  parts together. `forecast/picture/rate.rs` works out how fast rain and snow fall, and `forecast/picture/example.rs` makes up a
+  storm for snapshots.
 - `forecast/feed.rs` finds which runs are out and fetches only the field and times on show, and a few ahead.
   `forecast/downloads.rs` gets a field's pieces out of a model's files, and adds up totals that come in parts.
-  `forecast/view.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
+  `forecast/view.rs` is the forecast on show: `forecast/view/pictures.rs` chooses what to fetch and keep, and
+  `forecast/view/playing.rs` moves through its time. `forecast/view/timeline.rs` is the timeline: each hour comes from the newest run that has it, and says which. A run's hours
   come out one by one, so later ones may be from the run before. Where a model has every 15 minutes, those have shorter
   marks, and playing goes through time at one speed as steps change from 15 minutes to an hour.
 - `forecast/runs.rs` puts an older run on show, steps from run to run and plays them, up to ten that reach the time on show. They're
@@ -205,8 +207,9 @@ the map you left, showing the radar or the satellite, whichever was on last.
 - `gpu/forecast.rs` and `gpu/forecast.wgsl` draw a forecast in its model's own cells, with arrows for wind, a thin
   line at freezing and lines of equal pressure: every 4 millibars, then 2, then 1 as you zoom in. Over spin, lines of equal
   height do the same at 6, 3 and 1 decametres. Smoothing rounds off the cells and never goes past the values around it.
-  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/forecast/choose.rs` has the cards that choose
-  the field, the model and the run. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
+  Stripes mean the model has nothing there. `ui/forecast.rs` is its bar, and `ui/forecast/` has the bar's parts: the timeline, the
+  legend, the readout, the small print in `notes.rs`, and `choose.rs` for the cards that choose the field, the model and the run.
+  `ui/forecast/over_map.rs` is what's over the map. Over it, warnings are outlines of those in effect now: no forecast says where there will be warnings.
 - Higher up there are four fields. The jet stream is the wind at 250 mb, about 6 miles up. Spin aloft shades relative
   vorticity at 500 mb, about 18,000 feet up, with lines of how high that level is: they dip south in a trough and bulge north in
   a ridge. Yellow to purple turns counterclockwise, and storms get their push just ahead of it. Blue turns the other way.
@@ -214,8 +217,8 @@ the map you left, showing the radar or the satellite, whichever was on last.
   it's striped and not made up. Moisture overhead is precipitable water: how deep all the vapor above you would lie as rain.
 - `forecast/spin.rs` works spin out from the wind on a model's own grid, for models that don't give it, and takes the Earth's own
   turning away from those that count it in. Cells of 3 km show every thunderstorm, so there it's averaged over 27 km.
-- `forecast/isobars.rs` finds the highs and lows and where to write the lines' values, once for each picture. It works from
-  a smoothed copy, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
+- `forecast/isobars.rs` finds where to write the lines' values, once for each picture, and `forecast/isobars/extremes.rs` the
+  highs and lows. They work from a smoothed copy, which `forecast/isobars/smoothing.rs` makes, since sea-level pressure over mountains is a guess full of specks. The colours, the value under the
   pointer and the number at a high or low are the model's own. `ui/forecast/marks.rs` writes them on the map.
 - `aside.rs` keeps the loop and tools you left on the radar while rainfall or a forecast is in its place, and goes
   between the radar and the satellite. The radar's feeds rest while the satellite is on show, but the scans it had stay in memory,

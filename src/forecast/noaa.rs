@@ -14,10 +14,6 @@ pub const SEA_LEVEL: &str = "mean sea level";
 /// The depth of the air, as lists have it.
 pub const SKY: &str = "entire atmosphere (considered as a single layer)";
 
-pub const AS_IS: Part = Part::Value(|value| value);
-pub const CELSIUS: Part = Part::Value(|kelvin| kelvin - 273.15);
-pub const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
-pub const MILLIMETRES: Part = Part::Value(|metres| metres * 1000.0);
 const MICROGRAMS: Part = Part::Value(|kilograms| kilograms * 1e9);
 const MILLIGRAMS: Part = Part::Value(|kilograms| kilograms * 1e6);
 
@@ -38,7 +34,7 @@ pub fn falling(at: Time<'_>) -> [Wanted<'_>; 4] {
 /// rain and ice far above the ground.
 pub fn radar(at: Time<'_>) -> [Wanted<'_>; 5] {
     let [rain, snow, pellets, freezing] = falling(at);
-    [("REFD", "1000 m above ground", at, AS_IS), rain, snow, pellets, freezing]
+    [("REFD", "1000 m above ground", at, Part::AS_IS), rain, snow, pellets, freezing]
 }
 
 /// What's higher up, or in all of the air, which every model here that has it gives alike. Nothing for other fields.
@@ -46,9 +42,9 @@ pub fn aloft(field: Field, at: Time<'_>) -> Vec<Wanted<'_>> {
     match field {
         Field::JetStream => vec![("UGRD", "250 mb", at, Part::East), ("VGRD", "250 mb", at, Part::North)],
         Field::Spin => vec![("HGT", "500 mb", at, Part::Height), ("ABSV", "500 mb", at, Part::AbsoluteSpin)],
-        Field::TemperatureAloft => vec![("TMP", "850 mb", at, CELSIUS), ("UGRD", "850 mb", at, Part::East), ("VGRD", "850 mb", at, Part::North)],
+        Field::TemperatureAloft => vec![("TMP", "850 mb", at, Part::CELSIUS), ("UGRD", "850 mb", at, Part::East), ("VGRD", "850 mb", at, Part::North)],
         // Kilograms on a square metre are millimetres.
-        Field::Moisture => vec![("PWAT", SKY, at, AS_IS)],
+        Field::Moisture => vec![("PWAT", SKY, at, Part::AS_IS)],
         _ => Vec::new(),
     }
 }
@@ -124,15 +120,15 @@ pub fn storm_field(contents: &str, run: Run, lead: Lead, field: Field, names: &N
         // Simulated radar shows where rain and snow are in more detail.
         Field::Rate => return Err("this model has simulated radar instead".into()),
         Field::Radar => &radar(now),
-        Field::Precipitation => &[("APCP", GROUND, Time::total(Lead::START, lead), AS_IS)][..],
-        Field::Snowfall => &[("ASNOW", GROUND, Time::total(Lead::START, lead), MILLIMETRES)],
-        Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
-        Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
+        Field::Precipitation => &[("APCP", GROUND, Time::total(Lead::START, lead), Part::AS_IS)][..],
+        Field::Snowfall => &[("ASNOW", GROUND, Time::total(Lead::START, lead), Part::MILLIMETRES)],
+        Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)],
+        Field::DewPoint => &[("DPT", TWO_M, now, Part::CELSIUS)],
         Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-        Field::Gusts => &[("GUST", GROUND, now, AS_IS)],
-        Field::Pressure => &[(names.pressure, SEA_LEVEL, now, HECTOPASCALS)],
-        Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
-        Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, AS_IS)],
+        Field::Gusts => &[("GUST", GROUND, now, Part::AS_IS)],
+        Field::Pressure => &[(names.pressure, SEA_LEVEL, now, Part::HECTOPASCALS)],
+        Field::Cape => &[("CAPE", GROUND, now, Part::AS_IS)],
+        Field::Helicity => &[("MXUPHL", "5000-2000 m above ground", past_hour, Part::AS_IS)],
         Field::Smoke => &[("MASSDEN", "8 m above ground", now, MICROGRAMS)],
         Field::SmokeOverhead => &[("COLMD", SKY, now, MILLIGRAMS)],
         Field::JetStream | Field::Spin | Field::TemperatureAloft | Field::Moisture => &aloft(field, now),
@@ -307,7 +303,7 @@ mod tests {
     #[test]
     fn chances_and_spreads_are_not_the_forecast() {
         let list = |more: &str| format!("1:0:d=2026122615:TMP:2 m above ground:6 hour fcst:{more}\n");
-        let find = |list: &str| pieces(list, RUN, &[("TMP", TWO_M, Time::At(Lead::hours(6)), CELSIUS)]);
+        let find = |list: &str| pieces(list, RUN, &[("TMP", TWO_M, Time::At(Lead::hours(6)), Part::CELSIUS)]);
         assert!(find(&list("")).is_ok() && find(list("").trim_end().trim_end_matches(':')).is_err());
         for odds in ["ens std dev", "50% level", "prob >273:prob fcst 255/255"] {
             assert!(find(&list(odds)).is_err(), "{odds}");

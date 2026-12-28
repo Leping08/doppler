@@ -23,10 +23,6 @@ const MOST_BYTES: u64 = 16 << 20;
 /// Millimetres of snow from each millimetre of water in it. ECMWF gives only the water.
 const SNOW_RATIO: f32 = 10.0;
 
-pub const AS_IS: Part = Part::Value(|value| value);
-pub const HECTOPASCALS: Part = Part::Value(|pascals| pascals / 100.0);
-const CELSIUS: Part = Part::Value(|kelvin| kelvin - 273.15);
-
 /// A field's name and level as an index has them, and what it's for. What's on no level has an empty one.
 pub type Wanted<'a> = (&'a str, &'a str, Part);
 
@@ -197,19 +193,21 @@ impl Model for Ecmwf {
             (Field::Precipitation, _) => &[rain],
             (Field::Snowfall, Ecmwf::Ifs) => &[("sf", "", Part::Value(|metres| metres * 1000.0 * SNOW_RATIO))],
             (Field::Snowfall, Ecmwf::Aifs) => &[("sf", "", Part::Value(|mm| mm * SNOW_RATIO))],
-            (Field::Temperature, _) => &[("2t", "", CELSIUS)],
-            (Field::DewPoint, _) => &[("2d", "", CELSIUS)],
+            (Field::Temperature, _) => &[("2t", "", Part::CELSIUS)],
+            (Field::DewPoint, _) => &[("2d", "", Part::CELSIUS)],
             (Field::Wind, _) => &[("10u", "", Part::East), ("10v", "", Part::North)],
-            (Field::Gusts, Ecmwf::Ifs) => &[("10fg", "", AS_IS)],
-            (Field::Pressure, _) => &[("msl", "", HECTOPASCALS)],
-            (Field::Cape, Ecmwf::Ifs) => &[("mucape", "", AS_IS)],
+            (Field::Gusts, Ecmwf::Ifs) => &[("10fg", "", Part::AS_IS)],
+            (Field::Pressure, _) => &[("msl", "", Part::HECTOPASCALS)],
+            (Field::Cape, Ecmwf::Ifs) => &[("mucape", "", Part::AS_IS)],
             (Field::JetStream, _) => &[("u", "250", Part::East), ("v", "250", Part::North)],
             (Field::Spin, Ecmwf::Ifs) => &[("gh", "500", Part::Height), ("vo", "500", Part::Value(|a_second| a_second * 1e5))],
             (Field::Spin, Ecmwf::Aifs) => &[("gh", "500", Part::Height), ("u", "500", Part::East), ("v", "500", Part::North)],
             // The pressure at the ground is in the other file.
-            (Field::TemperatureAloft, _) if run.fine => &[("t", "850", CELSIUS), ("u", "850", Part::East), ("v", "850", Part::North)],
-            (Field::TemperatureAloft, _) => &[("sp", "", Part::GroundPressure), ("t", "850", CELSIUS), ("u", "850", Part::East), ("v", "850", Part::North)],
-            (Field::Moisture, Ecmwf::Ifs) => &[("tcwv", "", AS_IS)],
+            (Field::TemperatureAloft, _) if run.fine => &[("t", "850", Part::CELSIUS), ("u", "850", Part::East), ("v", "850", Part::North)],
+            (Field::TemperatureAloft, _) => {
+                &[("sp", "", Part::GroundPressure), ("t", "850", Part::CELSIUS), ("u", "850", Part::East), ("v", "850", Part::North)]
+            }
+            (Field::Moisture, Ecmwf::Ifs) => &[("tcwv", "", Part::AS_IS)],
             _ => return Err(format!("{} has no {}", self.name(), field.name()).into()),
         };
         let before = self.before(run, lead);

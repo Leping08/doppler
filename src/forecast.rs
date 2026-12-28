@@ -366,6 +366,14 @@ pub enum Part {
     AbsoluteSpin,
 }
 
+impl Part {
+    /// In the field's units already.
+    pub const AS_IS: Self = Self::Value(|value| value);
+    pub const CELSIUS: Self = Self::Value(|kelvin| kelvin - 273.15);
+    pub const HECTOPASCALS: Self = Self::Value(|pascals| pascals / 100.0);
+    pub const MILLIMETRES: Self = Self::Value(|metres| metres * 1000.0);
+}
+
 impl PartialEq for Part {
     /// Whether they're the same part, whatever their sums.
     fn eq(&self, other: &Self) -> bool {

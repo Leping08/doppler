@@ -1,7 +1,7 @@
 //! ECMWF's ensemble, IFS ENS: 51 forecasts of the whole world by the Euro's own model, 15 days out, twice a day. ECMWF works out
 //! their averages, spreads and chances itself, all in two files for each run: one up to 240 hours, and one past that.
 
-use super::ecmwf::{self, AS_IS, Ecmwf, HECTOPASCALS};
+use super::ecmwf::{self, Ecmwf};
 use super::ensemble::{Chance, Spread};
 use super::field::Field;
 use super::{Credit, Found, Lead, Model, Part, Piece, Run};
@@ -137,18 +137,18 @@ impl Model for EuroEnsemble {
         let hour = lead.in_hours();
         // What it is, as ECMWF has it: the ensemble's mean, its standard deviation or its probability.
         let (kind, wanted) = match field {
-            Field::Pressure => ("em", ("msl", "", HECTOPASCALS)),
+            Field::Pressure => ("em", ("msl", "", Part::HECTOPASCALS)),
             // The average of their speeds, which goes with no one direction.
             Field::JetStream => ("em", ("ws", "250", Part::Bare(|speed| speed))),
             Field::TemperatureAloft => ("em", ("t", "850", Part::Bare(|kelvin| kelvin - 273.15))),
-            Field::Spread(Spread::Pressure) => ("es", ("msl", "", HECTOPASCALS)),
-            Field::Spread(Spread::JetStream) => ("es", ("ws", "250", AS_IS)),
-            Field::Spread(Spread::TemperatureAloft) => ("es", ("t", "850", AS_IS)),
-            Field::Chance(Chance::Rain10Mm) => ("ep", ("tpg10", "", AS_IS)),
-            Field::Chance(Chance::RainInch) => ("ep", ("tpg25", "", AS_IS)),
-            Field::Chance(Chance::RainTwoInches) => ("ep", ("tpg50", "", AS_IS)),
-            Field::Chance(Chance::Gusts15) => ("ep", ("10fgg15", "", AS_IS)),
-            Field::Chance(Chance::Gusts25) => ("ep", ("10fgg25", "", AS_IS)),
+            Field::Spread(Spread::Pressure) => ("es", ("msl", "", Part::HECTOPASCALS)),
+            Field::Spread(Spread::JetStream) => ("es", ("ws", "250", Part::AS_IS)),
+            Field::Spread(Spread::TemperatureAloft) => ("es", ("t", "850", Part::AS_IS)),
+            Field::Chance(Chance::Rain10Mm) => ("ep", ("tpg10", "", Part::AS_IS)),
+            Field::Chance(Chance::RainInch) => ("ep", ("tpg25", "", Part::AS_IS)),
+            Field::Chance(Chance::RainTwoInches) => ("ep", ("tpg50", "", Part::AS_IS)),
+            Field::Chance(Chance::Gusts15) => ("ep", ("10fgg15", "", Part::AS_IS)),
+            Field::Chance(Chance::Gusts25) => ("ep", ("10fgg25", "", Part::AS_IS)),
             _ => return Err(format!("the Euro ensemble has no {}", field.name()).into()),
         };
         let step = if kind == "ep" { format!("{}-{hour}", hour.saturating_sub(24)) } else { hour.to_string() };

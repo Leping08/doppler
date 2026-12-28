@@ -369,8 +369,6 @@ mod tests {
         Message { grid, reference_ms: RUN.ms, from_ms, to_ms, made, winds_follow_grid: false, values: vec![value; 4] }
     }
 
-    const AS_IS: Part = Part::Value(|value| value);
-
     /// As the feed makes one, 24 hours after the run's start.
     fn picture(id: &str, field: Field, pieces: Vec<(Part, Message)>) -> Result<Picture> {
         let forecasts = Counted::new(MODELS[model(id)], field);
@@ -380,7 +378,7 @@ mod tests {
 
     #[test]
     fn an_average_is_never_taken_for_a_forecast_or_a_forecast_for_an_average() {
-        let of = |id, made| picture(id, Field::Temperature, vec![(AS_IS, message(made, [24, 24], 20.0))]);
+        let of = |id, made| picture(id, Field::Temperature, vec![(Part::AS_IS, message(made, [24, 24], 20.0))]);
         assert_eq!(of("gfs", Made::Alone).unwrap().members, None);
         assert_eq!(of("gefs", Made::Average(30)).unwrap().members, Some(30));
         assert_eq!(of("refs", Made::Average(6)).unwrap().members, Some(6), "as the file says, not as many as there are at first");
@@ -392,14 +390,14 @@ mod tests {
 
     #[test]
     fn a_spread_is_never_taken_for_an_average() {
-        let of = |made| picture("gefs", Field::Spread(Spread::Temperature), vec![(AS_IS, message(made, [24, 24], 2.0))]);
+        let of = |made| picture("gefs", Field::Spread(Spread::Temperature), vec![(Part::AS_IS, message(made, [24, 24], 2.0))]);
         assert_eq!(of(Made::Spread(30)).unwrap().members, Some(30));
         assert!(of(Made::Average(30)).is_err() && of(Made::Alone).is_err());
     }
 
     #[test]
     fn a_chance_has_the_right_limit_direction_and_hours() {
-        let of = |chance, made, hours| picture("refs", Field::Chance(chance), vec![(AS_IS, message(made, hours, 40.0))]).is_ok();
+        let of = |chance, made, hours| picture("refs", Field::Chance(chance), vec![(Part::AS_IS, message(made, hours, 40.0))]).is_ok();
         let half = |limit, hours| of(Chance::RainHalfInch, Made::Chance(14, limit), hours);
         assert!(half(Limit::Over(12.7), [0, 24]));
         assert!(!half(Limit::Under(12.7), [0, 24]) && !half(Limit::Over(25.4), [0, 24]) && !half(Limit::Over(12.7), [18, 24]));
@@ -410,13 +408,13 @@ mod tests {
 
     #[test]
     fn chances_that_dont_count_their_forecasts_are_of_all_the_model_has() {
-        let made = picture("ifs_ens", Field::Chance(Chance::RainInch), vec![(AS_IS, message(Made::Chance(0, Limit::Over(25.0)), [0, 24], 10.0))]);
+        let made = picture("ifs_ens", Field::Chance(Chance::RainInch), vec![(Part::AS_IS, message(Made::Chance(0, Limit::Over(25.0)), [0, 24], 10.0))]);
         assert_eq!(made.unwrap().members, Some(51));
     }
 
     #[test]
     fn a_total_counts_the_fewest_forecasts_any_part_of_it_has() {
-        let part = |of, hours| (AS_IS, message(Made::Average(of), hours, 5.0));
+        let part = |of, hours| (Part::AS_IS, message(Made::Average(of), hours, 5.0));
         let total = picture("refs", Field::Precipitation, vec![part(6, [18, 24]), part(14, [0, 6]), part(12, [6, 12]), part(12, [12, 18])]).unwrap();
         assert_eq!((total.members, total.at(crate::geo::Point::from_lat_lon(39.5, -99.5)).unwrap().value.round()), (Some(6), 20.0));
     }
@@ -425,7 +423,7 @@ mod tests {
     fn an_average_speed_goes_with_no_arrows() {
         let bare = || (Part::Bare(|speed| speed), message(Made::Average(14), [24, 24], 12.0));
         assert!(picture("refs", Field::Wind, vec![bare()]).unwrap().bearings.is_empty());
-        assert!(picture("refs", Field::Wind, vec![(AS_IS, bare().1)]).is_err(), "it has to be meant");
+        assert!(picture("refs", Field::Wind, vec![(Part::AS_IS, bare().1)]).is_err(), "it has to be meant");
         assert!(picture("refs", Field::Temperature, vec![bare()]).is_err());
         // What masks a level comes from a single forecast.
         let ground = |pascals| (Part::GroundPressure, message(Made::Alone, [24, 24], pascals));

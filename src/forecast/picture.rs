@@ -373,15 +373,13 @@ mod tests {
         }
     }
 
-    const AS_IS: Part = Part::Value(|v| v);
-
     fn values(picture: &Picture) -> Vec<Option<i32>> {
         picture.codes.iter().map(|c| picture.field.read(*c).map(|v| v.0.round() as i32)).collect()
     }
 
     #[test]
     fn a_total_is_added_up_from_its_parts_and_never_with_one_missing() {
-        let part = |from, to, values: &[f32]| (AS_IS, message(small(), from, to, values));
+        let part = |from, to, values: &[f32]| (Part::AS_IS, message(small(), from, to, values));
         let total = |parts| assemble(Field::Precipitation, RUN, Lead::hours(9), parts);
         let whole = total(vec![part(6, 9, &[1.0, 2.0, f32::NAN, 0.0]), part(0, 3, &[10.0]), part(3, 6, &[100.0])]).unwrap();
         assert_eq!(values(&whole), [Some(111), Some(112), None, Some(110)]);
@@ -394,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_total_that_begins_later_leaves_out_what_fell_before() {
-        let part = |from, to, values: &[f32]| Ok((AS_IS, message(small(), from, to, values)));
+        let part = |from, to, values: &[f32]| Ok((Part::AS_IS, message(small(), from, to, values)));
         let since = |parts: Vec<Result<(Part, Message)>>, before: Option<Vec<Result<(Part, Message)>>>| {
             assemble_since(Field::Precipitation, RUN, [6, 12].map(Lead::hours), parts, before)
         };
@@ -410,17 +408,17 @@ mod tests {
     #[test]
     fn a_picture_of_another_time_or_grid_is_refused() {
         let good = || message(small(), 6, 6, &[20.0]);
-        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![(AS_IS, good())]).is_ok());
-        assert!(assemble(Field::Temperature, RUN, Lead::hours(7), vec![(AS_IS, good())]).is_err());
-        assert!(assemble(Field::Temperature, Run::new(RUN.ms - HOUR_MS), Lead::hours(7), vec![(AS_IS, good())]).is_err());
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![(Part::AS_IS, good())]).is_ok());
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(7), vec![(Part::AS_IS, good())]).is_err());
+        assert!(assemble(Field::Temperature, Run::new(RUN.ms - HOUR_MS), Lead::hours(7), vec![(Part::AS_IS, good())]).is_err());
         assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::East, good())]).is_err(), "half a wind");
         let other = Message { grid: hrrr(), ..message(hrrr(), 6, 6, &[1.0]) };
-        assert!(assemble(Field::Radar, RUN, Lead::hours(6), vec![(AS_IS, good()), (Part::Falling(|_| Some(Kind::Rain)), other)]).is_err());
+        assert!(assemble(Field::Radar, RUN, Lead::hours(6), vec![(Part::AS_IS, good()), (Part::Falling(|_| Some(Kind::Rain)), other)]).is_err());
     }
 
     #[test]
     fn a_rate_is_what_fell_since_the_step_before() {
-        let water = |to, values: &[f32]| (AS_IS, message(small(), 0, to, values));
+        let water = |to, values: &[f32]| (Part::AS_IS, message(small(), 0, to, values));
         let snow = |to, values: &[f32]| (Part::Snow(|v| v), message(small(), 0, to, values));
         let rate = |parts| assemble(Field::Rate, RUN, Lead::hours(12), parts);
         let known =
@@ -455,7 +453,7 @@ mod tests {
     #[test]
     fn a_share_counts_only_part_of_its_own_total() {
         let share = |from, to, values: &[f32]| (Part::Share(|v| v), message(small(), from, to, values));
-        let part = |from, to, values: &[f32]| (AS_IS, message(small(), from, to, values));
+        let part = |from, to, values: &[f32]| (Part::AS_IS, message(small(), from, to, values));
         let total = |parts| assemble(Field::Snowfall, RUN, Lead::hours(12), parts);
         let snow = total(vec![share(6, 12, &[1.0, 0.0, 0.5, 1.0]), part(6, 12, &[20.0]), share(0, 6, &[0.0, 0.0, 1.0, 1.0]), part(0, 6, &[100.0])]).unwrap();
         assert_eq!(values(&snow), [Some(20), Some(0), Some(110), Some(120)]);
@@ -468,11 +466,11 @@ mod tests {
     #[test]
     fn a_wind_may_come_as_a_speed_and_a_bearing() {
         let still = |values: &[f32]| Message { winds_follow_grid: false, ..message(small(), 6, 6, values) };
-        let wind = assemble(Field::Wind, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[0.0, 90.0, 270.0, 360.0]))]).unwrap();
+        let wind = assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::AS_IS, still(&[10.0])), (Part::Bearing, still(&[0.0, 90.0, 270.0, 360.0]))]).unwrap();
         assert_eq!((wind.bearings.as_slice(), values(&wind)), (&[0, 64, 192, 0][..], vec![Some(10); 4]));
-        assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0]))]).is_err(), "no bearing");
+        assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::AS_IS, still(&[10.0]))]).is_err(), "no bearing");
         assert!(assemble(Field::Wind, RUN, Lead::hours(6), vec![(Part::Bearing, still(&[10.0]))]).is_err(), "no speed");
-        assert!(assemble(Field::Gusts, RUN, Lead::hours(6), vec![(AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
+        assert!(assemble(Field::Gusts, RUN, Lead::hours(6), vec![(Part::AS_IS, still(&[10.0])), (Part::Bearing, still(&[10.0]))]).is_err());
     }
 
     #[test]
@@ -480,7 +478,7 @@ mod tests {
         let level = |values: &[f32]| Message { winds_follow_grid: false, ..message(small(), 6, 6, values) };
         let wind = || [(Part::East, level(&[10.0])), (Part::North, level(&[0.0]))];
         let picture = |parts: Vec<_>| assemble(Field::TemperatureAloft, RUN, Lead::hours(6), parts);
-        let warm = || (AS_IS, level(&[5.0, 6.0, 7.0, 8.0]));
+        let warm = || (Part::AS_IS, level(&[5.0, 6.0, 7.0, 8.0]));
         // The ground is higher than 850 mb where less than that presses on it.
         let ground = (Part::GroundPressure, level(&[101_300.0, 85_100.0, 84_900.0, 70_000.0]));
         let made = picture([ground, warm()].into_iter().chain(wind()).collect()).unwrap();
@@ -517,7 +515,7 @@ mod tests {
             assert!(picture(way.clone()).is_err(), "without its height");
         }
         assert!(picture(vec![height()]).is_err(), "nothing but its height");
-        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![height(), (AS_IS, of(vec![1.0; 2400]))]).is_err());
+        assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![height(), (Part::AS_IS, of(vec![1.0; 2400]))]).is_err());
         // Toward true north the sums would need another grid's sides.
         let cone = |part| (part, Message { winds_follow_grid: false, ..message(hrrr(), 6, 6, &[1.0]) });
         assert!(picture(vec![cone(Part::Height), cone(Part::East), cone(Part::North)]).is_err());
@@ -538,14 +536,14 @@ mod tests {
             assert!((value - wanted).abs() < 0.12, "{value} rather than {wanted}");
         }
         assert!(picture(vec![humid.clone()]).is_err() && picture(vec![press.clone()]).is_err(), "half of it");
-        assert!(picture(vec![humid.clone(), press.clone(), (AS_IS, message(small(), 6, 6, &[1.0]))]).is_err());
+        assert!(picture(vec![humid.clone(), press.clone(), (Part::AS_IS, message(small(), 6, 6, &[1.0]))]).is_err());
         assert!(assemble(Field::Temperature, RUN, Lead::hours(6), vec![humid, press]).is_err());
         assert!(dew_point(f32::NAN, 1e5).is_nan() && dew_point(0.0, 1e5) < -90.0);
     }
 
     #[test]
     fn a_piece_that_cannot_be_read_spoils_the_picture() {
-        let part = |from, to| Ok((AS_IS, message(small(), from, to, &[5.0])));
+        let part = |from, to| Ok((Part::AS_IS, message(small(), from, to, &[5.0])));
         let total = |parts: Vec<Result<(Part, Message)>>| assemble_each(Field::Precipitation, RUN, Lead::hours(12), parts);
         assert!(total(vec![part(6, 12), part(0, 6)]).is_ok());
         assert!(total(vec![part(6, 12), part(0, 6), Err("damaged".into())]).is_err());
@@ -560,7 +558,7 @@ mod tests {
             Field::Radar,
             RUN,
             Lead::hours(6),
-            vec![(AS_IS, message(small(), 6, 6, &[30.0])), falls(rain, &[1.0, 0.0, 1.0, 0.0]), falls(snow, &[0.0, 1.0, 1.0, 0.0])],
+            vec![(Part::AS_IS, message(small(), 6, 6, &[30.0])), falls(rain, &[1.0, 0.0, 1.0, 0.0]), falls(snow, &[0.0, 1.0, 1.0, 0.0])],
         )
         .unwrap();
         let kinds: Vec<_> = picture.codes.iter().map(|c| Field::Radar.read(*c).unwrap().1).collect();

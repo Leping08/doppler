@@ -2,7 +2,7 @@
 //! minutes for the first 18 hours.
 
 use super::field::{Field, Group};
-use super::noaa::{self, AS_IS, GROUND, Names, Time};
+use super::noaa::{self, GROUND, Names, Time};
 use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
@@ -114,7 +114,7 @@ impl Model for Hrrr {
         // Between hours it only says what fell in the last 15 minutes.
         if !lead.is_whole() && field == Field::Precipitation {
             let since = lead.quarter_before();
-            let fell = [("APCP", GROUND, Time::total(since, lead), AS_IS)];
+            let fell = [("APCP", GROUND, Time::total(since, lead), Part::AS_IS)];
             return Ok(Found { pieces: noaa::pieces(contents, run, &fell)?, earlier: noaa::rest(since) });
         }
         let now = Time::At(lead);

@@ -4,7 +4,7 @@
 
 use super::ensemble::{Chance, Spread};
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, HECTOPASCALS, MILLIMETRES, SEA_LEVEL, SKY, TEN_M, TWO_M, Time, Wanted};
+use super::noaa::{self, GROUND, SEA_LEVEL, SKY, TEN_M, TWO_M, Time, Wanted};
 use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
@@ -47,7 +47,7 @@ impl Refs {
                 && parts.next().is_some_and(|count| count.starts_with("prob fcst "))
                 && parts.next().unwrap_or_default() == ends
         };
-        Ok(Found { pieces: noaa::pieces_where(contents, run, &[(name, level, time, AS_IS)], is_meant)?, earlier: None })
+        Ok(Found { pieces: noaa::pieces_where(contents, run, &[(name, level, time, Part::AS_IS)], is_meant)?, earlier: None })
     }
 }
 
@@ -166,20 +166,20 @@ impl Model for Refs {
         }
         let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted: Wanted<'_> = match field {
-            Field::Precipitation => ("APCP", GROUND, Time::total(since, lead), AS_IS),
-            Field::Snowfall => ("ASNOW", GROUND, Time::total(since, lead), MILLIMETRES),
-            Field::Temperature => ("TMP", TWO_M, now, CELSIUS),
-            Field::DewPoint => ("DPT", TWO_M, now, CELSIUS),
+            Field::Precipitation => ("APCP", GROUND, Time::total(since, lead), Part::AS_IS),
+            Field::Snowfall => ("ASNOW", GROUND, Time::total(since, lead), Part::MILLIMETRES),
+            Field::Temperature => ("TMP", TWO_M, now, Part::CELSIUS),
+            Field::DewPoint => ("DPT", TWO_M, now, Part::CELSIUS),
             // The average of their speeds, which goes with no one direction.
             Field::Wind => ("WIND", TEN_M, now, Part::Bare(|speed| speed)),
             Field::JetStream => ("WIND", "250 mb", now, Part::Bare(|speed| speed)),
-            Field::Pressure | Field::Spread(Spread::Pressure) => ("MSLET", SEA_LEVEL, now, HECTOPASCALS),
-            Field::Cape | Field::Spread(Spread::Cape) => ("CAPE", GROUND, now, AS_IS),
-            Field::Moisture | Field::Spread(Spread::Moisture) => ("PWAT", SKY, now, AS_IS),
-            Field::Spread(Spread::Temperature) => ("TMP", TWO_M, now, AS_IS),
-            Field::Spread(Spread::DewPoint) => ("DPT", TWO_M, now, AS_IS),
-            Field::Spread(Spread::Wind) => ("WIND", TEN_M, now, AS_IS),
-            Field::Spread(Spread::JetStream) => ("WIND", "250 mb", now, AS_IS),
+            Field::Pressure | Field::Spread(Spread::Pressure) => ("MSLET", SEA_LEVEL, now, Part::HECTOPASCALS),
+            Field::Cape | Field::Spread(Spread::Cape) => ("CAPE", GROUND, now, Part::AS_IS),
+            Field::Moisture | Field::Spread(Spread::Moisture) => ("PWAT", SKY, now, Part::AS_IS),
+            Field::Spread(Spread::Temperature) => ("TMP", TWO_M, now, Part::AS_IS),
+            Field::Spread(Spread::DewPoint) => ("DPT", TWO_M, now, Part::AS_IS),
+            Field::Spread(Spread::Wind) => ("WIND", TEN_M, now, Part::AS_IS),
+            Field::Spread(Spread::JetStream) => ("WIND", "250 mb", now, Part::AS_IS),
             _ => return Err(format!("REFS has no {}", field.name()).into()),
         };
         let ends = if matches!(field, Field::Spread(_)) { "ens spread" } else { "wt ens mean" };

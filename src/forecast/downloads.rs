@@ -12,9 +12,6 @@ use crate::net::{Client, Result};
 /// Pieces no further apart than this come in one request.
 const GAP: u64 = 64 << 10;
 
-/// What a total is once it's been added up: in the field's units already.
-const AS_IS: Part = Part::Value(|value| value);
-
 /// Lists of contents, which every field in a file shares. Each is some tens or hundreds of kilobytes.
 #[derive(Default)]
 pub struct Contents(Mutex<VecDeque<(String, Arc<str>)>>);
@@ -88,7 +85,7 @@ impl Files<'_> {
     fn add_up(&self, frame: &Frame, last: Vec<Piece>, before: Lead, totals: &mut Totals) -> Result<Option<Read>> {
         // Those after it, fetched first, may have needed it.
         if let Some(sum) = totals.get(frame) {
-            return Ok(Some(vec![(AS_IS, Data::Ready(sum))]));
+            return Ok(Some(vec![(Part::AS_IS, Data::Ready(sum))]));
         }
         let is_part = |lead: &Lead| *lead != frame.since;
         let (mut parts, mut next, mut sum) = (vec![(frame.lead, last)], Some(before).filter(is_part), None);
@@ -112,7 +109,7 @@ impl Files<'_> {
                 totals.keep(Frame { lead, ..*frame }, sum.clone());
             }
         }
-        Ok(sum.map(|sum| vec![(AS_IS, Data::Ready(sum))]))
+        Ok(sum.map(|sum| vec![(Part::AS_IS, Data::Ready(sum))]))
     }
 }
 
@@ -327,16 +324,16 @@ mod tests {
     #[test]
     fn pieces_close_together_share_a_request() {
         let far = 200 << 10;
-        let pieces = [piece(far, far + 50, AS_IS), piece(0, 100, AS_IS), piece(100, 300, AS_IS), piece(1000, 1100, AS_IS)];
+        let pieces = [piece(far, far + 50, Part::AS_IS), piece(0, 100, Part::AS_IS), piece(100, 300, Part::AS_IS), piece(1000, 1100, Part::AS_IS)];
         let asked: Vec<_> = spans(&pieces).iter().map(|span| (span.from, span.to)).collect();
         assert_eq!(asked, [(0, Some(1100)), (far, Some(far + 50))]);
-        let last = [Piece { to: None, ..piece(500, 0, AS_IS) }, piece(0, 100, AS_IS)];
+        let last = [Piece { to: None, ..piece(500, 0, Part::AS_IS) }, piece(0, 100, Part::AS_IS)];
         assert_eq!(spans(&last).iter().map(|span| (span.from, span.to)).collect::<Vec<_>>(), [(0, None)]);
     }
 
     #[test]
     fn a_cut_off_or_damaged_answer_is_an_error_not_a_picture() {
-        let pieces = [piece(0, 100, AS_IS)];
+        let pieces = [piece(0, 100, Part::AS_IS)];
         let unpacked = |answer: Vec<u8>| unpack(read(&pieces, &mut Vec::new(), |_, _| Ok(Some(answer.clone())))?.unwrap());
         assert!(unpacked(vec![0; 60]).is_err() && unpacked(vec![0; 100]).is_err() && unpacked(b"GRIB".to_vec()).is_err());
         assert!(read(&pieces, &mut Vec::new(), |_, _| Ok(None)).unwrap().is_none(), "nobody wants it any more");
@@ -348,9 +345,9 @@ mod tests {
         let (long, far) = (MESSAGE.len() as u64, 200 << 10);
         let share = Part::Share(|share| share);
         // GFS keeps whether it snowed after the total it's a share of.
-        let pieces = [piece(far, far + long, share), piece(0, long, AS_IS)];
+        let pieces = [piece(far, far + long, share), piece(0, long, Part::AS_IS)];
         let all = unpack(read(&pieces, &mut Vec::new(), |_, _| Ok(Some(MESSAGE.to_vec()))).unwrap().unwrap()).unwrap();
-        assert_eq!(all.iter().map(|piece| piece.0).collect::<Vec<_>>(), [share, AS_IS]);
+        assert_eq!(all.iter().map(|piece| piece.0).collect::<Vec<_>>(), [share, Part::AS_IS]);
     }
 
     fn unpack(read: Read) -> Result<Vec<(Part, Message)>> {
@@ -372,17 +369,17 @@ mod tests {
         };
         let far = 20 << 20;
         // The hour after it needs the first of these again, and another.
-        assert_eq!(get("a", &[piece(1, 5, AS_IS)]), [(1, 4)]);
-        assert_eq!(get("a", &[piece(far, far + 7, AS_IS), piece(1, 5, AS_IS)]), [(0, 7), (1, 4)]);
+        assert_eq!(get("a", &[piece(1, 5, Part::AS_IS)]), [(1, 4)]);
+        assert_eq!(get("a", &[piece(far, far + 7, Part::AS_IS), piece(1, 5, Part::AS_IS)]), [(0, 7), (1, 4)]);
         assert_eq!(*asked.borrow(), [("a", 1), ("a", far)]);
         for url in ["b", "c", "a", "d", "e"] {
-            get(url, &[piece(1, far, AS_IS)]);
+            get(url, &[piece(1, far, Part::AS_IS)]);
         }
         assert!(downloads.held().iter().map(|download| download.bytes).sum::<usize>() <= Downloads::MOST_BYTES);
         assert_eq!(downloads.held().iter().map(|download| download.url.as_str()).collect::<Vec<_>>(), ["c", "a", "d", "e"], "the one unused for longest goes");
         asked.borrow_mut().clear();
         downloads.clear();
-        get("a", &[piece(1, 5, AS_IS)]);
+        get("a", &[piece(1, 5, Part::AS_IS)]);
         assert_eq!(asked.borrow().len(), 1);
     }
 
@@ -407,13 +404,18 @@ mod tests {
     fn gathered(hour: u16, totals: &Mutex<Totals>, share: bool, read: &RefCell<Vec<u16>>) -> Vec<(Part, Message)> {
         let files = Files {
             find: &|lead| {
-                Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) }))
+                Ok(Some(Found {
+                    pieces: vec![piece(0, 1, Part::AS_IS)],
+                    earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))),
+                }))
             },
             read: &|lead, _| {
                 let hour = lead.in_hours();
                 read.borrow_mut().push(hour);
                 let half = share.then(|| (Part::Share(|percent| percent / 100.0), message(hour - 6, hour, 50.0)));
-                Ok(Some(half.into_iter().chain([(AS_IS, message(hour - 6, hour, hour as f32))]).map(|(part, message)| (part, Data::Ready(message))).collect()))
+                Ok(Some(
+                    half.into_iter().chain([(Part::AS_IS, message(hour - 6, hour, hour as f32))]).map(|(part, message)| (part, Data::Ready(message))).collect(),
+                ))
             },
         };
         unpack(files.gather(&frame(Field::Precipitation, hour), totals).unwrap().unwrap()).unwrap()
@@ -444,11 +446,11 @@ mod tests {
         let read = RefCell::new(Vec::new());
         // Each hour's file has the whole total, an inch an hour, and each quarter's only what fell in it.
         let files = Files {
-            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (!lead.is_whole()).then(|| Earlier::Rest(lead.quarter_before())) })),
+            find: &|lead| Ok(Some(Found { pieces: vec![piece(0, 1, Part::AS_IS)], earlier: (!lead.is_whole()).then(|| Earlier::Rest(lead.quarter_before())) })),
             read: &|lead, _| {
                 read.borrow_mut().push(lead.to_string());
                 let fell = if lead.is_whole() { between(Lead::hours(0), lead, lead.in_hours() as f32) } else { between(lead.quarter_before(), lead, 0.25) };
-                Ok(Some(vec![(AS_IS, Data::Ready(fell))]))
+                Ok(Some(vec![(Part::AS_IS, Data::Ready(fell))]))
             },
         };
         let totals = Mutex::default();
@@ -470,12 +472,15 @@ mod tests {
         // Six hours in each part.
         let files = Files {
             find: &|lead| {
-                Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS)], earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))) }))
+                Ok(Some(Found {
+                    pieces: vec![piece(0, 1, Part::AS_IS)],
+                    earlier: (lead > Lead::hours(6)).then(|| Earlier::Rest(Lead::hours(lead.in_hours() - 6))),
+                }))
             },
             read: &|lead, _| {
                 let hour = lead.in_hours();
                 read.borrow_mut().push(hour);
-                Ok(Some(vec![(AS_IS, Data::Ready(message(hour - 6, hour, hour as f32)))]))
+                Ok(Some(vec![(Part::AS_IS, Data::Ready(message(hour - 6, hour, hour as f32)))]))
             },
         };
         let total = |since: u16, hour: u16| {
@@ -503,10 +508,10 @@ mod tests {
     #[test]
     fn parts_that_do_not_fit_are_refused() {
         let six = || Some(message(0, 6, 1.0));
-        assert!(add(six(), (AS_IS, message(6, 12, 1.0)), None).is_ok());
-        assert!(add(six(), (AS_IS, message(12, 18, 1.0)), None).is_err(), "there's a gap");
-        assert!(add(six(), (AS_IS, Message { reference_ms: 0, ..message(6, 12, 1.0) }), None).is_err(), "another run's");
-        assert!(add(six(), (AS_IS, message(6, 12, 1.0)), Some(message(0, 6, 1.0))).is_err(), "another part's share");
+        assert!(add(six(), (Part::AS_IS, message(6, 12, 1.0)), None).is_ok());
+        assert!(add(six(), (Part::AS_IS, message(12, 18, 1.0)), None).is_err(), "there's a gap");
+        assert!(add(six(), (Part::AS_IS, Message { reference_ms: 0, ..message(6, 12, 1.0) }), None).is_err(), "another run's");
+        assert!(add(six(), (Part::AS_IS, message(6, 12, 1.0)), Some(message(0, 6, 1.0))).is_err(), "another part's share");
         let looped = Files { find: &|lead| Ok(Some(Found { pieces: vec![], earlier: Some(Earlier::Rest(lead)) })), read: &|_, _| Ok(Some(Vec::new())) };
         assert!(looped.gather(&frame(Field::Precipitation, 6), &Mutex::default()).is_err(), "it would never end");
     }
@@ -516,7 +521,7 @@ mod tests {
         let falling = Part::Falling(|_| Some(Kind::Rain));
         let read = RefCell::new(Vec::new());
         let files = Files {
-            find: &|_| Ok(Some(Found { pieces: vec![piece(0, 1, AS_IS), piece(1, 2, falling)], earlier: Some(Earlier::Before(Lead::hours(3))) })),
+            find: &|_| Ok(Some(Found { pieces: vec![piece(0, 1, Part::AS_IS), piece(1, 2, falling)], earlier: Some(Earlier::Before(Lead::hours(3))) })),
             read: &|lead, pieces| {
                 read.borrow_mut().push((lead.in_hours(), pieces.len()));
                 Ok(Some(pieces.iter().map(|p| (p.part, Data::Ready(between(Lead::hours(0), lead, 0.0)))).collect()))

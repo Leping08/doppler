@@ -2,7 +2,7 @@
 //! lower 48 states in 2.5 km cells, 11 days out.
 
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, MILLIMETRES, TEN_M, TWO_M, Time};
+use super::noaa::{self, GROUND, TEN_M, TWO_M, Time};
 use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
@@ -97,13 +97,13 @@ impl Model for Nbm {
         }
         let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted = match field {
-            Field::Precipitation => &[("APCP", GROUND, Time::total(since, lead), AS_IS)][..],
-            Field::Snowfall => &[("ASNOW", GROUND, Time::total(since, lead), MILLIMETRES)],
-            Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
-            Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
-            Field::Wind => &[("WIND", TEN_M, now, AS_IS), ("WDIR", TEN_M, now, Part::Bearing)],
-            Field::Gusts => &[("GUST", TEN_M, now, AS_IS)],
-            Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
+            Field::Precipitation => &[("APCP", GROUND, Time::total(since, lead), Part::AS_IS)][..],
+            Field::Snowfall => &[("ASNOW", GROUND, Time::total(since, lead), Part::MILLIMETRES)],
+            Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)],
+            Field::DewPoint => &[("DPT", TWO_M, now, Part::CELSIUS)],
+            Field::Wind => &[("WIND", TEN_M, now, Part::AS_IS), ("WDIR", TEN_M, now, Part::Bearing)],
+            Field::Gusts => &[("GUST", TEN_M, now, Part::AS_IS)],
+            Field::Cape => &[("CAPE", GROUND, now, Part::AS_IS)],
             Field::Moisture => &noaa::aloft(field, now),
             _ => return Err(format!("the Blend has no {}", field.name()).into()),
         };

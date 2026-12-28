@@ -2,7 +2,7 @@
 //! days' rain are in the model's own 13 km cells, and the rest in quarter-degree ones.
 
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, HECTOPASCALS, SEA_LEVEL, TEN_M, TWO_M, Time};
+use super::noaa::{self, GROUND, SEA_LEVEL, TEN_M, TWO_M, Time};
 use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
@@ -36,7 +36,7 @@ impl Gfs {
         }
         let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted = match field {
-            Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)][..],
+            Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)][..],
             Field::DewPoint => &[("SPFH", TWO_M, now, Part::Humidity), ("PRES", GROUND, now, Part::GroundPressure)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
             // Rain is the average rate since it last started again, each second.
@@ -136,19 +136,19 @@ impl Model for Gfs {
         let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted = match field {
             Field::Radar => &noaa::radar(now)[..],
-            Field::Precipitation => &[("APCP", GROUND, Time::total(Lead::START, lead), AS_IS)],
+            Field::Precipitation => &[("APCP", GROUND, Time::total(Lead::START, lead), Part::AS_IS)],
             // It gives no snowfall, only whether it mostly snowed since its short totals last started again.
             Field::Snowfall => &[
                 ("CSNOW", GROUND, Time::average(since, lead), Part::Share(|snowed| snowed)),
                 ("APCP", GROUND, Time::total(since, lead), Part::Value(|mm| mm * 10.0)),
             ],
-            Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
-            Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
+            Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)],
+            Field::DewPoint => &[("DPT", TWO_M, now, Part::CELSIUS)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-            Field::Gusts => &[("GUST", GROUND, now, AS_IS)],
+            Field::Gusts => &[("GUST", GROUND, now, Part::AS_IS)],
             // Not PRMSL, which over high, cold ground makes highs of 1050 that aren't there.
-            Field::Pressure => &[("MSLET", SEA_LEVEL, now, HECTOPASCALS)],
-            Field::Cape => &[("CAPE", GROUND, now, AS_IS)],
+            Field::Pressure => &[("MSLET", SEA_LEVEL, now, Part::HECTOPASCALS)],
+            Field::Cape => &[("CAPE", GROUND, now, Part::AS_IS)],
             Field::TemperatureAloft => &noaa::aloft_and_ground(field, now),
             Field::JetStream | Field::Spin | Field::Moisture => &noaa::aloft(field, now),
             Field::Rate | Field::Helicity | Field::Smoke | Field::SmokeOverhead | Field::Spread(_) | Field::Chance(_) => {

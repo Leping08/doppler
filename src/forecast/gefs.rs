@@ -6,7 +6,7 @@
 
 use super::ensemble::Spread;
 use super::field::Field;
-use super::noaa::{self, AS_IS, CELSIUS, GROUND, HECTOPASCALS, SEA_LEVEL, SKY, TEN_M, TWO_M, Time};
+use super::noaa::{self, GROUND, SEA_LEVEL, SKY, TEN_M, TWO_M, Time};
 use super::{Found, Lead, Model, Part, Run};
 use crate::net::Result;
 
@@ -113,16 +113,16 @@ impl Model for Gefs {
     fn find(&self, contents: &str, run: Run, lead: Lead, field: Field) -> Result<Found> {
         let (now, since) = (Time::At(lead), noaa::mark_before(lead, TOTAL_HOURS));
         let wanted = match field {
-            Field::Precipitation => &[("APCP", GROUND, Time::total(since, lead), AS_IS)][..],
-            Field::Temperature => &[("TMP", TWO_M, now, CELSIUS)],
-            Field::DewPoint => &[("DPT", TWO_M, now, CELSIUS)],
+            Field::Precipitation => &[("APCP", GROUND, Time::total(since, lead), Part::AS_IS)][..],
+            Field::Temperature => &[("TMP", TWO_M, now, Part::CELSIUS)],
+            Field::DewPoint => &[("DPT", TWO_M, now, Part::CELSIUS)],
             Field::Wind => &[("UGRD", TEN_M, now, Part::East), ("VGRD", TEN_M, now, Part::North)],
-            Field::Gusts | Field::Spread(Spread::Gusts) => &[("GUST", GROUND, now, AS_IS)],
-            Field::Pressure | Field::Spread(Spread::Pressure) => &[("MSLET", SEA_LEVEL, now, HECTOPASCALS)],
-            Field::Cape | Field::Spread(Spread::Cape) => &[("CAPE", GROUND, now, AS_IS)],
-            Field::Moisture | Field::Spread(Spread::Moisture) => &[("PWAT", SKY, now, AS_IS)],
-            Field::Spread(Spread::Temperature) => &[("TMP", TWO_M, now, AS_IS)],
-            Field::Spread(Spread::DewPoint) => &[("DPT", TWO_M, now, AS_IS)],
+            Field::Gusts | Field::Spread(Spread::Gusts) => &[("GUST", GROUND, now, Part::AS_IS)],
+            Field::Pressure | Field::Spread(Spread::Pressure) => &[("MSLET", SEA_LEVEL, now, Part::HECTOPASCALS)],
+            Field::Cape | Field::Spread(Spread::Cape) => &[("CAPE", GROUND, now, Part::AS_IS)],
+            Field::Moisture | Field::Spread(Spread::Moisture) => &[("PWAT", SKY, now, Part::AS_IS)],
+            Field::Spread(Spread::Temperature) => &[("TMP", TWO_M, now, Part::AS_IS)],
+            Field::Spread(Spread::DewPoint) => &[("DPT", TWO_M, now, Part::AS_IS)],
             _ => return Err(format!("GEFS has no {}", field.name()).into()),
         };
         let ends = if matches!(field, Field::Spread(_)) { "ens std dev" } else { "ens mean" };
