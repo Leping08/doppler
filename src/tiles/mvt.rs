@@ -22,6 +22,19 @@ pub enum Fill {
 
 impl Fill {
     const ALL: [Fill; 5] = [Fill::Green, Fill::Water, Fill::Land, Fill::Airfield, Fill::Building];
+
+    fn of(layer: &str, class: &str, z: u8) -> Option<Self> {
+        Some(match layer {
+            "water" => Fill::Water,
+            "building" => Fill::Building,
+            "landcover" if matches!(class, "grass" | "wood") && z >= 9 => Fill::Green,
+            "landuse" if matches!(class, "cemetery" | "pitch" | "park" | "zoo") => Fill::Green,
+            "park" if z >= 9 => Fill::Green,
+            "aeroway" if class != "aerodrome" => Fill::Airfield,
+            "transportation" if matches!(class, "pier" | "bridge") => Fill::Land,
+            _ => return None,
+        })
+    }
 }
 
 /// Lines, in the order they're drawn: the biggest roads last.
@@ -60,6 +73,25 @@ impl Line {
         Line::County,
         Line::State,
     ];
+
+    fn of(layer: &str, f: &Feature<'_>) -> Option<Self> {
+        match (layer, f.text("class")) {
+            ("waterway", _) => Some(Line::Stream),
+            ("aeroway", "runway") => Some(Line::Runway),
+            ("aeroway", "taxiway") => Some(Line::Taxiway),
+            ("transportation", class) => Self::road(class, f.number("ramp") == Some(1)),
+            ("boundary", _) if f.number("maritime") != Some(1) => Self::border(f.number("admin_level")?),
+            _ => None,
+        }
+    }
+
+    fn border(level: i64) -> Option<Self> {
+        match level {
+            ..=4 => Some(Line::State),
+            5 | 6 => Some(Line::County),
+            _ => None,
+        }
+    }
 
     fn road(class: &str, ramp: bool) -> Option<Self> {
         Some(match class {
@@ -191,6 +223,11 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A number that was written with its sign in the last bit.
+fn signed(n: u64) -> i64 {
+    (n >> 1) as i64 ^ -((n & 1) as i64)
+}
+
 // ---- features
 
 #[derive(Clone, Copy)]
@@ -198,6 +235,17 @@ enum Tag<'a> {
     Text(&'a str),
     Number(i64),
     Other,
+}
+
+impl<'a> Tag<'a> {
+    fn read(bytes: &'a [u8]) -> Result<Self> {
+        Ok(match Reader(bytes).next()? {
+            Some((1, Field::Bytes(text))) => Tag::Text(std::str::from_utf8(text)?),
+            Some((4 | 5 | 7, Field::Number(n))) => Tag::Number(n as i64),
+            Some((6, Field::Number(n))) => Tag::Number(signed(n)),
+            _ => Tag::Other,
+        })
+    }
 }
 
 struct Feature<'a> {
@@ -209,6 +257,20 @@ struct Feature<'a> {
 }
 
 impl<'a> Feature<'a> {
+    fn read(bytes: &'a [u8], keys: &'a [&'a str], values: &'a [Tag<'a>]) -> Result<Self> {
+        let mut feature = Self { keys, values, tags: Vec::new(), kind: 0, geometry: &[] };
+        let mut fields = Reader(bytes);
+        while let Some(field) = fields.next()? {
+            match field {
+                (2, Field::Bytes(tags)) => feature.tags = Reader(tags).numbers()?,
+                (3, Field::Number(kind)) => feature.kind = kind,
+                (4, Field::Bytes(geometry)) => feature.geometry = geometry,
+                _ => {}
+            }
+        }
+        Ok(feature)
+    }
+
     fn tag(&self, name: &str) -> Option<Tag<'a>> {
         let pair = self.tags.as_chunks::<2>().0.iter().find(|t| self.keys.get(t[0] as usize).is_some_and(|k| *k == name))?;
         self.values.get(pair[1] as usize).copied()
@@ -245,7 +307,7 @@ fn parts(geometry: &[u8], scale: f64) -> Result<Vec<Vec<[i16; 2]>>> {
         for _ in 0..count {
             for along in &mut at {
                 let step = numbers.next().ok_or("a shape in the tile is cut short")?;
-                *along = along.saturating_add((step >> 1) as i64 ^ -((step & 1) as i64));
+                *along = along.saturating_add(signed(step));
             }
             let point = at.map(|v| (v as f64 * scale).round().clamp(i16::MIN as f64, i16::MAX as f64) as i16);
             match (verb, out.last_mut()) {
@@ -290,12 +352,7 @@ impl Build {
                 (1, Field::Bytes(text)) => name = std::str::from_utf8(text)?,
                 (2, Field::Bytes(feature)) => features.push(feature),
                 (3, Field::Bytes(text)) => keys.push(std::str::from_utf8(text)?),
-                (4, Field::Bytes(value)) => values.push(match Reader(value).next()? {
-                    Some((1, Field::Bytes(text))) => Tag::Text(std::str::from_utf8(text)?),
-                    Some((4 | 5 | 7, Field::Number(n))) => Tag::Number(n as i64),
-                    Some((6, Field::Number(n))) => Tag::Number((n >> 1) as i64 ^ -((n & 1) as i64)),
-                    _ => Tag::Other,
-                }),
+                (4, Field::Bytes(value)) => values.push(Tag::read(value)?),
                 (5, Field::Number(n)) if n > 0 => extent = n as f64,
                 _ => {}
             }
@@ -306,69 +363,46 @@ impl Build {
             return Ok(());
         }
         for bytes in features {
-            let mut feature = Feature { keys: &keys, values: &values, tags: Vec::new(), kind: 0, geometry: &[] };
-            let mut fields = Reader(bytes);
-            while let Some(field) = fields.next()? {
-                match field {
-                    (2, Field::Bytes(tags)) => feature.tags = Reader(tags).numbers()?,
-                    (3, Field::Number(kind)) => feature.kind = kind,
-                    (4, Field::Bytes(geometry)) => feature.geometry = geometry,
-                    _ => {}
-                }
-            }
-            self.feature(name, &feature, EXTENT / extent)?;
+            self.feature(name, &Feature::read(bytes, &keys, &values)?, EXTENT / extent)?;
         }
         Ok(())
     }
 
     fn feature(&mut self, layer: &str, f: &Feature<'_>, scale: f64) -> Result<()> {
-        let class = f.text("class");
-        if f.kind == POLYGON {
-            let fill = match layer {
-                "water" => Fill::Water,
-                "building" => Fill::Building,
-                "landcover" if matches!(class, "grass" | "wood") && self.id.z >= 9 => Fill::Green,
-                "landuse" if matches!(class, "cemetery" | "pitch" | "park" | "zoo") => Fill::Green,
-                "park" if self.id.z >= 9 => Fill::Green,
-                "aeroway" if class != "aerodrome" => Fill::Airfield,
-                "transportation" if matches!(class, "pier" | "bridge") => Fill::Land,
-                _ => return Ok(()),
-            };
+        match f.kind {
+            POLYGON => self.polygon(layer, f, scale),
+            LINE if layer == "transportation_name" => self.street(f, scale),
+            LINE => self.line(layer, f, scale),
+            POINT if layer == "place" => self.place(f, scale),
+            _ => Ok(()),
+        }
+    }
+
+    fn polygon(&mut self, layer: &str, f: &Feature<'_>, scale: f64) -> Result<()> {
+        if let Some(fill) = Fill::of(layer, f.text("class"), self.id.z) {
             self.fill(fill, &parts(f.geometry, scale)?);
-        } else if f.kind == LINE {
-            let line = match layer {
-                "waterway" => Some(Line::Stream),
-                "aeroway" if class == "runway" => Some(Line::Runway),
-                "aeroway" if class == "taxiway" => Some(Line::Taxiway),
-                "transportation" => Line::road(class, f.number("ramp") == Some(1)),
-                "boundary" if f.number("maritime") != Some(1) => match f.number("admin_level") {
-                    Some(..=4) => Some(Line::State),
-                    Some(5 | 6) => Some(Line::County),
-                    _ => None,
-                },
-                "transportation_name" => {
-                    self.street(f, class, scale)?;
-                    None
-                }
-                _ => None,
-            };
-            if let Some(line) = line {
-                let segments = &mut self.lines[line as usize];
-                for part in parts(f.geometry, scale)? {
-                    segments.extend(part.windows(2).map(|w| [w[0][0], w[0][1], w[1][0], w[1][1]]));
-                }
-            }
-        } else if f.kind == POINT && layer == "place" {
-            let rank = match class {
-                "town" | "village" => 0,
-                "suburb" | "borough" | "quarter" => 1,
-                "hamlet" | "neighbourhood" => 2,
-                _ => return Ok(()),
-            };
-            let name = f.text("name");
-            if let Some(&at) = parts(f.geometry, scale)?.first().and_then(|p| p.first()).filter(|_| !name.is_empty() && !self.is_listed(name)) {
-                self.areas.push(Area { name: name.to_owned(), at, rank });
-            }
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, layer: &str, f: &Feature<'_>, scale: f64) -> Result<()> {
+        let Some(line) = Line::of(layer, f) else { return Ok(()) };
+        for part in parts(f.geometry, scale)? {
+            self.lines[line as usize].extend(part.windows(2).map(|w| [w[0][0], w[0][1], w[1][0], w[1][1]]));
+        }
+        Ok(())
+    }
+
+    fn place(&mut self, f: &Feature<'_>, scale: f64) -> Result<()> {
+        let rank = match f.text("class") {
+            "town" | "village" => 0,
+            "suburb" | "borough" | "quarter" => 1,
+            "hamlet" | "neighbourhood" => 2,
+            _ => return Ok(()),
+        };
+        let name = f.text("name");
+        if let Some(&at) = parts(f.geometry, scale)?.first().and_then(|p| p.first()).filter(|_| !name.is_empty() && !self.is_listed(name)) {
+            self.areas.push(Area { name: name.to_owned(), at, rank });
         }
         Ok(())
     }
@@ -411,8 +445,8 @@ impl Build {
         }
     }
 
-    fn street(&mut self, f: &Feature<'_>, class: &str, scale: f64) -> Result<()> {
-        let rank = match class {
+    fn street(&mut self, f: &Feature<'_>, scale: f64) -> Result<()> {
+        let rank = match f.text("class") {
             "motorway" => 0,
             "trunk" | "primary" => 1,
             "secondary" => 2,

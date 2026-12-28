@@ -48,20 +48,58 @@ struct Order {
     /// Not on disk, so there's no use looking there again.
     not_kept: HashSet<Key>,
     online: bool,
-    /// Failures in a row, and when to try again, for each source.
-    failures: [u32; 3],
-    until: [Option<Instant>; 3],
+    /// One for each source.
+    servers: [Server; Source::ALL.len()],
+}
+
+/// How a source's server has been answering.
+#[derive(Default)]
+struct Server {
+    /// In a row.
+    failures: u32,
+    /// When to ask it again.
+    until: Option<Instant>,
+}
+
+/// What came of looking for a tile.
+enum Outcome {
+    /// The map has it, or knows it can't be had.
+    HandedOver,
+    /// It isn't on disk, and its server can't be asked yet.
+    Waits,
 }
 
 impl Order {
+    fn server(&mut self, source: Source) -> &mut Server {
+        &mut self.servers[source as usize]
+    }
+
     /// Whether a source's server can be asked now.
-    fn open(&self, source: Source) -> bool {
-        self.online && self.until[source as usize].is_none_or(|at| Instant::now() >= at)
+    fn is_open(&self, source: Source) -> bool {
+        self.online && self.servers[source as usize].until.is_none_or(|at| Instant::now() >= at)
     }
 
     fn next(&self, source: Source) -> Option<Key> {
-        let open = self.open(source);
+        let open = self.is_open(source);
         self.wanted.iter().copied().find(|k| k.0 == source && !self.taken.contains(k) && (open || !self.not_kept.contains(k)))
+    }
+
+    /// Leaves a tile to be fetched later, from its server.
+    fn put_back(&mut self, key: Key) {
+        self.taken.remove(&key);
+        self.not_kept.insert(key);
+    }
+
+    /// Counts a failure, and says whether the trouble lasts: one lost answer is asked for again before anyone would notice.
+    fn count_failure(&mut self, source: Source) -> bool {
+        // Several fail together when a connection drops. That's one failure.
+        let is_new = self.is_open(source);
+        let server = self.server(source);
+        if is_new {
+            server.failures += 1;
+            server.until = Some(Instant::now() + retry_after(server.failures));
+        }
+        server.failures > 1
     }
 }
 
@@ -94,7 +132,7 @@ impl Feed {
     pub fn again(&self) {
         *self.0.client.lock().unwrap_or_else(|e| e.into_inner()) = Client::patient();
         let mut order = self.0.order();
-        (order.failures, order.until) = Default::default();
+        order.servers = Default::default();
         self.0.changed.notify_all();
     }
 }
@@ -124,32 +162,24 @@ impl Desk {
     fn work(&self, source: Source, publish: &impl Fn(Heard)) {
         loop {
             let key = self.take(source);
-            let outcome = self.fetch(key, publish);
-            let mut order = self.order();
-            match outcome {
-                Ok(true) => (order.failures[source as usize], order.until[source as usize]) = (0, None),
-                // Its server can't be asked yet.
-                Ok(false) => {
-                    order.taken.remove(&key);
-                    order.not_kept.insert(key);
-                }
+            match self.fetch(key, publish) {
+                Ok(Outcome::HandedOver) => *self.order().server(source) = Server::default(),
+                Ok(Outcome::Waits) => self.order().put_back(key),
                 Err(error) => {
                     eprintln!("map tile: {error}");
-                    order.taken.remove(&key);
-                    order.not_kept.insert(key);
-                    // Several fail together when a connection drops. That's one failure.
-                    if order.open(source) {
-                        order.failures[source as usize] += 1;
-                        order.until[source as usize] = Some(Instant::now() + retry_after(order.failures[source as usize]));
-                    }
-                    // One lost answer is asked for again before anyone would notice.
-                    let lasting = order.failures[source as usize] > 1;
-                    drop(order);
-                    if lasting {
-                        publish(Heard::Failing(source));
-                    }
+                    self.fail(key, publish);
                 }
             }
+        }
+    }
+
+    fn fail(&self, key: Key, publish: &impl Fn(Heard)) {
+        let mut order = self.order();
+        order.put_back(key);
+        let lasts = order.count_failure(key.0);
+        drop(order);
+        if lasts {
+            publish(Heard::Failing(key.0));
         }
     }
 
@@ -161,64 +191,54 @@ impl Desk {
                 order.taken.insert(key);
                 return key;
             }
-            let left = order.until[source as usize].map_or(Duration::from_secs(3600), |at| at.saturating_duration_since(Instant::now()));
+            let left = order.server(source).until.map_or(Duration::from_secs(3600), |at| at.saturating_duration_since(Instant::now()));
             order = self.changed.wait_timeout(order, left.max(Duration::from_millis(20))).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
-    /// Finds a tile and hands it over. `false` when it isn't on disk and its server can't be asked.
-    fn fetch(&self, key: Key, publish: &impl Fn(Heard)) -> Result<bool> {
+    /// Finds a tile and hands it over.
+    fn fetch(&self, key: Key, publish: &impl Fn(Heard)) -> Result<Outcome> {
         let kept = self.cache.get(key).filter(|_| !self.order().not_kept.contains(&key));
-        let mut tag = None;
-        let mut shown = false;
-        if let Some((label, bytes)) = &kept {
-            match unpack(key, bytes).and_then(|bytes| read(key, &bytes)) {
-                Ok(tile) => {
-                    publish(tile.map_or(Heard::Missing(key), |tile| Heard::Tile(tile.into())));
-                    shown = true;
-                    if label.until_ms > now_ms() || !self.order().open(key.0) {
-                        return Ok(true);
-                    }
-                    tag = label.tag.as_deref();
-                }
-                Err(error) => eprintln!("map tile on disk: {error}"),
-            }
+        // One that's damaged is as good as none.
+        let shown = kept.as_ref().filter(|(_, bytes)| show_kept(key, bytes, publish)).map(|(label, _)| label);
+        if shown.is_some_and(|label| label.until_ms > now_ms() || !self.order().is_open(key.0)) {
+            return Ok(Outcome::HandedOver);
         }
-        if !self.order().open(key.0) {
-            return Ok(false);
+        if !self.order().is_open(key.0) {
+            return Ok(Outcome::Waits);
         }
-        let answer = match self.ask(key, tag) {
-            Err(error) if net::is_missing(&*error) => {
-                publish(Heard::Missing(key));
-                return Ok(true);
-            }
+        match self.ask(key, shown.and_then(|label| label.tag.as_deref())) {
+            Ok(answer) => self.hand_over(key, &answer, kept.as_ref(), publish)?,
+            Err(error) if net::is_missing(&*error) => publish(Heard::Missing(key)),
             // The one on show may be old, but it's there.
-            Err(error) if shown => {
-                eprintln!("map tile: {error}");
-                return Ok(true);
-            }
-            answer => answer?,
-        };
-        let label = |tag: Option<String>| Label { until_ms: now_ms() + (answer.fresh_seconds.unwrap_or(0) as i64).saturating_mul(1000).min(LONGEST_MS), tag };
+            Err(error) if shown.is_some() => eprintln!("map tile: {error}"),
+            Err(error) => return Err(error),
+        }
+        Ok(Outcome::HandedOver)
+    }
+
+    /// Publishes a server's answer and keeps it on disk, or if it's still the one that's kept, notes for how much longer.
+    fn hand_over(&self, key: Key, answer: &net::Answer, kept: Option<&(Label, Vec<u8>)>, publish: &impl Fn(Heard)) -> Result<()> {
+        let until_ms = now_ms() + (answer.fresh_seconds.unwrap_or(0) as i64).saturating_mul(1000).min(LONGEST_MS);
         let Some(bytes) = &answer.bytes else {
-            if let Some((old, bytes)) = &kept {
-                self.cache.put(key, &label(answer.tag.clone().or(old.tag.clone())), bytes);
+            if let Some((old, bytes)) = kept {
+                self.cache.put(key, &Label { until_ms, tag: answer.tag.clone().or(old.tag.clone()) }, bytes);
             }
-            return Ok(true);
+            return Ok(());
         };
         match read(key, bytes) {
             Ok(tile) => {
                 if !answer.private {
-                    self.cache.put(key, &label(answer.tag.clone()), &pack(key, bytes)?);
+                    self.cache.put(key, &Label { until_ms, tag: answer.tag.clone() }, &pack(key, bytes)?);
                 }
-                publish(tile.map_or(Heard::Missing(key), |tile| Heard::Tile(tile.into())));
+                publish(heard(key, tile));
             }
             Err(error) => {
                 eprintln!("map tile {key:?}: {error}");
                 publish(Heard::Missing(key));
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn client(&self) -> Client {
@@ -264,8 +284,7 @@ impl Desk {
         let Some(slot) = self.slot(source) else { return Ok(format!("{PHOTOS}/{{z}}/{{y}}/{{x}}")) };
         // Held while it's looked up, so that only one worker does.
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((address, at)) = slot.as_ref().filter(|a| (now_ms() - a.1).abs() < ADDRESS_MS) {
-            let _ = at;
+        if let Some((address, _)) = slot.as_ref().filter(|a| (now_ms() - a.1).abs() < ADDRESS_MS) {
             return Ok(address.clone());
         }
         let address = match source {
@@ -275,6 +294,24 @@ impl Desk {
         *slot = Some((address.clone(), now_ms()));
         Ok(address)
     }
+}
+
+/// Publishes a tile from the disk, and says whether it could be read.
+fn show_kept(key: Key, bytes: &[u8], publish: &impl Fn(Heard)) -> bool {
+    match unpack(key, bytes).and_then(|bytes| read(key, &bytes)) {
+        Ok(tile) => {
+            publish(heard(key, tile));
+            true
+        }
+        Err(error) => {
+            eprintln!("map tile on disk: {error}");
+            false
+        }
+    }
+}
+
+fn heard(key: Key, tile: Option<Tile>) -> Heard {
+    tile.map_or(Heard::Missing(key), |tile| Heard::Tile(tile.into()))
 }
 
 fn streets_address(answer: &[u8]) -> Result<String> {
@@ -365,10 +402,19 @@ mod tests {
         order.online = false;
         assert_eq!(order.next(Source::Streets), None);
         order.online = true;
-        order.until[Source::Streets as usize] = Some(Instant::now() + Duration::from_secs(60));
+        order.server(Source::Streets).until = Some(Instant::now() + Duration::from_secs(60));
         assert_eq!(order.next(Source::Streets), None);
         order.taken.clear();
         assert_eq!(order.next(Source::Streets), Some(a), "it may be on disk");
+    }
+
+    #[test]
+    fn failures_that_come_together_count_as_one_and_only_a_second_lasts() {
+        let mut order = Order { online: true, ..Order::default() };
+        assert!(!order.count_failure(Source::Photos) && !order.count_failure(Source::Photos));
+        assert!(order.server(Source::Photos).failures == 1 && !order.is_open(Source::Photos) && order.is_open(Source::Streets));
+        order.server(Source::Photos).until = Some(Instant::now());
+        assert!(order.count_failure(Source::Photos));
     }
 
     #[test]
