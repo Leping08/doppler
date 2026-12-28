@@ -68,11 +68,7 @@ class PickPlace : Activity() {
         val kind = Widgets.kindOf(this, id) ?: return finish()
         Widgets.setPlace(this, id, place)
         val app = applicationContext
-        Widgets.later {
-            Widgets.draw(app, kind, isBlank = true)
-            Widgets.schedule(app)
-            Widgets.renewNow(app, kind.feed)
-        }
+        Widgets.later { Widgets.begin(app, kind) }
         answer(RESULT_OK)
         finish()
     }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 const video = ref<HTMLVideoElement>()
-const playing = ref(false)
+const isPlaying = ref(false)
 let observer: IntersectionObserver | undefined
 
 onMounted(() => {
@@ -38,15 +38,15 @@ function toggle() {
         width="2560"
         height="1640"
         aria-label="Doppler looping the past hour of radar across the United States"
-        @play="playing = true"
-        @pause="playing = false"
+        @play="isPlaying = true"
+        @pause="isPlaying = false"
       >
         <source src="/video/loop-1280.mp4" type="video/mp4" media="(max-width: 767px)" />
         <source src="/video/loop.mp4" type="video/mp4" />
       </video>
     </div>
     <figcaption class="muted">
-      <button type="button" @click="toggle">{{ playing ? 'Pause' : 'Play' }}</button>
+      <button type="button" @click="toggle">{{ isPlaying ? 'Pause' : 'Play' }}</button>
     </figcaption>
   </figure>
 </template>
