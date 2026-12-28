@@ -40,6 +40,10 @@ pub enum Source {
     Others,
 }
 
+impl Source {
+    pub const ALL: [Source; 2] = [Source::Storms, Source::Others];
+}
+
 /// Every warning that <https://api.weather.gov/alerts/types> named on 27 December 2026, and the two watches, in the
 /// order they're listed: the most pressing first.
 const EVENTS: &[(&str, Kind)] = {
@@ -171,7 +175,7 @@ mod tests {
     /// What the service called its alerts on 27 December 2026.
     const TYPES: &str = include_str!("../assets/example-alert-types.json");
 
-    pub fn names(json: &str) -> Vec<String> {
+    fn names(json: &str) -> Vec<String> {
         serde_json::from_value(serde_json::from_str::<serde_json::Value>(json).unwrap()["eventTypes"].clone()).unwrap()
     }
 
