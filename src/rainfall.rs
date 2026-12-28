@@ -9,10 +9,9 @@ use std::time::Duration;
 
 use rune::AppHandle;
 
-use crate::feed::tags;
 use crate::geo::{Camera, Point};
-use crate::mosaic::{BUCKET, Grid, NORTH, WEST, decode, time_of};
-use crate::net::{Client, Result};
+use crate::mosaic::{BUCKET, File, Grid, NORTH, WEST, decode, files, listing};
+use crate::net::Result;
 use crate::recovery::{Connection, Woke, now_ms};
 use crate::{Link, State, threads};
 
@@ -339,7 +338,7 @@ pub fn start(app: &AppHandle<State>) {
             }
         })
     };
-    let feed = threads::listen("rainfall", move |asks| run(&asks, publish));
+    let feed = threads::listen("rainfall", move |asks| Feed::new(asks).run(&publish));
     app.update(move |s, _| {
         s.rainfall.feed = Some(feed);
         // A snapshot's made-up total stands in for the feed's.
@@ -349,15 +348,97 @@ pub fn start(app: &AppHandle<State>) {
     });
 }
 
+struct Feed {
+    connection: Connection,
+    asked: Asked,
+    /// The one asked for last comes last.
+    held: Vec<Total>,
+}
+
+impl Feed {
+    fn new(asks: Receiver<Ask>) -> Self {
+        Self { connection: Connection::new(), asked: Asked::new(asks), held: Vec::new() }
+    }
+
+    fn run(mut self, publish: &impl Fn(Update)) {
+        loop {
+            let Some(pause) = self.step(publish) else { continue };
+            match self.connection.wait(&self.asked.asks, pause) {
+                Woke::Asked(asks) => asks.into_iter().for_each(|ask| self.asked.hear(ask)),
+                Woke::Due => self.drop_unwatched(publish),
+                Woke::Slept => {}
+                Woke::Quit => return,
+            }
+        }
+    }
+
+    /// Looks for a better total if one is wanted, and says how long to wait before the next step: `None` if it was told
+    /// something else meanwhile, which can't wait.
+    fn step(&mut self, publish: &impl Fn(Update)) -> Option<Duration> {
+        let Some(period) = self.asked.wanted() else { return Some(LINGER) };
+        if std::mem::take(&mut self.asked.again) {
+            self.connection.reconnect();
+        }
+        match self.refresh(period) {
+            Ok(false) => None,
+            Ok(true) => {
+                self.connection.worked();
+                publish(Update::Totals(period, self.held.clone()));
+                let newest = self.held.last().filter(|t| t.period == period);
+                Some(next_look(newest.map(|t| (t.source, t.end_ms)), now_ms()))
+            }
+            Err(error) => {
+                eprintln!("rainfall: {error}");
+                publish(Update::Offline(period));
+                let retry = self.connection.failed();
+                // These are large, and an hour old at best: a file that stays bad can wait.
+                Some(if self.connection.failures > 5 { LOOK } else { retry })
+            }
+        }
+    }
+
+    fn drop_unwatched(&mut self, publish: &impl Fn(Update)) {
+        if self.asked.show.is_none() && !self.held.is_empty() {
+            self.held.clear();
+            publish(Update::Dropped);
+        }
+    }
+
+    /// Fetches a period's best total, or failing that the next best, unless it's held already. It ends
+    /// up last. Says whether that's still what's wanted.
+    fn refresh(&mut self, period: Period) -> Result<bool> {
+        let now = now_ms();
+        let (client, held, asked) = (&self.connection.client, &mut self.held, &mut self.asked);
+        held.retain(|t| now - t.end_ms < GONE_MS);
+        held.sort_by_key(|t| t.period == period);
+        let list = |source: Source| Ok(newest(&client.text(&listing(&source.folder(period), now - GONE_MS)?)?, now));
+        best(now, list, |source, (end_ms, key)| {
+            if held.iter().any(|t| (t.period, t.source, t.end_ms) == (period, source, end_ms)) {
+                return Ok(true);
+            }
+            make_room(held, period);
+            let Some(file) = client.bytes_while(&format!("{BUCKET}/{key}"), || asked.is_still(period))? else { return Ok(false) };
+            let grid = Arc::new(decode(&file, code)?);
+            held.retain(|t| t.period != period);
+            held.push(Total { period, source, end_ms, grid });
+            Ok(asked.is_still(period))
+        })
+    }
+}
+
 /// What has been asked of the feed so far.
-struct Asked<'a> {
-    asks: &'a Receiver<Ask>,
+struct Asked {
+    asks: Receiver<Ask>,
     show: Option<Period>,
     resting: bool,
     again: bool,
 }
 
-impl Asked<'_> {
+impl Asked {
+    fn new(asks: Receiver<Ask>) -> Self {
+        Self { asks, show: None, resting: false, again: false }
+    }
+
     fn hear(&mut self, ask: Ask) {
         match ask {
             Ask::Show(show) => (self.show, self.resting) = (show, false),
@@ -371,75 +452,13 @@ impl Asked<'_> {
     }
 
     /// Whether what's being fetched is still what's wanted.
-    fn still(&mut self, period: Period) -> bool {
+    fn is_still(&mut self, period: Period) -> bool {
         while let Ok(ask) = self.asks.try_recv() {
             self.hear(ask);
         }
         !self.again && self.wanted() == Some(period)
     }
 }
-
-fn run(asks: &Receiver<Ask>, publish: impl Fn(Update)) {
-    let mut connection = Connection::new();
-    let mut asked = Asked { asks, show: None, resting: false, again: false };
-    let mut held: Vec<Total> = Vec::new();
-    loop {
-        let mut pause = LINGER;
-        if let Some(period) = asked.wanted() {
-            if std::mem::take(&mut asked.again) {
-                connection.reconnect();
-            }
-            match refresh(&connection.client, &mut held, period, &mut asked) {
-                Ok(false) => continue,
-                Ok(true) => {
-                    connection.worked();
-                    publish(Update::Totals(period, held.clone()));
-                    pause = next_look(held.last().filter(|t| t.period == period).map(|t| (t.source, t.end_ms)), now_ms());
-                }
-                Err(error) => {
-                    eprintln!("rainfall: {error}");
-                    publish(Update::Offline(period));
-                    let retry = connection.failed();
-                    // These are large, and an hour old at best: a file that stays bad can wait.
-                    pause = if connection.failures > 5 { LOOK } else { retry };
-                }
-            }
-        }
-        match connection.wait(asks, pause) {
-            Woke::Asked(asks) => asks.into_iter().for_each(|ask| asked.hear(ask)),
-            Woke::Slept => {}
-            Woke::Due if asked.show.is_none() && !held.is_empty() => {
-                held.clear();
-                publish(Update::Dropped);
-            }
-            Woke::Due => {}
-            Woke::Quit => return,
-        }
-    }
-}
-
-/// Fetches a period's best total, or failing that the next best, unless it's held already. It ends
-/// up last. Says whether that's still what's wanted.
-fn refresh(client: &Client, held: &mut Vec<Total>, period: Period, asked: &mut Asked) -> Result<bool> {
-    let now = now_ms();
-    held.retain(|t| now - t.end_ms < GONE_MS);
-    held.sort_by_key(|t| t.period == period);
-    let list = |source| Ok(newest(&client.text(&listing(source, period, now)?)?, now));
-    best(now, list, |source, (end_ms, key)| {
-        if held.iter().any(|t| (t.period, t.source, t.end_ms) == (period, source, end_ms)) {
-            return Ok(true);
-        }
-        make_room(held, period);
-        let Some(file) = client.bytes_while(&format!("{BUCKET}/{key}"), || asked.still(period))? else { return Ok(false) };
-        let grid = Arc::new(decode(&file, code)?);
-        held.retain(|t| t.period != period);
-        held.push(Total { period, source, end_ms, grid });
-        Ok(asked.still(period))
-    })
-}
-
-/// A file's end, in Unix milliseconds, and its key.
-type File = (i64, String);
 
 /// Takes the best source's newest file, moving on to the next when that's late, missing or bad.
 /// With nothing recent the newest will do, and the best of those as new. True if there is none.
@@ -471,17 +490,9 @@ fn make_room(held: &mut Vec<Total>, period: Period) {
     held.retain(|t| t.period == period || Some(t.period) == last);
 }
 
-/// Where to list a period's files from the past day.
-fn listing(source: Source, period: Period, now: i64) -> Result<String> {
-    let (folder, since) = (source.folder(period), jiff::Timestamp::from_millisecond(now - GONE_MS)?);
-    let (day, time) = (since.strftime("%Y%m%d"), since.strftime("%Y%m%d-%H%M%S"));
-    Ok(format!("{BUCKET}/?list-type=2&prefix=CONUS/{folder}/&start-after=CONUS/{folder}/{day}/MRMS_{folder}_{time}"))
-}
-
 /// The end and key of the newest file listed that isn't past its day.
 fn newest(listing: &str, now: i64) -> Option<File> {
-    let files = tags(listing, "Key").filter_map(|key| Some((time_of(key)?, key.to_owned())));
-    files.filter(|f| now - f.0 < GONE_MS).max()
+    files(listing).filter(|f| now - f.0 < GONE_MS).max()
 }
 
 fn is_late(end_ms: i64, now: i64) -> bool {
@@ -591,7 +602,7 @@ mod tests {
         assert!(!is_late(end, now) && is_late(end - 2 * HOUR_MS, now));
         assert_eq!(newest(&name("20261224-140000"), now), None, "that was days ago");
         assert_eq!(newest("not xml", now), None);
-        let url = listing(Source::Gauges, Period::ThreeDays, now).unwrap();
+        let url = listing(&Source::Gauges.folder(Period::ThreeDays), now - GONE_MS).unwrap();
         assert!(url.ends_with("start-after=CONUS/MultiSensor_QPE_72H_Pass2_00.00/20261225/MRMS_MultiSensor_QPE_72H_Pass2_00.00_20261225-153000"), "{url}");
     }
 
@@ -643,12 +654,12 @@ mod tests {
     #[test]
     fn asking_for_something_else_ends_a_download() {
         let (tx, asks) = mpsc::channel();
-        let mut asked = Asked { asks: &asks, show: Some(Period::Day), resting: false, again: false };
-        assert!(asked.still(Period::Day));
+        let mut asked = Asked { show: Some(Period::Day), ..Asked::new(asks) };
+        assert!(asked.is_still(Period::Day));
         tx.send(Ask::Show(Some(Period::TwoDays))).unwrap();
-        assert!(!asked.still(Period::Day) && asked.still(Period::TwoDays));
+        assert!(!asked.is_still(Period::Day) && asked.is_still(Period::TwoDays));
         tx.send(Ask::Rest).unwrap();
-        assert!(!asked.still(Period::TwoDays));
+        assert!(!asked.is_still(Period::TwoDays));
         assert_eq!((asked.wanted(), asked.show), (None, Some(Period::TwoDays)));
     }
 
