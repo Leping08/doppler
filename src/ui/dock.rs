@@ -33,7 +33,7 @@ pub fn view(s: &State) -> El {
 
 /// The past hour, and under it what's on show and what that means.
 pub fn bar(s: &State, name: &'static str, time: Option<El>, shows: El, meaning: El) -> El {
-    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(row().w(TIME_W).children(time)).child(scrubber(s, REST_W));
+    let hour = row().key("timeline").w_full().h(28.0).gap(GAP).items_center().child(playing::buttons(s)).child(row().w(TIME_W).gap(4.0).items_center().children(time).children(to_now(s))).child(scrubber(s, REST_W));
     let below = row().w_full().h(34.0).gap(GAP).items_center().child(row().w(START_W).child(shows)).child(meaning.w(REST_W));
     col().key("dock").role("group").label(name).w(DOCK_W).h(dock_h(s)).px(DOCK_PAD).pt(6.0).gap(3.0).child(hour).child(below)
 }
@@ -126,10 +126,17 @@ fn shown_time(s: &State) -> Option<El> {
     Some(time_button(s, ms, note, color))
 }
 
-/// The time on show and a word on it, which opens the way back to now and how time goes by.
+/// The way back from the past, in sight while that's on show.
+fn to_now(s: &State) -> Option<El> {
+    let t = s.theme;
+    let button = rows::button(t, "to-now", "Back to now").h(28.0).px(8.0).radius(8.0).fill(t.tint(0.08)).on_press(State::show_newest);
+    (!s.at_newest()).then(|| button.help("Back to now").child(text("Now").font(CONTROL).color(t.ink())))
+}
+
+/// The time on show and a word on it, which opens how time goes by.
 pub fn time_button(s: &State, ms: i64, note: String, color: Color) -> El {
     let clock = jiff::Timestamp::from_millisecond(ms).unwrap_or_default().to_zoned(jiff::tz::TimeZone::system()).strftime("%-I:%M %p").to_string();
-    let spoken = format!("Showing {clock}, {note}. Back to now, and speed");
+    let spoken = format!("Showing {clock}, {note}. How fast time goes by");
     let words = row().gap(8.0).items_center().child(text(clock).font(CLOCK).color(s.theme.ink())).child(text(note).font(SMALL).color(color));
     menus::opener(s, "time", spoken, Open::Pace, words)
 }
@@ -240,8 +247,8 @@ pub fn whereabouts(s: &State, p: &Probe) -> String {
 /// What to know about a product on show while the pointer is elsewhere.
 pub fn about(s: &State, product: Product) -> String {
     match product {
-        Product::Reflectivity => "Echo strength".to_owned(),
-        Product::Velocity => if s.unfold || s.site.is_airport() { "Toward / away" } else { "As measured" }.to_owned(),
+        Product::Reflectivity => "How heavy rain or snow is".to_owned(),
+        Product::Velocity => if s.unfold || s.site.is_airport() { "Wind toward / away" } else { "As measured" }.to_owned(),
         Product::StormRelative => {
             let (name, [east, north]) = match s.storm_motion() {
                 Some(Motion::Cell(v)) => (format!("Cell {}", s.cells.selected.as_deref().unwrap_or_default()), v),

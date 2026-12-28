@@ -9,6 +9,8 @@ pub const VIEWS: [(&str, &str); 4] = [("Radar", RADAR), ("Satellite", CLOUD), ("
 /// The room they take.
 const VIEWS_W: f32 = 396.0;
 const GAP: f32 = 8.0;
+/// How wide the window has to be for the last scan's time beside what's wrong.
+const ROOMY_W: f32 = 1040.0;
 
 pub fn view_shown(s: &State) -> usize {
     match () {
@@ -101,7 +103,8 @@ fn views(s: &State) -> El {
     glass(t, row().key("showing").role("radiogroup").label("What the map shows").w(VIEWS_W).h(34.0).px(3.0).items_center().children(choices)).radius(17.0)
 }
 
-/// The radar's name, and what's wrong if something is. How old its scan is, the bar at the bottom says beside the time.
+/// The radar's name, and if something's wrong, what that is and when the last scan was. Otherwise the bar at the bottom says how old
+/// the scan is, beside the time.
 fn site_button(s: &State) -> El {
     let t = s.theme;
     let (color, trouble) = match (s.shown_link(), s.age()) {
@@ -112,11 +115,15 @@ fn site_button(s: &State) -> El {
         (Link::Live, Some(_)) => (t.amber(), Some("Late")),
         (Link::Live, None) => (t.amber(), Some("No echoes yet")),
     };
+    let is_lost = matches!(s.shown_link(), Link::Connecting | Link::Offline);
+    // A narrow window has only the room to say what's wrong.
+    let last = s.newest_ms().filter(|_| is_lost && s.window[0] >= ROOMY_W).map(|ms| format!(" \u{b7} last scan {}", clock(ms)));
+    let trouble = trouble.map(|trouble| format!("{trouble}{}", last.unwrap_or_default()));
     let name = if s.national { "All radars" } else { s.site.name };
     let button = row()
         .key("site")
         .role("button")
-        .label(format!("{name}, {}. Change radar", trouble.unwrap_or("live")))
+        .label(format!("{name}, {}. Change radar", trouble.as_deref().unwrap_or("live")))
         .help("Choose another radar")
         .h(34.0)
         .px(13.0)

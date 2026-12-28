@@ -113,15 +113,15 @@ fn ticks(reach_m: f64, most: f64, write: impl Fn(f64) -> String) -> Vec<f64> {
 
 /// Where in `clear` a panel goes: which of its places, and that one's left, top and width. It stays
 /// at `now` until it would cover some of the line, and then goes where it covers least, the middle
-/// above all. It narrows only when that uncovers more of the middle.
-fn settle(clear: [f32; 4], h: f32, line: &[[f32; 2]], now: usize) -> (usize, [f32; 3]) {
+/// above all. It narrows only when that uncovers more of the middle. At the bottom it may go as far right as `low_right`.
+fn settle(clear: [f32; 4], low_right: f32, h: f32, line: &[[f32; 2]], now: usize) -> (usize, [f32; 3]) {
     const MIDDLE: u32 = 100;
     let [left, top, right, bottom] = clear;
     let widest = (right - left).clamp(300.0, MOST_W).floor();
     let mut places: Vec<[f32; 3]> = Vec::new();
     for w in [widest, NARROW_W.min(widest)] {
-        let across = [(left + right - w) / 2.0, left, right - w];
-        places.extend(across.iter().flat_map(|&x| [bottom - h, top].map(|y| [x.max(left), y.max(top), w])));
+        let across = |right: f32| [(left + right - w) / 2.0, left, right - w].map(|x| x.max(left));
+        places.extend(across(low_right).into_iter().zip(across(right)).flat_map(|(low, high)| [[low, (bottom - h).max(top), w], [high, top, w]]));
     }
     let quarter = line.len() / 4;
     let covered = |i: usize| {
@@ -148,13 +148,18 @@ pub fn panel(s: &State) -> Option<El> {
     // What the bars and the panels at the sides leave clear.
     let left = sun::right(s).map_or(MARGIN, |card| card + MARGIN);
     let right = if beside_panels(s) - left > 420.0 { beside_panels(s) } else { beside_list(s) };
-    // Layers' notes keep their corner unless there's room beside them.
-    let lifted = if right - left < MOST_W + 2.0 * NOTES_W { notes_h(s) } else { 0.0 };
-    let clear = [left, clear_top(s), right, s.window[1] - dock_h(s) - 2.0 * MARGIN - lifted];
     let tall = (s.window[1] * 0.25).clamp(124.0, 220.0).floor();
     // Placed with room for the usual notes, so that one coming or going doesn't move it.
     let around = 2.0 * PAD + TITLE_H + 6.0 + DISTANCES_H + 4.0;
-    let (place, [x, y, w]) = settle(clear, around + tall + 3.0 * NOTE_H, &in_window(s), section.place.get());
+    let bottom = s.window[1] - dock_h(s) - 2.0 * MARGIN;
+    // Layers' notes keep their corner unless there's room beside them.
+    let foot = |right: f32| if right - left < MOST_W + 2.0 * NOTES_W { bottom - notes_h(s) } else { bottom };
+    // With nothing open beside the buttons, there may be room under them.
+    let edge = s.window[0] - MARGIN;
+    let is_under = !phone::is_on() && panels_from(s).is_none() && foot(edge) - around - tall - 3.0 * NOTE_H > side::room(s)[3];
+    let low_right = if is_under { edge } else { right };
+    let clear = [left, clear_top(s), right, foot(low_right)];
+    let (place, [x, y, w]) = settle(clear, low_right, around + tall + 3.0 * NOTE_H, &in_window(s), section.place.get());
     section.place.set(place);
     let plot = [w - 2.0 * PAD - HEIGHTS_W, tall];
     let slice = s.slice(plot.map(|side| side as usize))?;
@@ -361,16 +366,20 @@ mod tests {
         let across = |x: f32, y: f32| (0..=STEPS).map(|i| [x + i as f32 * 8.0, y]).collect::<Vec<_>>();
         let covers = |[x, y, w]: [f32; 3], p: [f32; 2]| (x..x + w).contains(&p[0]) && (y..y + h).contains(&p[1]);
         for y in [100.0, 180.0, 330.0, 420.0] {
-            let (_, at) = settle(clear, h, &across(60.0, y), 0);
+            let (_, at) = settle(clear, clear[2], h, &across(60.0, y), 0);
             assert!(!covers(at, [252.0, y]) && at[2] == 558.0, "a line at {y}");
             assert!(at[0] >= clear[0] && at[1] >= clear[1] && at[1] + h <= clear[3]);
         }
         // Halfway down there is no room above or below, but there is to one side.
-        let (_, at) = settle(clear, h, &across(270.0, 260.0), 0);
+        let (_, at) = settle(clear, clear[2], h, &across(270.0, 260.0), 0);
         assert!(!covers(at, [462.0, 260.0]) && at[2] == NARROW_W);
-        let (top, _) = settle(clear, h, &across(60.0, 420.0), 0);
-        assert_eq!(settle(clear, h, &across(60.0, 330.0), top).0, top);
-        assert_eq!(settle(clear, h, &across(60.0, 120.0), top).0, 0);
+        let (top, _) = settle(clear, clear[2], h, &across(60.0, 420.0), 0);
+        assert_eq!(settle(clear, clear[2], h, &across(60.0, 330.0), top).0, top);
+        assert_eq!(settle(clear, clear[2], h, &across(60.0, 120.0), top).0, 0);
+        // Only what goes at the bottom reaches past the rest.
+        let (_, low) = settle(clear, clear[2] + 62.0, h, &across(60.0, 120.0), 4);
+        let (_, high) = settle(clear, clear[2] + 62.0, h, &across(60.0, 420.0), 5);
+        assert_eq!([low[0] + low[2], high[0] + high[2]], [clear[2] + 62.0, clear[2]]);
     }
 
     #[test]

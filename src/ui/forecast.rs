@@ -229,16 +229,16 @@ fn model_button(s: &State, now: &Zoned) -> El {
     menus::opener(s, "model", spoken, Open::Models, words).help(help)
 }
 
-/// How far ahead a model goes and how fine it is, for the list of them. In a split map, one that has nothing in common with the
+/// Where a model covers and how far ahead it goes, for the list of them. In a split map, one that has nothing in common with the
 /// other half's can't be chosen.
 pub fn model_in_short(s: &State, i: usize) -> String {
     let model = MODELS[i];
     if !s.forecast.can_choose(i) {
         return format!("Nothing in common with {}", model_in(s, s.forecast.focus().across()).name());
     }
+    let short = format!("{}, {}", model.covers(), reach_of(model));
     // A finger can't point at it to ask for the rest.
-    let name = if phone::is_on() { format!("{}. ", model.full_name()) } else { String::new() };
-    format!("{name}{}, {} ahead, {}", model.covers(), reach_of(model), cells_of(model))
+    if phone::is_on() { format!("{}. {short} ahead, {}", model.full_name(), cells_of(model)) } else { short }
 }
 
 // ---- the timeline

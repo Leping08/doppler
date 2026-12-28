@@ -10,7 +10,7 @@ use crate::layers::Layer;
 use crate::playback::{Ending, Speed};
 use crate::theme::Appearance;
 
-/// Room for a forecast's fields in two columns, which at its narrowest the window has beside the warnings.
+/// Room for a forecast's fields or its models in two columns, which at its narrowest the window has beside the warnings.
 pub const FIELDS_W: f32 = 462.0;
 
 fn list() -> El {
@@ -243,7 +243,25 @@ pub fn opener(s: &State, key: &'static str, spoken: String, what: Open, words: E
 pub fn shows(s: &State) -> El {
     let name = top_bar::shown_name(s);
     let font = if phone::is_on() { phone::bar_font(14.0, 600.0) } else { STRONG };
-    opener(s, "shows", format!("Showing {name}. Choose something else"), Open::Fields, text(name).font(font).color(s.theme.ink()).shrink().min_w(0.0).truncate()).shrink().min_w(0.0)
+    let apart = unusual(s);
+    let spoken = format!("Showing {name}{}. Choose something else", apart.as_ref().map_or_else(String::new, |apart| format!(", {apart}")));
+    // Beside all of that, a long name is better short than cut off.
+    let name = if apart.is_some() && top_bar::view_shown(s) == 0 { s.shown_product().short_name().to_owned() } else { name };
+    let name = text(name).font(font).color(s.theme.ink()).shrink().min_w(0.0).truncate();
+    let apart = apart.map(|apart| text(apart).key("unusual").font(SMALL).color(s.theme.amber()));
+    opener(s, "shows", spoken, Open::Fields, row().gap(8.0).items_center().shrink().min_w(0.0).child(name).children(apart)).shrink().min_w(0.0)
+}
+
+/// What was changed in the card and still changes the picture, so that it's never forgotten once the card is closed. A phone's
+/// button has only the room for a name.
+fn unusual(s: &State) -> Option<String> {
+    let of_a_radar = top_bar::view_shown(s) == 0 && !s.national;
+    let is_raised = of_a_radar && s.radar.tilt > crate::radar::LOWEST_TILT + 0.2;
+    let is_wrapped = of_a_radar && !s.unfold && s.products().iter().any(|product| product.moment() == Moment::Velocity);
+    let is_raw = !s.smooth && !s.is_satellite_view();
+    let said = [is_raised.then(|| format!("{:.1}\u{b0} tilt", s.radar.tilt)), is_wrapped.then(|| "dealias off".to_owned()), is_raw.then(|| "smooth off".to_owned())];
+    let said: Vec<String> = said.into_iter().flatten().collect();
+    (!said.is_empty() && !phone::is_on()).then(|| said.join(" \u{b7} "))
 }
 
 /// The products, cloud pictures, rainfall or forecast fields, whichever the view has.
@@ -359,11 +377,11 @@ pub fn models(s: &State) -> El {
         });
         all = all.child(halves);
     }
-    all = all.child(title(t, "Run")).child(forecast::runs_part(s, &now));
+    let run = list().child(title(t, "Run")).child(forecast::runs_part(s, &now));
     if forecast::is_listing_runs(s) {
-        return all;
+        return all.child(run);
     }
-    for (name, many) in [("Models", false), ("Many forecasts together", true)] {
+    let [single, together] = [("Models", false), ("Many forecasts together", true)].map(|(name, many)| {
         let rows = MODELS.iter().enumerate().filter(|(_, model)| model.members().is_some() == many).map(|(i, model)| {
             let can = s.forecast.can_choose(i);
             choice(t, model.name(), Some(forecast::model_in_short(s, i)), i == s.forecast.model, can).help(forecast::about_model(*model)).key(model.id()).on_press(move |s: &mut State| {
@@ -371,14 +389,18 @@ pub fn models(s: &State) -> El {
                 s.close_menu();
             })
         });
-        all = all.child(title(t, name)).child(group(t).children(rows));
+        list().child(title(t, name)).child(group(t).children(rows))
+    });
+    if phone::is_on() {
+        return all.child(run).child(single).child(together);
     }
-    all
+    let half = || list().grow(1.0).w(0.0);
+    all.child(row().w_full().gap(8.0).child(half().child(single)).child(half().child(together).child(run)))
 }
 
 // ---- time
 
-/// The way back to now, and how a timeline plays. A phone has the steps here too, for want of room beside its play button.
+/// How a timeline plays. A phone has the steps and the way back to now here too, for want of room beside its play button.
 pub fn pace(s: &State) -> El {
     let (t, pace) = (s.theme, s.playback.pace);
     let step = |key: &'static str, name: &'static str, command: Command, path: &'static str| {
@@ -399,7 +421,7 @@ pub fn pace(s: &State) -> El {
             s.save_prefs();
         }))
     });
-    let newest = (!s.forecast.on).then(|| {
+    let newest = (phone::is_on() && !s.forecast.on).then(|| {
         group(t).child(line(t, "newest", "Back to now", None, !s.at_newest()).on_press(|s: &mut State| {
             s.show_newest();
             s.close_menu();
@@ -429,6 +451,19 @@ mod tests {
         s.show_forecast();
         let said = left_out(&s).unwrap();
         assert!(said.starts_with("Of now") && said.contains("satellite clouds") && said.contains("weather stations"), "{said}");
+    }
+
+    #[test]
+    fn what_was_changed_in_the_card_still_shows_once_it_is_closed() {
+        let mut s = State::new();
+        (s.radar.tilt, s.unfold, s.smooth) = (0.48, true, true);
+        assert_eq!(unusual(&s), None);
+        (s.radar.tilt, s.unfold) = (1.8, false);
+        assert_eq!(unusual(&s).unwrap(), "1.8\u{b0} tilt", "nothing is dealiased in reflectivity");
+        (s.product, s.smooth) = (Product::Velocity, false);
+        assert_eq!(unusual(&s).unwrap(), "1.8\u{b0} tilt \u{b7} dealias off \u{b7} smooth off");
+        s.show_satellite();
+        assert_eq!(unusual(&s), None, "none of it changes the clouds");
     }
 
     #[test]

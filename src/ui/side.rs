@@ -85,7 +85,7 @@ pub fn open(s: &State) -> Option<El> {
     let panel = match s.open? {
         Open::Layers => panel(s, "layers-panel", "Layers", None, menus::layers(s), close),
         Open::GoTo => panel(s, "go-to-panel", "Go to", None, menus::go_to(s), close),
-        Open::More => panel(s, "more-panel", "More", None, menus::more(s), close),
+        Open::More => panel(s, "more-panel", "More", Some("Tools and settings"), menus::more(s), close),
         Open::Places => places::panel(s),
         Open::Week => panel(s, "week-panel", week::title(s), Some("Next 7 days"), week::body(s, PANEL_W - 16.0), State::close_week),
         // Only a phone asks how much the clouds may take.
@@ -102,9 +102,9 @@ fn card_w(s: &State) -> Option<f32> {
     match s.open? {
         // Rainfall has no timeline, and its few choices are in its bar.
         Open::Pace | Open::Fields if s.rainfall.shown.is_some() => None,
-        Open::Fields if s.forecast.on => Some(menus::FIELDS_W),
         Open::Models if !s.forecast.on => None,
-        Open::Pace | Open::Fields | Open::Models => Some(PANEL_W),
+        Open::Fields | Open::Models if s.forecast.on => Some(menus::FIELDS_W),
+        Open::Pace | Open::Fields => Some(PANEL_W),
         _ => None,
     }
 }

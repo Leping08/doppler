@@ -64,10 +64,10 @@ Everything can be done with the mouse:
 - *Layers* turns on what's drawn over the map, and the number on its button is how many are on. A line names those that don't go with the
   view you're in. *Go to* has your location, the whole country, your places and other radars. *More* has the tools that measure, two maps
   side by side, the three maps, alerts and units.
-- The bar at the bottom goes with what the map shows. Beside play is the time, and how old it is. Click it for the speed, what
-  happens at the end, and the way back to now.
+- The bar at the bottom goes with what the map shows. Beside play is the time, and how old it is. Click it for the speed and
+  what happens at the end. While you look at the past, *Now* beside it goes back.
 - The button at the bar's lower left says what's on show, such as *Reflectivity*. Click it for the others, each with a line on what it's
-  for. The radar's tilt, dealiasing and smoothing are in the same card. Rainfall has its three periods and smoothing in the bar itself.
+  for. The radar's tilt, dealiasing and smoothing are in the same card, and while one isn't as usual the button says so, as in *1.8° tilt*. Rainfall has its three periods and smoothing in the bar itself.
 - *Satellite* shows clouds by themselves, with no radar, and the bar plays their past hour. *Satellite clouds* in *Layers* is another
   thing: it puts clouds under the radar, and stays as you left it there.
 - To see the streets through the clouds, drag the slider from *Solid* towards *Clear*. It's with the kinds of picture, in the card of the satellite's
