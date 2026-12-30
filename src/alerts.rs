@@ -18,7 +18,7 @@ use crate::geo::{self, Camera, Point, RANGE_M};
 use crate::kinds;
 use crate::places::Place;
 use crate::recovery::now_ms;
-use crate::track::Track;
+use crate::track::{self, Track};
 use crate::{Link, State, panel, ui, zones};
 
 pub use crate::kinds::{Kind, Source};
@@ -155,6 +155,16 @@ impl Warning {
             let is_crossed = |(a, b): &(&Point, &Point)| (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x;
             areas::sides(ring).filter(is_crossed).count() % 2 == 1
         })
+    }
+
+    /// How many metres it is from a point to the nearest edge of its shape, and the way there in degrees. Meant for what's within a
+    /// few hours' drive, over which the map is as good as flat. `None` without a shape.
+    pub fn way_from(&self, p: Point) -> Option<(f64, f64)> {
+        let metres = 1.0 / p.per_metre();
+        let flat = |corner: &Point| [(corner.x - p.x) * metres, (p.y - corner.y) * metres];
+        let nearest = |ring: &Vec<Point>| track::nearest_on(&ring.iter().chain(ring.first()).map(flat).collect::<Vec<_>>());
+        let ways = self.rings.iter().map(nearest).map(|[east, north]| (east.hypot(north), geo::bearing(east, north)));
+        ways.min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// The alert is in force at a saved place. Its shape decides, since a county is far bigger than
@@ -521,6 +531,18 @@ mod tests {
         assert!(of(&w, Kind::FlashFlood).covers(&douglas(&[])));
         let across_the_county = Place { zones: vec!["GAC069".into()], ..Place::new("Broxton", Point::from_lat_lon(31.62, -82.88)) };
         assert!(!of(&w, Kind::FlashFlood).covers(&across_the_county));
+    }
+
+    #[test]
+    fn the_way_to_a_warning_is_to_the_nearest_part_of_its_edge() {
+        let w = &parse(JSON).unwrap()[0];
+        // Its south side runs along 37 north, from 88 to 87 west.
+        let (metres, bearing) = w.way_from(Point::from_lat_lon(36.8, -87.4)).unwrap();
+        assert!((metres - 22_240.0).abs() < 150.0 && geo::direction_word(bearing) == "north", "{metres} {bearing}");
+        let (metres, bearing) = w.way_from(Point::from_lat_lon(37.5, -86.5)).unwrap();
+        assert!((metres - 44_110.0).abs() < 300.0 && geo::direction_word(bearing) == "west", "{metres} {bearing}");
+        let shapeless = Warning { rings: Vec::new(), ..w.clone() };
+        assert_eq!(shapeless.way_from(Point::from_lat_lon(37.5, -86.5)), None);
     }
 
     #[test]

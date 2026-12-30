@@ -311,13 +311,45 @@ mod tests {
         s.places = vec![Place::new("School", at)];
         s.on_resize([0.0, 0.0, 918.0, 411.0]);
         // The tabs, what's at the top, what's at the bottom, and what goes under the warning.
-        assert!(warned::is_at_a_place(&s));
+        assert!(warned::is_close_by(&s));
         assert_eq!(tabs::controls(&s).len(), 4);
         let one = s.warnings.list.iter().filter(|w| w.kind == Kind::Tornado).cloned().collect();
         s.warnings.stage(one);
         assert_eq!(tabs::controls(&s).len(), 3, "there's nothing more to say");
         s.warnings.storms.link = Link::Offline;
         assert_eq!(tabs::controls(&s).len(), 4, "but there is when it can't be trusted");
+    }
+
+    #[test]
+    fn only_a_warning_at_or_near_a_place_goes_across_the_top() {
+        let _phone = OnAPhone::new();
+        let mut s = upright();
+        s.warnings.stage(crate::alerts::examples());
+        let tornado = s.warnings.list.iter().find(|w| w.kind == Kind::Tornado).and_then(Warning::center).unwrap();
+        let mut across = |at: Option<geo::Point>| {
+            s.places = at.map(|at| Place::new("Home", at)).into_iter().collect();
+            (warned::is_close_by(&s), tabs::rooms(&s)[0])
+        };
+        let (near, tall) = across(Some(geo::destination(tornado, 60_000.0, 270.0)));
+        let (far, short) = across(Some(geo::Point::from_lat_lon(47.6, -122.3)));
+        assert!(near && !far && tall > short);
+        assert!(!across(None).0, "and without a place there's no telling");
+    }
+
+    #[test]
+    fn warnings_are_called_elsewhere_only_when_that_is_known() {
+        let _phone = OnAPhone::new();
+        let counted = |s: &State| warned::counted(s, &crate::panel::counts(s.listed().alerts), 180.0);
+        let mut s = upright();
+        let mut warnings = crate::alerts::examples();
+        warnings.retain(|w| w.kind.is_urgent());
+        s.warnings.stage(warnings);
+        s.places.clear();
+        assert_eq!(counted(&s).as_deref(), Some("3 warnings"));
+        s.places = vec![Place::new("Home", geo::Point::from_lat_lon(47.6, -122.3))];
+        assert_eq!(counted(&s).as_deref(), Some("3 elsewhere"));
+        s.warnings.others.link = Link::Offline;
+        assert_eq!(counted(&s).as_deref(), Some("3 warnings"), "some of the list is missing");
     }
 
     #[test]

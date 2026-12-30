@@ -9,7 +9,12 @@ use crate::alerts::{Kind, Warning, Warnings};
 use crate::kinds;
 use crate::layers::Layer;
 use crate::places::Place;
-use crate::{Link, State, units};
+use crate::units::{self, Units};
+use crate::{Link, State, geo};
+
+const MILE_M: f64 = 1609.344;
+/// A warning this close to a place can matter there though it doesn't cover it: a storm goes this far in an hour.
+const NEAR_M: f64 = 50.0 * MILE_M;
 
 /// What the list and its button are of: every alert heard, or with the other warnings turned off, only those that stand out
 /// and those at the user's places.
@@ -97,6 +102,34 @@ pub fn sections<'a>(warnings: impl IntoIterator<Item = &'a Warning>, watched: &[
         }
     }
     parts
+}
+
+/// A warning that stands out and is near one of the user's places, but covers none.
+pub struct Nearby<'a> {
+    pub warning: &'a Warning,
+    place: &'a Place,
+    metres: f64,
+    bearing: f64,
+}
+
+impl Nearby<'_> {
+    /// Such as "12 mi west of Home".
+    pub fn whence(&self, units: Units) -> String {
+        let away = units.rough_distance(self.metres.max(MILE_M));
+        format!("{away} {} of {}", geo::direction_word(self.bearing), self.place.name_in_words())
+    }
+}
+
+/// Those of the `urgent` that are near one of the user's places, the most serious first and then the nearest.
+pub fn nearby<'a>(urgent: &[&'a Warning], watched: &'a [Place]) -> Vec<Nearby<'a>> {
+    let mut near: Vec<Nearby> = urgent.iter().filter_map(|warning| nearest_place(warning, watched)).filter(|near| near.metres <= NEAR_M).collect();
+    near.sort_by(|a, b| a.warning.kind.cmp(&b.warning.kind).then(a.metres.total_cmp(&b.metres)));
+    near
+}
+
+fn nearest_place<'a>(warning: &'a Warning, watched: &'a [Place]) -> Option<Nearby<'a>> {
+    let ways = watched.iter().filter_map(|place| warning.way_from(place.at()).map(|(metres, bearing)| Nearby { warning, place, metres, bearing }));
+    ways.min_by(|a, b| a.metres.total_cmp(&b.metres))
 }
 
 /// How many there are of a kind, or of all that don't stand out, as `None`.
@@ -300,6 +333,19 @@ mod tests {
         assert_eq!(parts.urgent.iter().map(|w| w.kind).collect::<Vec<_>>(), [Kind::Tornado]);
         assert_eq!(parts.watches.iter().map(|w| w.key.as_str()).collect::<Vec<_>>(), ["KCHS.TO.A.0740"]);
         assert_eq!(parts.yours.len() + parts.urgent.len() + parts.watches.len(), all.len());
+    }
+
+    #[test]
+    fn a_warning_within_fifty_miles_is_near_and_says_which_way() {
+        let all = examples();
+        let tornado = all.iter().find(|w| w.kind == Kind::Tornado).unwrap();
+        let (low, high) = tornado.bounds().unwrap();
+        let edge = Point { x: high.x, y: (low.y + high.y) / 2.0 };
+        let east = |miles: f64| Place::new("Home", geo::destination(edge, miles * MILE_M, 90.0));
+        let near = |places: &[Place]| nearby(&[tornado], places).iter().map(|near| near.whence(Units::default())).collect::<Vec<_>>();
+        assert!(near(&[east(20.0)])[0].ends_with(" mi west of Home"));
+        assert_eq!(near(&[east(60.0), east(20.0)]), near(&[east(20.0)]), "the nearest place is named");
+        assert!(near(&[east(60.0)]).is_empty() && near(&[]).is_empty());
     }
 
     #[test]

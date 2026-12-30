@@ -39,6 +39,11 @@ impl Place {
         Point::from_lat_lon(self.lat, self.lon)
     }
 
+    /// Its name inside a sentence.
+    pub fn name_in_words(&self) -> &str {
+        if self.name == "Your location" { "your location" } else { &self.name }
+    }
+
     /// Every zone it lies in is known, so that a warning can't pass it by.
     pub fn is_checked(&self) -> bool {
         zones::is_complete(&self.zones)

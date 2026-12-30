@@ -111,7 +111,12 @@ pub const SCENES: &[Scene] = &[
         let tornado = s.warnings.list.iter().find(|w| w.kind == Kind::Tornado).and_then(Warning::center);
         s.places.extend(tornado.map(|at| Place::new("School", at)));
     }),
-    ("phone-warned-elsewhere", |s| {
+    ("phone-warned-elsewhere", elsewhere),
+    ("phone-warned-elsewhere-list", |s| {
+        elsewhere(s);
+        s.list_open = true;
+    }),
+    ("phone-warned-nowhere-known", |s| {
         warned(s);
         s.places.clear();
     }),
@@ -288,6 +293,15 @@ fn warned(s: &mut State) {
     on_the_phone(s);
     s.list_open = false;
     s.camera = geo::Camera::around(geo::Point::from_lat_lon(38.3, -77.6), 190_000.0, s.size);
+}
+
+/// The same warnings, seen from Florida.
+fn elsewhere(s: &mut State) {
+    warned(s);
+    let zones = ["FLC095", "FLZ045", "fire/FLZ045"].map(str::to_owned).to_vec();
+    let home = geo::Point::from_lat_lon(28.54, -81.38);
+    s.places = vec![Place { zones, ..Place::new("Home", home) }];
+    s.camera = geo::Camera::around(home, 190_000.0, s.size);
 }
 
 /// The clock, camera, gesture bar and round corners of the phone itself, so that a picture shows what they'd cover.

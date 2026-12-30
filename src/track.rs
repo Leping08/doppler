@@ -7,7 +7,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::alerts::Warning;
-use crate::geo::{Point, bearing, destination, distance_bearing};
+use crate::geo::{Point, bearing, destination, direction_word, distance_bearing};
 use crate::places::Place;
 use crate::units::Units;
 
@@ -134,7 +134,7 @@ fn point(text: &str) -> Option<Point> {
 }
 
 /// The point nearest the origin on a line through `points`, or the only one.
-fn nearest_on(points: &[[f64; 2]]) -> [f64; 2] {
+pub fn nearest_on(points: &[[f64; 2]]) -> [f64; 2] {
     let ends = points.iter().zip(points.iter().skip(1).chain(points.last()));
     let nearest = ends.map(|(a, b)| {
         let d = [b[0] - a[0], b[1] - a[1]];
@@ -179,7 +179,7 @@ pub fn arrival(warning: &Warning, place: &Place, now: Timestamp, zone: &TimeZone
     let expires = warning.expires;
     let track = warning.track.as_ref().filter(|_| now < expires)?;
     let near = track.closest(place.at(), expires).filter(|a| a.metres <= NEAR_M)?;
-    let name = if place.name == "Your location" { "your location" } else { &place.name };
+    let name = place.name_in_words();
     let away = format!("about {} {} of {name}", units.rough_distance(near.metres.max(MILE_M)), direction_word(near.bearing));
     let clock = |t: Timestamp| t.to_zoned(zone.clone()).strftime("%-I:%M %p").to_string();
     let (start, end) = near.reach.unwrap_or((near.at, near.at));
@@ -214,11 +214,6 @@ fn rounded(time: Timestamp, expires: Timestamp) -> Timestamp {
     let nearest = (time.as_second() + STEP / 2).div_euclid(STEP) * STEP;
     let seconds = if nearest > expires.as_second() { nearest - STEP } else { nearest };
     Timestamp::from_second(seconds).unwrap_or(time)
-}
-
-fn direction_word(bearing: f64) -> &'static str {
-    const NAMES: [&str; 8] = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
-    NAMES[(bearing / 45.0).round() as usize % 8]
 }
 
 #[cfg(test)]

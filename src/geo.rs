@@ -76,6 +76,12 @@ pub fn compass(bearing: f64) -> &'static str {
     NAMES[(bearing / 45.0).round() as usize % 8]
 }
 
+/// The same in a word, for a sentence.
+pub fn direction_word(bearing: f64) -> &'static str {
+    const NAMES: [&str; 8] = ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"];
+    NAMES[(bearing / 45.0).round() as usize % 8]
+}
+
 /// What the window shows: a centre and a zoom, where the world is `2^zoom` points wide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {

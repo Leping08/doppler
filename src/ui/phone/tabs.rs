@@ -23,7 +23,7 @@ pub fn rooms(s: &State) -> [f32; 2] {
     if is_sideways(s) {
         return [pads[0] + EDGE + SIDE, EDGE + pads[2] + 6.0 + TOUCH + 6.0];
     }
-    let place = if warned::stands_out(s) { TOUCH + EDGE } else { 0.0 };
+    let place = if warned::is_close_by(s) { TOUCH + EDGE } else { 0.0 };
     [pads[0] + 4.0 + TOUCH + place, bar + TAB_H + grown_h() + pads[2]]
 }
 
@@ -117,22 +117,18 @@ fn sideways(s: &State) -> Vec<El> {
     let sheet = sheets::room(s).map(|[from, ..]| from);
     let room = sheet.unwrap_or(s.window[0]) - left - EDGE;
     let mut top = row().key("top").absolute(left, pads[0] + EDGE).w(room).gap(EDGE).items_center();
-    // The radar's name gives way to warnings, whose words matter more.
+    // The radar's name gives way to a warning close by, whose words matter more.
     let buttons = if sheet.is_none() { BUTTONS * (SIDE + EDGE) } else { 0.0 };
-    let named = (room - buttons - EDGE).min(560.0) * if warned::stands_out(s) { 0.36 } else { 0.5 };
+    let named = (room - buttons - EDGE).min(560.0) * if warned::is_close_by(s) { 0.36 } else { 0.5 };
     let whence = parts::whence(s).map(|whence| whence.max_w(named.max(120.0)));
     let rest = room - buttons - EDGE - if whence.is_some() { named.max(120.0) } else { 0.0 };
     top = top.children(whence);
     // The sheet has the warnings, or covers where they'd be.
-    let warned = (sheet.is_none() || rest > 150.0).then(|| match warned::at_a_place(s, rest.min(330.0)) {
-        Some(line) => Some(line),
-        None if warned::stands_out(s) => Some(warned::blocks(s, rest.min(430.0))),
-        None => warned::button(s, rest),
-    });
+    let warned = (sheet.is_none() || rest > 150.0).then(|| warned::across(s, rest.min(330.0)).or_else(|| warned::button(s, rest)));
     top = top.child(spacer()).children(warned.flatten()).children(sheet.is_none().then(|| side_buttons(s)));
-    // One at a saved place has the line, and what else there is to say goes under it.
-    let at_a_place = sheet.is_none() && warned::is_at_a_place(s);
-    let more = at_a_place.then(|| warned::button(s, rest)).flatten();
+    // One close by has the line, and what else there is to say goes under it.
+    let is_close_by = sheet.is_none() && warned::is_close_by(s);
+    let more = is_close_by.then(|| warned::button(s, rest)).flatten();
     let more = more.map(|more| row().key("more-warnings").absolute(left, pads[0] + EDGE + SIDE + 4.0).w(room - buttons).justify_end().child(more));
     [Some(solid(rail(s))), Some(top), more, Some(sideways_bar(s, left, room))].into_iter().flatten().collect()
 }
@@ -169,18 +165,14 @@ pub fn controls(s: &State) -> Vec<El> {
         return sideways(s);
     }
     let (pads, w) = (glass_now().pads, s.window[0]);
-    // The ones that stand out are named on a line of their own. One at a saved place has that line, and the count stays above it.
     let whole = w - 2.0 * EDGE;
-    let at_a_place = warned::at_a_place(s, whole);
-    let counted = at_a_place.is_some() || !warned::stands_out(s);
-    let line = at_a_place.or_else(|| warned::stands_out(s).then(|| warned::blocks(s, whole)));
-    let place = line.map(|line| line.absolute(EDGE, pads[0] + 4.0 + TOUCH + EDGE));
+    let close_by = warned::across(s, whole).map(|line| line.absolute(EDGE, pads[0] + 4.0 + TOUCH + EDGE));
     let top =
         row().key("top").absolute(EDGE, pads[0] + 4.0).w(whole).gap(EDGE).items_center().children(parts::whence(s).map(|whence| whence.max_w(whole * 0.58)));
-    let top = top.child(spacer()).children(if counted { warned::button(s, whole * 0.45) } else { None });
+    let top = top.child(spacer()).children(warned::button(s, whole * 0.45));
     let side = el().key("side-place").absolute(w - SIDE - EDGE, side_top(s)).child(side_buttons(s));
     let side = (!sheets::is_over_the_map(s)).then_some(side);
     // Two of these have the timeline in them, over where it is in the bar.
     let bar = (s.open.is_some() || s.list_open || !panels::is_open(s)).then(|| upright_bar(s));
-    vec![top].into_iter().chain(bar).chain(side).chain(place).collect()
+    vec![top].into_iter().chain(bar).chain(side).chain(close_by).collect()
 }

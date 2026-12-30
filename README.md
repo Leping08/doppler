@@ -95,8 +95,10 @@ On an Android phone everything is a tap:
 - *Clouds*, from *Clear* to *Solid*, sets how much of the map the clouds hide. It's above the kinds of picture in *Satellite*, and under
   *Satellite clouds* in *Layers*. While your finger is on it, the rest of the sheet steps aside so the map shows.
 - Drag to move, pinch to zoom, and hold a finger on the map to read the value there. The radar's name at the top left finds another one.
-- Tornado, severe thunderstorm and flash flood warnings are named and counted in their own colours under the top buttons. One at a
-  place of yours is there in words. Tap for the list, where your places come first and the urgent ones elsewhere are counted above them.
+- A tornado, severe thunderstorm or flash flood warning at one of your places, or within 50 miles of one, is across the top in its own
+  colour, with how far away it is. The button at the top right counts the rest, and says *elsewhere* when none of them is at your places.
+  Tap either for more. In the list your places come first, then what's near them. Your location counts as a place once you've gone to
+  it or opened its week. With no place to go by, Doppler can't tell what's near you, and only the button counts the warnings.
 - On mobile data, clouds show only their newest picture until you press play, and Doppler first says about how much the past hour takes.
 - Alerts come only while Doppler is on your screen: off it, Doppler rests and Android may stop it. Don't count on it to wake you.
 

@@ -59,7 +59,8 @@ this folder. Never make another, copy it in here or print its password: phones r
   radar data again.
 - Show every National Weather Service warning, and tornado and severe thunderstorm watches, but no other watches, advisories or
   statements, so never claim there are none of those. Tornado, severe thunderstorm and flash flood warnings stand out, have a request
-  of their own and never wait for the rest. Notify only when one covers a saved place.
+  of their own and never wait for the rest. Notify only when one covers a saved place. On a phone's map only those at or within 50 miles
+  of a place of the user's stand out, and the rest are a plain count: a warning across the country must not look like their own.
 - A lost connection must never read as "no warnings".
 - What differs between systems is in `src/platform/`, under the same names for each. Only `memory.rs` and `menu/keys.rs`, which
   are the Mac's own, ask which system it is elsewhere.
